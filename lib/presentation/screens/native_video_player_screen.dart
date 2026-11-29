@@ -541,8 +541,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       resolutions: _streamsMap,
       cacheConfiguration: const BetterPlayerCacheConfiguration(useCache: false),
       bufferingConfiguration: const BetterPlayerBufferingConfiguration(
-        minBufferMs: 15000,
-        maxBufferMs: 30000,
+        minBufferMs: 40000,
+        maxBufferMs: 120000,
         bufferForPlaybackMs: 2500,
         bufferForPlaybackAfterRebufferMs: 5000,
       ),
