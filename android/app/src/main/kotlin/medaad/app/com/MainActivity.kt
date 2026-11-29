@@ -200,7 +200,9 @@ class MainActivity: FlutterActivity() {
         //
         //     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         //         val activeRecordings = audioManager?.activeRecordingConfigurations
-        //         if (!activeRecordings.isNullOrEmpty()) {
+        //         // ✅ [REC-FALSE-POSITIVE-FIX] نعدّ بس الجلسات اللي isCountedRecording بتقبلها.
+        //         if (!activeRecordings.isNullOrEmpty() &&
+        //             activeRecordings.any { isCountedRecording(it) }) {
         //             return true
         //         }
         //     }
@@ -208,6 +210,24 @@ class MainActivity: FlutterActivity() {
         //     e.printStackTrace()
         // }
         return false
+    }
+
+    // ✅ [REC-FALSE-POSITIVE-FIX] هل جلسة التسجيل دي تُعتبر "تسجيل فعلي"؟
+    // بنتجاهل نوعين من الجلسات اللي ملهاش تأثير/مش من تطبيق عادي (على سامسونج غالباً):
+    //  1) جلسة مكتومة (isClientSilenced، Android 10+): النظام بيكتّم صوتها
+    //     فهي بتلتقط صمت، مش بتسجّل حاجة فعلياً.
+    //  2) جلسة مصدرها خارج 0..10 (زي src=16): دي قيم "system-only" في AOSP
+    //     (MediaRecorder.isSystemOnlyAudioSource) — تطبيق تسجيل عادي مش بيقدر
+    //     يستخدمها، فمصدرها مكوّن نظام. (8 = REMOTE_SUBMIX داخل المدى عمداً
+    //     فبيفضل يتعدّ.)
+    // أي فشل في قراءة القيم = نعدّ الجلسة (الأمان أولاً).
+    // مكالمات MODE_IN_CALL / MODE_IN_COMMUNICATION مش متأثرة (فحص منفصل).
+    private fun isCountedRecording(c: AudioRecordingConfiguration): Boolean {
+        val silenced = try {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && c.isClientSilenced
+        } catch (e: Throwable) { false }
+        val src = try { c.clientAudioSource } catch (e: Throwable) { 0 }
+        return !silenced && src in 0..10
     }
 
     // =====================================================================
@@ -730,11 +750,21 @@ class MainActivity: FlutterActivity() {
                     mode == AudioManager.MODE_IN_COMMUNICATION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 val configs = audioManager?.activeRecordingConfigurations ?: emptyList<AudioRecordingConfiguration>()
-                d["active_recording_configs"] = configs.size
+                val counted = configs.filter { isCountedRecording(it) }
+                d["active_recording_configs"] = configs.size          // الكل (خام)
+                d["counted_recording_configs"] = counted.size         // اللي اتعدّت فعلاً
+                // الصيغة القديمة src=X/session=Y محفوظة في الأول + تفاصيل جديدة:
+                // silenced = مكتومة؟ | dev = نوع جهاز الإدخال (15=ميكروفون داخلي،
+                // 7=بلوتوث SCO، 3=سماعة سلكية...) | counted = اتعدّت ولا اتجاهلت
                 d["recording_sources"] = configs.joinToString(",") { c ->
-                    try { "src=" + c.clientAudioSource + "/session=" + c.clientAudioSessionId } catch (e: Exception) { "?" }
+                    try {
+                        val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.isClientSilenced else "n/a"
+                        val dev = try { c.audioDevice?.type?.toString() ?: "null" } catch (e: Throwable) { "?" }
+                        "src=" + c.clientAudioSource + "/session=" + c.clientAudioSessionId +
+                            "/silenced=" + silenced + "/dev=" + dev + "/counted=" + isCountedRecording(c)
+                    } catch (e: Exception) { "?" }
                 }
-                d["trigger_active_recording"] = configs.isNotEmpty()
+                d["trigger_active_recording"] = counted.isNotEmpty()
             }
         } catch (e: Exception) {
             d["error"] = e.javaClass.simpleName + ": " + (e.message ?: "")
