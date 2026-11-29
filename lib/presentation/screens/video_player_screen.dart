@@ -123,6 +123,21 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Duration? _pendingResumePosition;
   int _playGeneration = 0; // ✅ [AUTOPLAY-FIX] يميّز كل استدعاء لـ _playVideo
 
+  // ✅ [AUTOPLAY-FIX-2] السبب الجذري لمشكلة «الفيديو بيفتح paused»:
+  // media_kit بيطلق حدث buffering=false بشكل غير مشروط من جوه stop() — سواء
+  // من استدعاء `_player.stop()` الصريح في _playVideo أو من stop() الداخلية
+  // اللي open() بتناديها. المستمع كان بيعتبر الحدث ده «المصدر جاهز» ويستدعي
+  // play() قبل open() بلحظة، وبعدها open(play: false) بيرجّع pause=yes
+  // فيفضل الفيديو واقف و_isVideoLoading بقى false فشبكة الأمان
+  // (_ensureAutoPlay) كانت بتخرج من غير ما تعمل حاجة. الحل: المستمع
+  // يتجاهل أي حدث قبل ما open() (وربط الصوت) يخلصوا فعلاً.
+  bool _sourceOpened = false;
+
+  // ✅ [AUTOPLAY-FIX-2] عدّاد «جاري التجهيز 10..1» اللي كان بيأخّر تشغيل
+  // الفيديوهات المحمّلة (أوفلاين). مقفول افتراضياً عشان الفيديو يشتغل علطول.
+  // لو ظهرت مشكلة تزامن صوت/صورة على أجهزة ضعيفة جداً ممكن ترجّعه true.
+  static const bool _kOfflineStabilizingCountdown = false;
+
   // ✅ [RESUME] حفظ تقدّم المشاهدة: لو الطالب قفل الفيديو ورجع فتحه يكمّل
   // من نفس النقطة. _progressHoldUntil بيمنع الحفظ لحظات قصيرة بعد الـ seek
   // الخاص بالاستئناف عشان أي قيمة position قديمة ما تكتبش فوق التقدّم.
@@ -427,7 +442,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       });
 
       _playerBufferingSubscription = _player.stream.buffering.listen((buffering) {
-        if (!buffering && _isVideoLoading) {
+        if (!buffering && _isVideoLoading && _sourceOpened) {
           unawaited(_onSourceReady());
         }
       });
@@ -502,10 +517,39 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
 
-    if (_isOfflineMode) {
+    if (_isOfflineMode && _kOfflineStabilizingCountdown) {
       _startCountdown();
     } else {
-      _player.play();
+      // ✅ [AUTOPLAY-FIX-2] تشغيل فوري (أونلاين وأوفلاين) + ضمان إن التشغيل
+      // بدأ فعلاً.
+      try {
+        await _player.play();
+      } catch (_) {}
+      unawaited(_guaranteePlayback(_playGeneration));
+    }
+  }
+
+  /// ✅ [AUTOPLAY-FIX-2] ضمان إن الفيديو اشتغل فعلاً بعد play(). لو لأي سبب
+  /// (سباق داخل mpv، أو play() اتبلعت أثناء تجهيز المصدر) المشغّل لسه
+  /// paused، نعيد play() كل نص ثانية لحد ~10 ثواني. أول ما نشوف
+  /// state.playing == true نخرج فوراً، فمفيش أي تعارض مع ضغطة pause من
+  /// المستخدم بعد كده. بتتلغي لو اتفتح مصدر جديد أو حصل خطأ/تسجيل.
+  Future<void> _guaranteePlayback(int gen) async {
+    for (int i = 0; i < 20; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      if (!mounted ||
+          _isDisposing ||
+          _isError ||
+          _isRecordingDetected ||
+          gen != _playGeneration ||
+          _stabilizingCountdown > 0) {
+        return;
+      }
+      try {
+        if (_player.state.playing) return;
+        debugPrint('▶️ Autoplay guarantee: player still paused, retrying play()');
+        await _player.play();
+      } catch (_) {}
     }
   }
 
@@ -639,6 +683,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _playVideo(String url, {Duration? startAt}) async {
     if (_isDisposing) return;
     final int playGen = ++_playGeneration;
+    _sourceOpened = false; // ✅ [AUTOPLAY-FIX-2] تجاهل أحداث buffering القديمة
 
     // ✅ [QUALITY-SWITCH RESUME FIX] نخزّن الهدف هنا فقط. الـ seek الفعلي
     // يحدث لاحقًا داخل مستمع buffering أعلاه، بعد أن يصبح المصدر الجديد
@@ -774,6 +819,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         await _player.setRate(_currentSpeed);
       }
 
+      // ✅ [AUTOPLAY-FIX-2] open() وربط الصوت خلصوا — من هنا فقط حدث
+      // buffering=false بيعني «المصدر جاهز» فعلاً.
+      if (playGen == _playGeneration) _sourceOpened = true;
       unawaited(_ensureAutoPlay(playGen));
     } catch (e, stack) {
       FirebaseCrashlytics.instance
