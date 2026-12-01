@@ -25,6 +25,7 @@ import '../../core/services/local_proxy.dart';
 import '../../core/services/video_progress_service.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 import 'package:Medaad/presentation/widgets/safe_seek_bar.dart';
+import 'package:Medaad/core/utils/player_insets.dart';
 
 class VideoPlayerScreen extends StatefulWidget {
   final Map<String, String> streams;
@@ -1036,7 +1037,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       backgroundColor: const Color(0xFF1E1E1E),
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => PlayerSafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1077,7 +1078,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => PlayerSafeArea(
         child: ListView(
           shrinkWrap: true,
           children: _sortedQualities.reversed
@@ -1114,7 +1115,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => PlayerSafeArea(
         child: ListView(
           shrinkWrap: true,
           children: speeds
@@ -1429,7 +1430,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    final padding = MediaQuery.of(context).viewPadding;
+    // ✅ [TASKBAR-FIX] مساحة النظام الفعلية (taskbar/gesture) بدل viewPadding
+    // لوحده، لأنه بيرجع 0 في immersiveSticky فكانت الأزرار بتتخبى ورا الـ Taskbar.
+    final padding = PlayerInsets.systemInsets(context);
 
     // ─────────────────────────────────────────────────────────────────────
     // Controls theme
@@ -1450,9 +1453,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       displaySeekBar: false,
       padding: EdgeInsets.only(
           top: padding.top > 0 ? padding.top : 20,
-          bottom: padding.bottom > 0 ? padding.bottom : 20,
-          left: 20,
-          right: 20),
+          bottom: padding.bottom > 0 ? padding.bottom + 8 : 20,
+          left: padding.left > 20 ? padding.left : 20,
+          right: padding.right > 20 ? padding.right : 20),
       bottomButtonBar: [
         const MaterialPositionIndicator(),
         const SizedBox(width: 10),

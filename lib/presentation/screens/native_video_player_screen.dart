@@ -20,6 +20,7 @@ import 'package:Medaad/l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/recording_alert_overlay.dart';
 
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/player_insets.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
@@ -1159,7 +1160,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ),
       builder: (sheetContext) {
         final maxSheetHeight = MediaQuery.of(sheetContext).size.height * 0.7;
-        return SafeArea(
+        return PlayerSafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxSheetHeight),
             child: Column(
@@ -1399,7 +1400,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ),
       builder: (sheetContext) {
         final maxSheetHeight = MediaQuery.of(sheetContext).size.height * 0.7;
-        return SafeArea(
+        return PlayerSafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxSheetHeight),
             child: Column(
@@ -1669,6 +1670,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
+    // ✅ [TASKBAR-FIX] الـ SafeArea الخارجي بيطبّق padding اللي فلاتر بلّغ عنه
+    // (0 في immersiveSticky). الفرق بين مساحة النظام الفعلية وبين ده هو اللي
+    // لازم نرفع بيه الشريط السفلي حتى مايتغطّاش بالـ Taskbar.
+    final systemInsets = PlayerInsets.systemInsets(context);
+    final taskbarLift =
+        max(0.0, systemInsets.bottom - MediaQuery.of(context).padding.bottom);
+
     return PopScope(
       canPop: false,
       onPopInvoked: (didPop) async {
@@ -1814,7 +1822,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                         Positioned(
                           left: 12,
                           right: 12,
-                          bottom: 8,
+                          bottom: 8 + taskbarLift,
                           child: SafeArea(
                             child: Container(
                               // 👈 خلفية شبه شفافة تحمي الشريط بالكامل من التداخل مع الفيديو الأبيض

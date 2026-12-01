@@ -13,6 +13,7 @@ import '../../core/services/audio_protection_service.dart';
 import '../../core/services/video_progress_service.dart';
 
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/player_insets.dart';
 import '../../core/services/app_state.dart';
 import 'package:Medaad/l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/recording_alert_overlay.dart';
@@ -373,7 +374,11 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
         body: Stack(
           children: [
             // 1. مشغل الفيديو
-            Center(
+            Padding(
+              // ✅ [TASKBAR-FIX] نرفع المشغّل (وبالتالي شريط التقدم بتاعه)
+              // فوق الـ Taskbar بدل ما يتغطّى بيه.
+              padding: EdgeInsets.only(bottom: PlayerInsets.systemInsets(context).bottom),
+              child: Center(
               // ✅ التعديل لحل مشكلة انهيار اللمس (Null Check Operator)
               child: IgnorePointer(
                 ignoring: _isDisposing,
@@ -401,6 +406,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
                   ),
                 ),
               ),
+            ),
             ),
 
             // 2. العلامة المائية المتحركة
