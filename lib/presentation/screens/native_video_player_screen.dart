@@ -119,6 +119,23 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Timer? _autoRetryTimer;
   static const int _maxAutoRetries = 3;
 
+  // ✅ [DEDUPE] better_player بيبعت حدث `exception` مع *كل* تغيير في الـ value
+  // طول ما الخطأ موجود (وكمان من جوه dispose()->pause())، فكان نفس الخطأ
+  // بيتعالج أكتر من مرة: إعادة محاولة مضاعفة، ونزول جودتين ورا بعض، و
+  // setResolution متزامنين. الـ flag ده بيخلّي أول حدث بس هو اللي يتعالج،
+  // ويتصفّر لما تتهيأ مصدر جديد (initialized / controller جديد / بعد تبديل الجودة).
+  bool _errorHandled = false;
+
+  // ✅ رقم جيل للـ controller: بيزيد مع كل controller جديد. أي عملية async
+  // (زي الفالباك بعد تحديث الروابط) بتقارنه بعد كل await قبل ما تكمل، عشان
+  // ماتشتغلش على controller اتعمله dispose أو اتستبدل.
+  int _playerGen = 0;
+
+  // ✅ آخر مرة جرّبنا فيها إعادة تشغيل *نفس الجودة* بعد خطأ كوديك. الخطأ
+  // غالبًا من الـ decoder نفسه (مش الجودة)، فالنزول لجودة أقل مش بيحل
+  // حاجة. نجرّب إعادة تهيئة كاملة مرة قبل النزول (مرة كل دقيقة كحد أقصى).
+  DateTime? _lastCodecSameQualityRetryAt;
+
   Timer? _watermarkTimer;
   Alignment _watermarkAlignment = Alignment.topRight;
   String _watermarkText = "";
@@ -246,24 +263,30 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     setState(() => _position = Duration(milliseconds: value.toInt()));
   }
 
-  void _onSeekEnd(double value) {
-    // ── Fix: "Bad state: The video has not been initialized yet." ──
-    // seekTo() هي دالة async؛ إن رمت الاستثناء بعد نقطة await داخلية
-    // (وهو ما يحدث عندما يسحب المستخدم شريط التقدّم قبل اكتمال تهيئة
-    // المشغّل بلحظات)، فإن try/catch متزامن حول الاستدعاء لا يلتقطه إطلاقاً
-    // لأن الاستدعاء يُرجع Future فوراً قبل أن يُنفَّذ الجزء اللاحق للـ await.
-    // استخدام catchError() على الـ Future المُرجعة يضمن التقاط الخطأ في
-    // الحالتين (المتزامنة وغير المتزامنة) بدل أن يتحول إلى كراش قاتل.
+  /// ✅ هل المشغّل جاهز للـ seek؟ better_player.seekTo() بترمي
+  /// StateError("The video has not been initialized yet.") لو duration == null
+  /// (الـ HLS playlist لسه بيتحمّل). وبما إنها async فالـ try/catch المتزامن
+  /// ما بيلتقطهاش وبتتحول لكراش قاتل.
+  bool get _canSeek {
+    final v = _betterPlayerController?.videoPlayerController?.value;
+    return v != null && v.initialized && v.duration != null && !v.hasError;
+  }
+
+  /// seek آمن: يتجاهل بهدوء لو المشغّل مش جاهز، ويلتقط أي خطأ async.
+  Future<void> _safeSeek(Duration target) async {
+    if (_isDisposing || !_canSeek) return;
+    final c = _betterPlayerController;
+    if (c == null) return;
     try {
-      _betterPlayerController
-          ?.seekTo(Duration(milliseconds: value.toInt()))
-          .catchError((Object e, StackTrace st) {
-        FirebaseCrashlytics.instance
-            .recordError(e, st, reason: 'Native Player Seekbar Error');
-      });
-    } catch (e, st) {
-      FirebaseCrashlytics.instance.recordError(e, st, reason: 'Native Player Seekbar Error');
+      await c.seekTo(target);
+    } catch (_) {
+      // حالة متوقعة (سباق مع تهيئة/إعادة إنشاء المشغّل) — مش خطأ يستاهل تسجيل.
     }
+  }
+
+  void _onSeekEnd(double value) {
+    // ✅ كل الـ seek بيعدّي على _safeSeek (guard + التقاط async).
+    unawaited(_safeSeek(Duration(milliseconds: value.toInt())));
     _isSeekBarDragging = false;
     _resetAutoHideTimer();
   }
@@ -532,6 +555,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   void _initializePlayer() {
     if (!mounted || _isDisposing) return;
 
+    // ✅ controller جديد = جيل جديد، وخطأ جديد يتعالج من الأول.
+    _playerGen++;
+    _errorHandled = false;
+
     final initialUrl = _streamsMap[_currentQuality]!;
 
     final dataSource = BetterPlayerDataSource(
@@ -552,7 +579,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ),
     );
 
-    final controller = BetterPlayerController(
+    // ✅ [TEXTURE-FIX] الـ BetterPlayerController بيشغّل setupDataSource() من
+    // الـ constructor بدون ما حد يستنى نتيجتها، وفي آخرها setTrack() بتنادي
+    // الـ native. لو الـ controller اتعمله dispose قبل ما تخلص (retry/خروج
+    // سريع) الـ native بيرد "Unknown textureId" والخطأ بيطلع Unhandled
+    // وبيتسجّل Fatal. بنعمل الـ constructor جوه zone بنفسنا عشان نلتقط الخطأ
+    // ده ونسجّله Non-fatal.
+    BetterPlayerController? created;
+    runZonedGuarded(() {
+      created = BetterPlayerController(
       BetterPlayerConfiguration(
         fit: _videoFit,
         autoPlay: widget.initialAutoPlay,
@@ -593,6 +628,15 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       ),
       betterPlayerDataSource: dataSource,
     );
+    }, (Object e, StackTrace st) {
+      FirebaseCrashlytics.instance.log(
+          '⚠️ Native Player controller async error (non-fatal): $e');
+      FirebaseCrashlytics.instance.recordError(e, st,
+          reason: 'Native Player controller async error', fatal: false);
+    });
+
+    final controller = created;
+    if (controller == null) return;
 
     controller.addEventsListener(_onPlayerEvent);
 
@@ -608,6 +652,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
     switch (event.betterPlayerEventType) {
       case BetterPlayerEventType.exception:
+        // ✅ [DEDUPE] أول حدث بس هو اللي يتعالج (انظر _errorHandled).
+        if (_errorHandled) break;
+        _errorHandled = true;
         // ✅ إصلاح: كنا نسجّل فقط النص المُستخرج (errMsg) في Crashlytics،
         // وهو أحيانًا مجرد غلاف عام (مثل "ExoPlaybackException: Source
         // error") لا يوضّح السبب *الفعلي* القادم من خادم بث Bunny (رمز HTTP
@@ -654,6 +701,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         // محاولات "خطأ الخادم" حتى تُحسَب من جديد بشكل مستقل عند أي فشل لاحق.
         _autoRetryTimer?.cancel();
         _autoRetryAttempt = 0;
+        _errorHandled = false; // مصدر سليم → أي خطأ جديد يتعالج من جديد
         if (_isError) {
           setState(() {
             _isError = false;
@@ -705,6 +753,25 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
 
     if (isCodecRelated) {
+      // ✅ [CODEC] الخطأ غالبًا من الـ decoder نفسه (كل الجودات H.264/mp2t)،
+      // فالنزول لجودة أقل مش بيحل حاجة وبيعمل فالباك متتالي (480→360→240).
+      // نجرّب الأول إعادة تهيئة كاملة لنفس الجودة (مرة كل دقيقة)، وبعدها بس
+      // ننزل جودة.
+      final now = DateTime.now();
+      final lastSame = _lastCodecSameQualityRetryAt;
+      if (lastSame == null ||
+          now.difference(lastSame) > const Duration(seconds: 60)) {
+        _lastCodecSameQualityRetryAt = now;
+        FirebaseCrashlytics.instance.log(
+            '🔁 Codec error on $_currentQuality → re-init same quality before downgrading');
+        final genAtError = _playerGen;
+        Future.delayed(const Duration(milliseconds: 600), () {
+          if (!mounted || _isDisposing || genAtError != _playerGen) return;
+          unawaited(_retryCurrentQuality());
+        });
+        return;
+      }
+
       final nextIndex = _sortedQualities.indexWhere((q) {
         final qNum = int.tryParse(q.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
         final curNum = int.tryParse(
@@ -726,8 +793,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
             _currentQuality = fallbackQuality;
             _currentQualityIndex = nextIndex;
           });
+          final genAtFallback = _playerGen;
           Future.delayed(const Duration(milliseconds: 500), () async {
-            if (mounted && !_isDisposing) {
+            if (mounted && !_isDisposing && genAtFallback == _playerGen) {
               try {
                 // ✅ [إصلاح] نحدّث روابط البث الموقّعة أولاً (get-video-id)
                 // قبل التبديل للجودة الأدنى — فلو كان سبب فشل الكوديك
@@ -737,7 +805,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 // بأمان أي فشل هنا ونكمل بالرابط القديم الموجود أصلاً في
                 // _streamsMap تمامًا كالسابق — لا يوجد أي تراجع في السلوك.
                 await _refreshStreamUrlsIfPossible();
-                if (!mounted || _isDisposing) return;
+                // ✅ لو الـ controller اتبدّل/اتعمله dispose أثناء انتظار الشبكة
+                // ما نكمّلش على controller ميت.
+                if (!mounted || _isDisposing || genAtFallback != _playerGen) {
+                  return;
+                }
                 final refreshedFallbackUrl =
                     _streamsMap[fallbackQuality] ?? fallbackUrl;
 
@@ -750,8 +822,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                 await _betterPlayerController?.setResolution(refreshedFallbackUrl);
                 if (mounted && !_isDisposing) {
                   _reapplySpeedAfterSourceChange();
+                  _afterSourceSwitch();
                 }
               } catch (e) {
+                _errorHandled = false;
                 FirebaseCrashlytics.instance.recordError(e, null,
                     reason: 'Native Player setResolution fallback error');
               }
@@ -895,8 +969,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       await _betterPlayerController?.setResolution(_streamsMap[quality]!);
       if (mounted && !_isDisposing) {
         _reapplySpeedAfterSourceChange();
+        _afterSourceSwitch();
       }
     } catch (e, stack) {
+      _errorHandled = false;
       FirebaseCrashlytics.instance
           .recordError(e, stack, reason: 'Native Player setResolution Error');
       if (mounted && !_isDisposing) {
@@ -913,9 +989,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _seekToResumeAndPlay(Duration target) async {
     final c = _betterPlayerController;
     if (c == null) return;
-    try {
-      await c.seekTo(target);
-    } catch (_) {}
+    await _safeSeek(target);
     if (!mounted || _isDisposing || !widget.initialAutoPlay) return;
     if (!identical(c, _betterPlayerController)) return;
     try {
@@ -933,9 +1007,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final speed = widget.initialSpeed;
 
     if (pos != null && pos > Duration.zero) {
-      try {
-        _betterPlayerController?.seekTo(pos);
-      } catch (_) {}
+      unawaited(_safeSeek(pos));
       _progressHoldUntil = DateTime.now().add(const Duration(seconds: 3));
     } else {
       // ✅ [RESUME] فتح عادي (مش handoff): كمّل من آخر نقطة محفوظة.
@@ -995,9 +1067,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     _lastRetrySeekTarget = seekTarget;
     _progressHoldUntil = DateTime.now().add(const Duration(seconds: 3));
 
-    try {
-      _betterPlayerController?.seekTo(seekTarget);
-    } catch (_) {}
+    unawaited(_safeSeek(seekTarget));
 
     if (_currentSpeed != 1.0) {
       // نفس التأخير القصير المستخدم في handoff، لتجنب تسابق seek/setSpeed مع
@@ -1210,6 +1280,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   void _handleDoubleTapSeek({required bool forward}) {
     if (_betterPlayerController == null || _isDisposing) return;
+    // ✅ مفيش seek قبل ما الفيديو يتهيّأ (ده كان سبب الكراش القاتل).
+    if (!_canSeek) return;
 
     final videoValue = _betterPlayerController!.videoPlayerController?.value;
     final currentPosition = videoValue?.position ?? Duration.zero;
@@ -1231,12 +1303,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (target < Duration.zero) target = Duration.zero;
     if (duration > Duration.zero && target > duration) target = duration;
 
-    try {
-      _betterPlayerController?.seekTo(target);
-    } catch (e) {
-      FirebaseCrashlytics.instance
-          .recordError(e, null, reason: 'Native Player Double-Tap Seek Error');
-    }
+    unawaited(_safeSeek(target));
 
     _seekIndicatorTimer?.cancel();
     setState(() {
@@ -1252,7 +1319,35 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     });
   }
 
+  /// ✅ بعد ما setResolution يخلص: نصفّر flag الخطأ (المصدر الجديد بدأ من
+  /// value نضيفة)، ولو المصدر الجديد فشل أصلًا أثناء الانتظار (وأحداثه
+  /// اتتجاهلت بسبب الـ flag) نعالجه دلوقتي مرة واحدة.
+  void _afterSourceSwitch() {
+    _errorHandled = false;
+    if (!mounted || _isDisposing) return;
+    final v = _betterPlayerController?.videoPlayerController?.value;
+    if (v != null && v.hasError) {
+      final desc = v.errorDescription ?? 'Unknown player exception';
+      _errorHandled = true;
+      _handlePlayerError(desc, isCodecRelated: _isCodecError(desc));
+    }
+  }
+
+  // ✅ منع تشغيل أكتر من إعادة محاولة في نفس الوقت (تايمر تلقائي + زر يدوي):
+  // كل واحدة كانت بتعمل dispose للـ controller اللي لسه اتعمل.
+  bool _retrying = false;
+
   Future<void> _retryCurrentQuality() async {
+    if (_retrying) return;
+    _retrying = true;
+    try {
+      await _retryCurrentQualityImpl();
+    } finally {
+      _retrying = false;
+    }
+  }
+
+  Future<void> _retryCurrentQualityImpl() async {
     if (!mounted || _isDisposing) return;
     if (_currentQuality.isEmpty) return;
 
