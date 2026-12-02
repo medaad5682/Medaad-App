@@ -45,7 +45,7 @@
   "usernameOrPhoneHint": "أدخل اسم المستخدم أو 01xxxxxxxxx أو البريد الإلكتروني",
   "browseAsGuest": "تصفح كزائر",
   "registerAllFieldsRequired": "جميع الحقول مطلوبة",
-  "registerUsernameInvalid": " يجب أن يتكون اسم المستخدم (الخانة الثالثة) من حروف إنجليزية وأرقام فقط لا يسمح باستخدام المسافة بين الحروف",
+  "registerUsernameInvalid": " يجب أن يتكون اسم المستخدم (الخانة الثالثة) من حروف إنجليزية وأرقام فقط لا يسمح باستخدام المسافة ",
   "registerPhoneInvalid": "رقم هاتف غير صالح (11 رقم يبدأ بـ 01)",
   "registerPasswordTooShort": "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل",
   "registerPasswordMismatch": "كلمتا المرور غير متطابقتين",
