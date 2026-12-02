@@ -180,7 +180,7 @@
   "@registerAllFieldsRequired": {
     "description": "Validation error when required register fields are empty"
   },
-  "registerUsernameInvalid": "Username must be English letters & numbers only",
+  "registerUsernameInvalid": "Username (third field) must consist of English letters and numbers only. Spaces are not allowed",
   "@registerUsernameInvalid": {
     "description": "Validation error when the chosen username contains invalid characters"
   },
