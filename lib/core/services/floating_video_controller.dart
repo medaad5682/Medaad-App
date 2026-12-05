@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../data/models/watermark_config.dart';
+
 // ============================================================
 // 🎬 FloatingVideoController — Singleton
 // Manages the floating video player state across all screens.
@@ -13,6 +15,10 @@ class FloatingVideoState {
   final Map<String, String> streams;
   final String title;
   final String watermarkText;
+
+  /// 💧 إعدادات العلامة المائية (من المدرس) — تُمرَّر للنافذة العائمة وتعود
+  /// للمشغل الكامل عند التكبير. null = الافتراضي.
+  final WatermarkConfig? watermark;
 
   /// Lesson/video ID for the current stream, if known. Threaded through so
   /// the full-screen player can re-fetch a fresh signed stream URL on retry
@@ -32,6 +38,7 @@ class FloatingVideoState {
     required this.streams,
     required this.title,
     required this.watermarkText,
+    this.watermark,
     this.lessonId,
     this.initialPosition = Duration.zero,
     this.playbackSpeed = 1.0,
@@ -49,6 +56,7 @@ class FloatingVideoState {
       streams: streams,
       title: title,
       watermarkText: watermarkText,
+      watermark: watermark,
       lessonId: lessonId,
       initialPosition: initialPosition ?? this.initialPosition,
       playbackSpeed: playbackSpeed ?? this.playbackSpeed,
@@ -82,6 +90,7 @@ class FloatingVideoController extends ChangeNotifier {
     required Map<String, String> streams,
     required String title,
     required String watermarkText,
+    WatermarkConfig? watermark,
     String? lessonId,
     Duration initialPosition = Duration.zero,
     double playbackSpeed = 1.0,
@@ -92,6 +101,7 @@ class FloatingVideoController extends ChangeNotifier {
       streams: streams,
       title: title,
       watermarkText: watermarkText,
+      watermark: watermark,
       lessonId: lessonId,
       initialPosition: initialPosition,
       playbackSpeed: playbackSpeed,

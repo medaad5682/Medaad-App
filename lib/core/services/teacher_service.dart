@@ -109,6 +109,58 @@ class TeacherService {
   }
 
   // ==========================================================
+  // 💧 العلامة المائية للطلاب (فيديو + PDF) — على مستوى الكورس أو المادة
+  // ==========================================================
+
+  /// يجلب بيانات شاشة التحرير: own / parent / effective / limits.
+  /// [level] = 'course' | 'subject'
+  Future<Map<String, dynamic>> getWatermark(String level, String id) async {
+    try {
+      final response = await ApiClient.instance.get(
+        '$baseUrl/teacher/watermark',
+        queryParameters: {'level': level, 'id': id},
+      );
+      if (response.statusCode == 200 && response.data['success'] == true) {
+        return Map<String, dynamic>.from(response.data);
+      }
+      throw Exception('فشل تحميل إعدادات العلامة المائية');
+    } catch (e) {
+      throw Exception(_watermarkErrorMessage(e));
+    }
+  }
+
+  /// يحفظ الإعدادات. [settings] = { video?: {...}|null, pdf?: {...}|null } أو null.
+  /// null على بلوك = اتبع الأب (يمسح البلوك). بلوك غير مذكور = يبقى كما هو.
+  Future<Map<String, dynamic>> saveWatermark(
+    String level,
+    String id,
+    Map<String, dynamic>? settings,
+  ) async {
+    try {
+      final response = await ApiClient.instance.post(
+        '$baseUrl/teacher/watermark',
+        data: {'level': level, 'id': id, 'settings': settings},
+      );
+      if (response.statusCode == 200 && response.data['success'] == true) {
+        return Map<String, dynamic>.from(response.data);
+      }
+      throw Exception('فشل حفظ إعدادات العلامة المائية');
+    } catch (e) {
+      throw Exception(_watermarkErrorMessage(e));
+    }
+  }
+
+  String _watermarkErrorMessage(Object e) {
+    if (e is DioException) {
+      final data = e.response?.data;
+      if (data is Map && data['error'] != null) return data['error'].toString();
+      return 'فشل الاتصال بالسيرفر';
+    }
+    final msg = e.toString();
+    return msg.startsWith('Exception: ') ? msg.substring(11) : msg;
+  }
+
+  // ==========================================================
   // 1️⃣ إدارة المحتوى (إضافة - تعديل - حذف)
   // ==========================================================
   Future<dynamic> manageContent({
