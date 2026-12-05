@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:better_player_plus/better_player_plus.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
@@ -10,6 +9,8 @@ import '../../core/services/floating_video_controller.dart';
 import '../../core/services/video_progress_service.dart';
 import '../../main.dart' show navigatorKey;
 import '../screens/native_video_player_screen.dart';
+import '../../data/models/watermark_config.dart';
+import 'watermark/video_watermark_overlay.dart';
 
 // ============================================================
 // 🎬 FloatingVideoOverlay
@@ -113,10 +114,6 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
   int _seekBubbleSeconds = 0;
   Timer? _seekCommitTimer;
 
-  // ── Watermark ───────────────────────────────────────────────
-  Timer? _watermarkTimer;
-  Alignment _watermarkAlignment = Alignment.topRight;
-
   // ── Controls visibility ─────────────────────────────────────
   bool _controlsVisible = false;
   Timer? _controlsTimer;
@@ -130,7 +127,6 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
     _position = const Offset(16, 400);
     _assertFlagSecure();
     _initPlayer();
-    _startWatermark();
     WidgetsBinding.instance.addObserver(this);
     _fvc.addListener(_onControllerChanged);
   }
@@ -332,21 +328,6 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
     });
   }
 
-  // ── Watermark ────────────────────────────────────────────────
-
-  void _startWatermark() {
-    _watermarkTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted) return;
-      final r = Random();
-      setState(() {
-        _watermarkAlignment = Alignment(
-          (r.nextDouble() * 1.6) - 0.8,
-          (r.nextDouble() * 1.6) - 0.8,
-        );
-      });
-    });
-  }
-
   // ── Dispose ──────────────────────────────────────────────────
 
   // ✅ إصلاح Crash فادح: "'_lifecycleState != _ElementLifecycle.defunct':
@@ -365,7 +346,6 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
     _controller?.videoPlayerController
         ?.removeListener(_onVideoValueChanged);
     _controlsTimer?.cancel();
-    _watermarkTimer?.cancel();
     _seekBubbleTimer?.cancel();
     _seekCommitTimer?.cancel();
     final c = _controller;
@@ -418,6 +398,7 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
     final streams = fvcState.streams;
     final title = fvcState.title;
     final lessonId = fvcState.lessonId;
+    final watermark = fvcState.watermark;
 
     _disposePlayer();
     _fvc.stopFloating();
@@ -432,6 +413,7 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
           initialSpeed: _currentSpeed,
           initialQuality: _currentQuality,
           initialAutoPlay: isPlaying,
+          watermark: watermark,
         ),
       ),
     );
@@ -701,33 +683,15 @@ class _FloatingVideoOverlayState extends State<FloatingVideoOverlay>
                       ),
 
                     // ── Watermark ────────────────────────────────
+                    // 💧 نفس الودجت المشتركة (إعدادات المدرس) بحجم مصغّر
                     if (_controller != null && !_isError)
                       Positioned.fill(
-                        child: AnimatedAlign(
-                          alignment: _watermarkAlignment,
-                          duration: const Duration(seconds: 2),
-                          child: IgnorePointer(
-                            child: Padding(
-                              padding: const EdgeInsets.all(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withOpacity(0.55),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  _fvc.videoState?.watermarkText ?? '',
-                                  style: TextStyle(
-                                    color: Colors.white.withOpacity(0.75),
-                                    fontSize: 8,
-                                    fontWeight: FontWeight.bold,
-                                    decoration: TextDecoration.none,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
+                        child: VideoWatermarkOverlay(
+                          config: (_fvc.videoState?.watermark ??
+                                  WatermarkConfig.defaults)
+                              .video,
+                          text: _fvc.videoState?.watermarkText ?? '',
+                          scale: 0.66,
                         ),
                       ),
 
