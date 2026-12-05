@@ -8,6 +8,7 @@ import '../../core/constants/app_colors.dart';
 import 'login_screen.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
+import '../../core/utils/input_sanitizer.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 import 'otp_verification_screen.dart';
@@ -164,9 +165,9 @@ class _RegisterScreenState extends State<RegisterScreen>
     setState(() => _errorMessage = null);
 
     final name = _nameController.text.trim();
-    final phone = _phoneController.text.trim();
-    final username = _usernameController.text.trim();
-    final email = _emailController.text.trim();
+    final phone = stripInvisible(_phoneController.text);
+    final username = stripInvisible(_usernameController.text);
+    final email = sanitizeEmail(_emailController.text);
     final password = _passwordController.text;
     final confirmPassword = _confirmPasswordController.text;
 
@@ -183,7 +184,6 @@ class _RegisterScreenState extends State<RegisterScreen>
       return;
     }
 
-    final emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
     if (!emailRegex.hasMatch(email)) {
       setState(() => _errorMessage = AppLocalizations.of(context)!.emailInvalid);
       return;

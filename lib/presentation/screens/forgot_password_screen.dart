@@ -5,6 +5,7 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
+import '../../core/utils/input_sanitizer.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 import 'reset_password_screen.dart';
@@ -46,7 +47,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   Future<void> _handleSendCode() async {
     setState(() => _errorMessage = null);
 
-    final identifier = _identifierController.text.trim();
+    final identifier = stripInvisible(_identifierController.text);
 
     if (identifier.isEmpty) {
       setState(() =>

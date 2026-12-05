@@ -19,6 +19,7 @@ import 'forgot_password_screen.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
 import '../../core/constants/api_constants.dart';
+import '../../core/utils/input_sanitizer.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 
@@ -172,8 +173,9 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _handleLogin() async {
-    final identifier = _identifierController.text.trim();
-    final password = _passwordController.text.trim();
+    final identifier = stripInvisible(_identifierController.text);
+    // ⚠️ الباسورد يتبعت زي ما هو (بدون trim) عشان لو آخره مسافة تتحسب زي صفحة إنشاء الحساب وإعادة التعيين
+    final password = _passwordController.text;
 
     if (identifier.isEmpty || password.isEmpty) {
       setState(
