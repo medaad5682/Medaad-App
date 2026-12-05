@@ -7,6 +7,7 @@ import '../../../core/services/storage_service.dart';
 import '../../../core/services/app_state.dart'; // ✅ ضروري لتحديث الحالة العامة
 import '../../../core/services/bunny_tus_upload_service.dart';
 import '../../widgets/custom_text_field.dart';
+import 'watermark_settings_screen.dart'; // 💧 تحكم المدرس في العلامة المائية (كورس/مادة)
 import '../../../core/constants/app_colors.dart';
 import 'package:Medaad/l10n/generated/app_localizations.dart';
 
@@ -621,6 +622,69 @@ class _ManageContentScreenState extends State<ManageContentScreen> {
     }
   }
 
+  /// 💧 بند فتح شاشة العلامة المائية (يظهر أثناء التعديل لكورس أو مادة).
+  Widget _buildWatermarkEntry() {
+    final id = widget.initialData?['id']?.toString();
+    if (id == null || id.isEmpty) return const SizedBox.shrink();
+    final isSubject = widget.contentType == ContentType.subject;
+    final title = _titleController.text.trim().isNotEmpty
+        ? _titleController.text.trim()
+        : (widget.initialData?['title']?.toString() ?? '');
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => WatermarkSettingsScreen(
+              level: isSubject ? 'subject' : 'course',
+              id: id,
+              title: title,
+            ),
+          ),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: AppColors.backgroundSecondary,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.accentYellow.withOpacity(0.35)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.water_drop_outlined, color: AppColors.accentYellow),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    AppState.isArabic ? 'العلامة المائية للطلاب' : 'Student watermark',
+                    style: TextStyle(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    AppState.isArabic
+                        ? 'التحكم في الظهور والحركة والحجم والمحتوى (فيديو و PDF)'
+                        : 'Control visibility, motion, size and content (video & PDF)',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right, color: AppColors.textSecondary),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     String titleText = '';
@@ -826,6 +890,14 @@ class _ManageContentScreenState extends State<ManageContentScreen> {
                       prefixIcon: Icons.attach_money,
                       keyboardType: TextInputType.number,
                     ),
+                    const SizedBox(height: 16),
+                  ],
+
+                  // 💧 العلامة المائية للطلاب (فيديو + PDF) — أثناء تعديل كورس/مادة فقط
+                  if (isEditing &&
+                      (widget.contentType == ContentType.course ||
+                          widget.contentType == ContentType.subject)) ...[
+                    _buildWatermarkEntry(),
                     const SizedBox(height: 16),
                   ],
 
