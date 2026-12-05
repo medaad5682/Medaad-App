@@ -10,6 +10,8 @@ import '../../core/services/download_manager.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/teacher_service.dart';
+import '../../core/services/watermark_repository.dart'; // 💧 كاش إعدادات العلامة المائية (للأوفلاين)
+import '../../data/models/watermark_config.dart';
 import 'video_player_screen.dart';
 import 'native_video_player_screen.dart';
 import 'youtube_player_screen.dart';
@@ -28,6 +30,9 @@ class ChapterContentsScreen extends StatefulWidget {
   final String subjectId;
   final Map<String, dynamic>? playerSettings;
 
+  /// 💧 إعدادات العلامة المائية من آخر جلب لمحتوى المادة (تمرّرها شاشة المادة).
+  final WatermarkConfig? watermark;
+
   const ChapterContentsScreen({
     super.key,
     required this.chapter,
@@ -35,6 +40,7 @@ class ChapterContentsScreen extends StatefulWidget {
     required this.subjectTitle,
     required this.subjectId,
     this.playerSettings,
+    this.watermark,
   });
 
   @override
@@ -52,6 +58,8 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
     'can_create_exam': true,
   };
   late Map<String, dynamic> _currentChapter;
+  // 💧 آخر إعداد علامة مائية وصل (يتحدّث مع كل جلب لمحتوى المادة)
+  WatermarkConfig? _watermark;
   bool _isLoading = false;
   // 🛡️ يبقى false إلى أن يصل رد /teacher/permissions الحقيقي — نستخدمه لمنع
   // ظهور الأيقونة كمفعّلة لحظياً (بالاعتماد على القيمة الافتراضية أعلاه) قبل
@@ -62,6 +70,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
   void initState() {
     super.initState();
     _currentChapter = widget.chapter;
+    _watermark = widget.watermark;
     _checkUserRole();
   }
 
@@ -128,8 +137,14 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
           orElse: () => _currentChapter,
         );
 
+        // 💧 آخر جلب ناجح ⇒ يستبدل الكاش المحلي (يعتمد عليه التشغيل الأوفلاين)
+        final freshWatermark = await WatermarkRepository.instance
+            .ingest(widget.subjectId, res.data['watermark']);
+        if (!mounted) return;
+
         setState(() {
           _currentChapter = Map<String, dynamic>.from(updatedChapter);
+          if (freshWatermark != null) _watermark = freshWatermark;
         });
       }
     } catch (e) {
@@ -315,7 +330,12 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
             Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => YoutubePlayerScreen(videoId: youtubeId, title: videoTitle),
+                builder: (_) => YoutubePlayerScreen(
+                  videoId: youtubeId,
+                  title: videoTitle,
+                  watermark: _watermark,
+                  subjectId: widget.subjectId,
+                ),
               ),
             );
           } else {
@@ -348,6 +368,8 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                     streams: qualities,
                     title: videoTitle,
                     lessonId: video['id'].toString(),
+                    watermark: _watermark,
+                    subjectId: widget.subjectId,
                   ),
                 ),
               );
@@ -359,6 +381,8 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                     streams: qualities,
                     title: videoTitle,
                     lessonId: video['id'].toString(),
+                    watermark: _watermark,
+                    subjectId: widget.subjectId,
                   ),
                 ),
               );
@@ -440,6 +464,8 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                   // ✅ [RESUME] لحفظ/استعادة موضع المشاهدة فقط (بدون lessonId
                   // عشان ما نفعّلش جلب روابط Bunny عند إعادة المحاولة).
                   progressLessonId: video['id'].toString(),
+                  watermark: _watermark,
+                  subjectId: widget.subjectId,
                 ),
               ),
             );
@@ -1375,7 +1401,10 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                           context,
                           MaterialPageRoute(
                               builder: (_) => PdfViewerScreen(
-                                  pdfId: pdfId, title: pdf['title'])));
+                                  pdfId: pdfId,
+                                  title: pdf['title'],
+                                  watermark: _watermark,
+                                  subjectId: widget.subjectId)));
                     }),
                   ),
                   Container(

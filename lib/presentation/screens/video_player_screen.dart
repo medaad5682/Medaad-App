@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -21,6 +20,9 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
+import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
+import '../../data/models/watermark_config.dart';
+import '../widgets/watermark/video_watermark_overlay.dart';
 import '../../core/services/local_proxy.dart';
 import '../../core/services/video_progress_service.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
@@ -46,6 +48,11 @@ class VideoPlayerScreen extends StatefulWidget {
   /// Explode. لو null بنستخدم [lessonId].
   final String? progressLessonId;
 
+  /// 💧 إعدادات العلامة المائية من آخر جلب لمحتوى المادة (أونلاين). لو null
+  /// (تشغيل أوفلاين مثلاً) نقرأ آخر نسخة محفوظة لـ [subjectId] ثم الافتراضي.
+  final WatermarkConfig? watermark;
+  final String? subjectId;
+
   const VideoPlayerScreen({
     super.key,
     required this.streams,
@@ -53,6 +60,8 @@ class VideoPlayerScreen extends StatefulWidget {
     this.preReadyAudioUrl,
     this.lessonId,
     this.progressLessonId,
+    this.watermark,
+    this.subjectId,
   });
 
   @override
@@ -156,8 +165,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   bool _isDisposing = false;
 
-  Timer? _watermarkTimer;
-  Alignment _watermarkAlignment = Alignment.topRight;
+  // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
+  WatermarkConfig _wm = WatermarkConfig.defaults;
   String _watermarkText = "";
 
   Timer? _seekDebounceTimer;
@@ -454,8 +463,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       });
 
-      _loadUserData();
-      _startWatermarkAnimation();
+      _initWatermark();
 
       if (mounted) {
         setState(() => _isInitialized = true);
@@ -1201,44 +1209,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
-  void _loadUserData() {
-    String displayText = '';
-    if (AppState().userData != null) {
-      displayText = AppState().userData!['phone'] != null
-          ? AppState().userData!['phone']
-          : '';
-    }
-    if (displayText.isEmpty) {
-      try {
-        if (Hive.isBoxOpen('auth_box')) {
-          var box = Hive.box('auth_box');
-          displayText = box.get('phone') ?? box.get('username') ?? '';
-        }
-      } catch (_) {}
-    }
-    if (mounted) {
-      setState(() {
-        _watermarkText = displayText.isNotEmpty
-            ? displayText
-            : AppState().userData!['username'] ?? 'Unknown User';
-      });
-    }
-  }
-
-  void _startWatermarkAnimation() {
-    _watermarkTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
-      if (_isDisposing) {
-        timer.cancel();
-        return;
-      }
-      if (mounted) {
-        setState(() {
-          final random = Random();
-          double x = (random.nextDouble() * 1.6) - 0.8;
-          double y = (random.nextDouble() * 1.6) - 0.8;
-          _watermarkAlignment = Alignment(x, y);
-        });
-      }
+  /// 💧 يحدد إعداد العلامة المائية (الممرّر ← كاش المادة ← الافتراضي) ونصها.
+  /// للتشغيل الأوفلاين نستخدم subjectId المخزّن مع عنصر التحميل (downloads_box).
+  Future<void> _initWatermark() async {
+    final cfg = await WatermarkRepository.instance.resolve(
+      passed: widget.watermark,
+      subjectId: widget.subjectId,
+      downloadedItemId: widget.progressLessonId ?? widget.lessonId,
+    );
+    final text = await WatermarkRepository.instance.resolveText(cfg.video.content);
+    if (!mounted || _isDisposing) return;
+    setState(() {
+      _wm = cfg;
+      _watermarkText = text;
     });
   }
 
@@ -1272,7 +1255,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _playerBufferingSubscription?.cancel();
       _playerPositionSubscription?.cancel();
       _seekDebounceTimer?.cancel();
-      _watermarkTimer?.cancel();
       _countdownTimer?.cancel();
       _seekLockReleaseTimer?.cancel();
       _leftTapTimer?.cancel();
@@ -1731,26 +1713,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
 
             if (!_isDisposing && !_isError && _isInitialized)
-              AnimatedAlign(
-                alignment: _watermarkAlignment,
-                duration: const Duration(seconds: 2),
-                child: IgnorePointer(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                    decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.6),
-                        borderRadius: BorderRadius.circular(8)),
-                    child: Text(_watermarkText,
-                        style: TextStyle(
-                            color: Colors.white.withOpacity(0.85),
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                            decoration: TextDecoration.none)),
-                  ),
-                ),
+              VideoWatermarkOverlay(
+                config: _wm.video,
+                text: _watermarkText,
               ),
-            
+
             // ── Security alert overlay ────────────────────────────────────
             // ✅ ودجت مشتركة: SafeArea + scroll (تشتغل في الوضع الأفقي) +
             // زر إعادة المحاولة + زر الإغلاق.

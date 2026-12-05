@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:youtube_player_flutter/youtube_player_flutter.dart';
@@ -15,6 +14,9 @@ import '../../core/services/video_progress_service.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/player_insets.dart';
 import '../../core/services/app_state.dart';
+import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
+import '../../data/models/watermark_config.dart';
+import '../widgets/watermark/video_watermark_overlay.dart';
 import 'package:Medaad/l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/recording_alert_overlay.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
@@ -23,10 +25,17 @@ class YoutubePlayerScreen extends StatefulWidget {
   final String videoId;
   final String title;
 
+  /// 💧 إعدادات العلامة المائية من آخر جلب لمحتوى المادة. لو null نقرأ آخر نسخة
+  /// محفوظة لـ [subjectId] ثم الافتراضي.
+  final WatermarkConfig? watermark;
+  final String? subjectId;
+
   const YoutubePlayerScreen({
     super.key,
     required this.videoId,
     required this.title,
+    this.watermark,
+    this.subjectId,
   });
 
   @override
@@ -46,8 +55,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
   bool _isCheckingRecording = false;
 
   // متغيرات العلامة المائية
-  Timer? _watermarkTimer;
-  Alignment _watermarkAlignment = Alignment.topRight;
+  WatermarkConfig _wm = WatermarkConfig.defaults;
   String _userIdText = "";
 
   // ✅ متغير لحالة الإغلاق لمنع أخطاء اللمس
@@ -80,9 +88,8 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
     // ✅ 3. تفعيل الحماية الأمنية
     _initializeProtection();
 
-    // ✅ 4. جلب رقم الهاتف وبدء التحريك
-    _getUserId();
-    _startWatermarkAnimation();
+    // ✅ 4. تحديد إعداد العلامة المائية ونصها (إعدادات المدرس)
+    _initWatermark();
 
     // ✅ 5. إعداد المشغل
     try {
@@ -265,41 +272,17 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
     }
   }
 
-  void _getUserId() {
-    String displayText = '';
-
-    if (AppState().userData != null) {
-      displayText = AppState().userData!['phone'] == null
-          ? AppState().userData!['username'] ?? ''
-          : AppState().userData!['phone'] ?? '';
-    }
-
-    if (displayText.isEmpty) {
-      try {
-        if (Hive.isBoxOpen('auth_box')) {
-          var box = Hive.box('auth_box');
-          displayText = box.get('phone') ?? box.get('username') ?? '';
-        }
-      } catch (e) {
-        // ignore
-      }
-    }
-
+  /// 💧 يحدد إعداد العلامة المائية (الممرّر ← كاش المادة ← الافتراضي) ونصها.
+  Future<void> _initWatermark() async {
+    final cfg = await WatermarkRepository.instance.resolve(
+      passed: widget.watermark,
+      subjectId: widget.subjectId,
+    );
+    final text = await WatermarkRepository.instance.resolveText(cfg.video.content);
+    if (!mounted || _isDisposing) return;
     setState(() {
-      _userIdText = displayText.isNotEmpty ? displayText : 'Unknown User';
-    });
-  }
-
-  void _startWatermarkAnimation() {
-    _watermarkTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
-      if (mounted && !_isDisposing) {
-        setState(() {
-          final random = Random();
-          double x = (random.nextDouble() * 1.8) - 0.9;
-          double y = (random.nextDouble() * 1.6) - 0.8;
-          _watermarkAlignment = Alignment(x, y);
-        });
-      }
+      _wm = cfg;
+      _userIdText = text;
     });
   }
 
@@ -311,7 +294,6 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
 
     try {
       _trackProgress(force: true); // ✅ [RESUME] احفظ الموضع قبل الإيقاف
-      _watermarkTimer?.cancel();
       _controller.pause();
       
       await WakelockPlus.disable();
@@ -343,7 +325,6 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
     WidgetsBinding.instance.removeObserver(this); // ✅ إزالة المراقب
     _recordingSubscription?.cancel();
     _protectionService.stopMonitoring();
-    _watermarkTimer?.cancel();
     
     // تأكد من الإغلاق الآمن في حال تم تدمير الـ Widget بشكل غير متوقع
     if (!_isDisposing) {
@@ -409,29 +390,11 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
             ),
             ),
 
-            // 2. العلامة المائية المتحركة
+            // 2. العلامة المائية (إعدادات المدرس)
             if (!_isDisposing)
-              AnimatedAlign(
-                duration: const Duration(seconds: 2),
-                curve: Curves.easeInOut,
-                alignment: _watermarkAlignment,
-                child: IgnorePointer(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.6),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      _userIdText,
-                      style: TextStyle(
-                        color: Colors.white.withOpacity(0.9),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
-                ),
+              VideoWatermarkOverlay(
+                config: _wm.video,
+                text: _userIdText,
               ),
 
             // 3. زر الرجوع والعنوان

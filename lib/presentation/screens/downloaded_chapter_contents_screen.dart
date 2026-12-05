@@ -115,6 +115,10 @@ class _DownloadedChapterContentsScreenState
               // أثناء التشغيل الأوفلاين بنفس الدرس — فتظهر في معرض هذا
               // الفصل بغض النظر عن كون المشاهدة كانت أونلاين أو أوفلاين.
               lessonId: item['id']?.toString(),
+
+              // 💧 العلامة المائية: التشغيل الأوفلاين يتبع آخر إعداد وصل من
+              // get-subject-content لمادة هذا الفيديو (كاش WatermarkRepository).
+              subjectId: item['subjectId']?.toString(),
             ),
           ),
         );
@@ -146,6 +150,8 @@ class _DownloadedChapterContentsScreenState
       Navigator.push(
         context,
         MaterialPageRoute(
+          // 💧 العلامة المائية: PdfViewerScreen يجلب subjectId من downloads_box
+          // (pdf_$id) ويتبع آخر إعداد محفوظ لمادة هذا الملف.
           builder: (_) => PdfViewerScreen(pdfId: id, title: title),
         ),
       );

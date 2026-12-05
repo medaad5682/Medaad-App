@@ -19,6 +19,9 @@ import '../../core/services/file_crypto_service.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/online_pdf_fetcher.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
+import '../../data/models/watermark_config.dart';
+import '../widgets/watermark/pdf_watermark_overlay.dart';
 import '../../core/services/pdf_annotation_store.dart';
 import '../../core/constants/api_constants.dart';
 
@@ -52,7 +55,19 @@ class PdfViewerScreen extends StatefulWidget {
   final String pdfId;
   final String title;
 
-  const PdfViewerScreen({super.key, required this.pdfId, required this.title});
+  /// 💧 إعدادات العلامة المائية من آخر جلب لمحتوى المادة (أونلاين). لو null
+  /// (تشغيل أوفلاين مثلاً) نقرأ آخر نسخة محفوظة لـ [subjectId] — أو لمادة
+  /// الملف المحمّل — ثم الافتراضي.
+  final WatermarkConfig? watermark;
+  final String? subjectId;
+
+  const PdfViewerScreen({
+    super.key,
+    required this.pdfId,
+    required this.title,
+    this.watermark,
+    this.subjectId,
+  });
 
   @override
   State<PdfViewerScreen> createState() => _PdfViewerScreenState();
@@ -107,6 +122,8 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
   // in the error state. This remembers the exception already sent to
   // Crashlytics so one failure produces exactly one report.
   Object? _lastReportedViewerError;
+  // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
+  WatermarkConfig _wm = WatermarkConfig.defaults;
   String _watermarkText = '';
 
   // --- إعدادات الأدوات والقراءة (محفوظة بين الجلسات) ---
@@ -379,26 +396,20 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     }
   }
 
+  /// 💧 يحدد إعداد العلامة المائية (الممرّر ← كاش المادة ← الافتراضي) ونصها.
   Future<void> _initWatermarkText() async {
-    String displayText = '';
-    if (AppState().userData != null) {
-      displayText = AppState().userData!['phone'] != null
-          ? AppState().userData!['phone']
-          : '';
-    }
-    if (displayText.isEmpty) {
-      try {
-        final box = await StorageService.openBox('auth_box');
-        displayText = box.get('phone') ?? box.get('first_name') ?? '';
-      } catch (e) {
-        debugPrint("Error fetching watermark: $e");
-      }
-    }
-    if (mounted) {
-      setState(() => _watermarkText = displayText.isNotEmpty
-          ? displayText
-          : AppState().userData!['username'] ?? 'Unknown User');
-    }
+    final cfg = await WatermarkRepository.instance.resolve(
+      passed: widget.watermark,
+      subjectId: widget.subjectId,
+      downloadedItemId: widget.pdfId,
+      isPdf: true,
+    );
+    final text = await WatermarkRepository.instance.resolveText(cfg.pdf.content);
+    if (!mounted) return;
+    setState(() {
+      _wm = cfg;
+      _watermarkText = text;
+    });
   }
 
   Future<void> _loadToolSettings() async {
@@ -1067,39 +1078,12 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     );
   }
 
-  /// نفس بنية التصميم الأصلي (Column واحد بـ spaceEvenly داخل Center) لكن
-  /// بعنصرين فقط بدلاً من ثلاثة — حذف العنصر الأوسط تحديدًا، بحيث تصبح
-  /// المسافة الرأسية بين العلامتين كالمسافة بين الأولى والثالثة في
-  /// التصميم الأصلي. الحجم والشفافية محدّثان (16 / 0.22) بدلاً من القيم
-  /// الأصلية (textScaler 2.2 / 0.35).
+  /// 💧 العلامة المائية للـ PDF — الودجت المشتركة، وتتحكم فيها إعدادات المدرس
+  /// (تفعيل، المحتوى، التخطيط، العدد، الحجم، الشفافية، الزاوية). الافتراضي هو
+  /// الشكل القديم: نصّان بزاوية -0.5 راديان، حجم 16، شفافية 0.22.
   Widget _buildWatermark() {
     if (_watermarkText.isEmpty) return const SizedBox.shrink();
-
-    return IgnorePointer(
-      child: Center(
-        child: Opacity(
-          opacity: 0.22,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: List.generate(
-              2,
-              (index) => Transform.rotate(
-                angle: -0.5,
-                child: Text(
-                  _watermarkText,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.grey.shade700,
-                    decoration: TextDecoration.none,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+    return PdfWatermarkOverlay(config: _wm.pdf, text: _watermarkText);
   }
 
   Widget _buildPageDrawer() {

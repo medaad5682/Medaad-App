@@ -25,6 +25,9 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/floating_video_controller.dart'; // إضافة متحكم الفيديو العائم
+import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
+import '../../data/models/watermark_config.dart';
+import '../widgets/watermark/video_watermark_overlay.dart';
 import '../../core/services/video_screenshot_service.dart';
 import '../../main.dart' show navigatorKey;
 
@@ -47,6 +50,11 @@ class NativeVideoPlayerScreen extends StatefulWidget {
   final String? initialQuality;
   final bool initialAutoPlay;
 
+  /// 💧 إعدادات العلامة المائية القادمة من آخر جلب لمحتوى المادة. لو null
+  /// (مثلاً تشغيل من مسار قديم) نقرأ آخر نسخة محفوظة لـ [subjectId] ثم الافتراضي.
+  final WatermarkConfig? watermark;
+  final String? subjectId;
+
   const NativeVideoPlayerScreen({
     super.key,
     required this.streams,
@@ -56,6 +64,8 @@ class NativeVideoPlayerScreen extends StatefulWidget {
     this.initialSpeed,
     this.initialQuality,
     this.initialAutoPlay = true,
+    this.watermark,
+    this.subjectId,
   });
 
   @override
@@ -136,8 +146,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   // حاجة. نجرّب إعادة تهيئة كاملة مرة قبل النزول (مرة كل دقيقة كحد أقصى).
   DateTime? _lastCodecSameQualityRetryAt;
 
-  Timer? _watermarkTimer;
-  Alignment _watermarkAlignment = Alignment.topRight;
+  // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
+  WatermarkConfig _wm = WatermarkConfig.defaults;
   String _watermarkText = "";
 
   // ── ميزة "لقطة الفيديو" (Video Frame Screenshot) — أندرويد فقط ────────
@@ -307,7 +317,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _currentSpeed = widget.initialSpeed!;
     }
     _sortQualities();
-    _loadUserData();
+    _initWatermark();
     _initializeProtection();
     _setupScreen();
   }
@@ -435,46 +445,18 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     }
   }
 
-  void _loadUserData() {
-    String displayText = '';
-
-    final userData = AppState().userData;
-    if (userData != null) {
-      displayText = (userData['phone'] as String? ?? '').trim();
-      if (displayText.isEmpty) displayText = (userData['name'] as String? ?? '').trim();
-      if (displayText.isEmpty) displayText = (userData['email'] as String? ?? '').trim();
-      if (displayText.isEmpty) displayText = (userData['username'] as String? ?? '').trim();
-    }
-
-    if (displayText.isEmpty) {
-      try {
-        if (Hive.isBoxOpen('auth_box')) {
-          final box = Hive.box('auth_box');
-          displayText = (box.get('phone') as String? ?? '').trim();
-          if (displayText.isEmpty) displayText = (box.get('name') as String? ?? '').trim();
-          if (displayText.isEmpty) displayText = (box.get('email') as String? ?? '').trim();
-          if (displayText.isEmpty) displayText = (box.get('username') as String? ?? '').trim();
-        }
-      } catch (_) {}
-    }
-
-    _watermarkText = displayText.isNotEmpty ? displayText : 'Unknown User';
-  }
-
-  void _startWatermarkAnimation() {
-    _watermarkTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
-      if (_isDisposing) {
-        timer.cancel();
-        return;
-      }
-      if (mounted) {
-        setState(() {
-          final random = Random();
-          double x = (random.nextDouble() * 1.6) - 0.8;
-          double y = (random.nextDouble() * 1.6) - 0.8;
-          _watermarkAlignment = Alignment(x, y);
-        });
-      }
+  /// 💧 يحدد إعداد العلامة المائية (الممرّر ← كاش المادة ← الافتراضي) ونصها.
+  Future<void> _initWatermark() async {
+    final cfg = await WatermarkRepository.instance.resolve(
+      passed: widget.watermark,
+      subjectId: widget.subjectId,
+      downloadedItemId: widget.lessonId,
+    );
+    final text = await WatermarkRepository.instance.resolveText(cfg.video.content);
+    if (!mounted || _isDisposing) return;
+    setState(() {
+      _wm = cfg;
+      _watermarkText = text;
     });
   }
 
@@ -501,7 +483,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
 
       _initializePlayer();
-      _startWatermarkAnimation();
     } catch (e, stack) {
       FirebaseCrashlytics.instance
           .recordError(e, stack, reason: 'Native Player Setup Error');
@@ -1593,7 +1574,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       _trackProgress(force: true);
       _betterPlayerController?.videoPlayerController?.removeListener(_onVideoValueChanged);
       _controlsAutoHideTimer?.cancel();
-      _watermarkTimer?.cancel();
       _seekIndicatorTimer?.cancel();
       _autoRetryTimer?.cancel();
       await _recordingSubscription?.cancel();
@@ -1661,7 +1641,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     
     _betterPlayerController?.videoPlayerController?.removeListener(_onVideoValueChanged);
     _controlsAutoHideTimer?.cancel();
-    _watermarkTimer?.cancel();
     _seekIndicatorTimer?.cancel();
     _autoRetryTimer?.cancel();
     _recordingSubscription?.cancel();
@@ -1813,28 +1792,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     // ✅ نُقلت إلى داخل نفس الطبقة القابلة للالتقاط حتى تظهر
                     // العلامة المائية دائماً على أي لقطة فيديو محفوظة.
                     if (!_isDisposing && !_isError && !_isInitializing)
-                      AnimatedAlign(
-                        alignment: _watermarkAlignment,
-                        duration: const Duration(seconds: 2),
-                        child: IgnorePointer(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.6),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              _watermarkText,
-                              style: TextStyle(
-                                color: Colors.white.withOpacity(0.85),
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12,
-                                decoration: TextDecoration.none,
-                              ),
-                            ),
-                          ),
-                        ),
+                      VideoWatermarkOverlay(
+                        config: _wm.video,
+                        text: _watermarkText,
                       ),
                   ],
                 ),
@@ -2190,6 +2150,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                                     initialQuality: quality,
                                     wasPlaying: wasPlaying,
                                     lessonId: lessonId,
+                                    watermark: _wm,
                                   );
 
                                   // 3. الآن أغلق المشغل الحالي وحرر الـ decoder/Surface

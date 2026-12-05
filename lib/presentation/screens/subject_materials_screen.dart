@@ -15,6 +15,8 @@ import 'teacher/manage_content_screen.dart';
 import 'teacher/create_exam_screen.dart';
 import 'teacher/exam_stats_screen.dart';
 import '../../core/services/teacher_service.dart';
+import '../../core/services/watermark_repository.dart'; // 💧 كاش إعدادات العلامة المائية (للأوفلاين)
+import '../../data/models/watermark_config.dart';
 import '../../core/constants/api_constants.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
@@ -125,6 +127,13 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
         '$_baseUrl/api/secure/get-subject-content',
         queryParameters: {'subjectId': widget.subjectId},
       );
+
+      // 💧 آخر جلب ناجح ⇒ يستبدل الكاش المحلي لإعدادات العلامة المائية لهذه المادة
+      // (التشغيل الأوفلاين يتبع آخر نسخة وصلت من هنا).
+      if (res.data is Map) {
+        await WatermarkRepository.instance
+            .ingest(widget.subjectId, (res.data as Map)['watermark']);
+      }
 
       if (mounted) {
         setState(() {
@@ -1336,6 +1345,9 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
                     subjectTitle: widget.subjectTitle,
                     subjectId: widget.subjectId,
                     playerSettings: _content?['player_settings'],
+                    watermark: _content?['watermark'] is Map
+                        ? WatermarkConfig.fromJson(_content!['watermark'])
+                        : null,
                   )),
         ).then((updatedChapter) {
           if (updatedChapter != null && updatedChapter is Map) {
