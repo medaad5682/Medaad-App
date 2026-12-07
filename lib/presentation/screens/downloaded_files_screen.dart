@@ -11,6 +11,7 @@ import '../../core/services/download_manager.dart';
 import 'downloaded_subjects_screen.dart';
 import 'video_screenshots_screen.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/content_order_repository.dart'; // 🔢 ترتيب الكورس
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 // أو المسار المناسب حسب مكان الملف
@@ -281,6 +282,37 @@ class _DownloadedFilesScreenState extends State<DownloadedFilesScreen> {
                       if (!coursesInAnyPackage.contains(e.key)) e.key: e.value
                   };
 
+                  // 🔢 ترتيب الباقات والكورسات المنفردة كما هي في المكتبة (وليس
+                  // بترتيب اكتمال التنزيل): كل عنصر يأخذ موضعه في myLibrary،
+                  // وغير الموجود في المكتبة يذهب للآخر بترتيب اكتمال التنزيل.
+                  final orderRepo = ContentOrderRepository.instance;
+                  final Map<String, int> packageLibraryIndex =
+                      orderRepo.packageIndexes();
+                  final Map<String, int> courseLibraryIndex =
+                      orderRepo.standaloneCourseIndexes();
+                  final List<_DownloadsTopEntry> topEntries = [];
+                  int entrySeq = 0;
+                  groupedPackages.forEach((pkgId, count) {
+                    topEntries.add(_DownloadsTopEntry.package(
+                        pkgId,
+                        count,
+                        packageLibraryIndex[pkgId] ??
+                            ContentOrderRepository.unknown,
+                        entrySeq++));
+                  });
+                  ungroupedCourses.forEach((title, count) {
+                    topEntries.add(_DownloadsTopEntry.course(
+                        title,
+                        count,
+                        courseLibraryIndex[title] ??
+                            ContentOrderRepository.unknown,
+                        entrySeq++));
+                  });
+                  topEntries.sort((a, b) {
+                    final int cmp = a.libraryIndex.compareTo(b.libraryIndex);
+                    return cmp != 0 ? cmp : a.seq.compareTo(b.seq);
+                  });
+
                   return ValueListenableBuilder<Map<String, double>>(
                     valueListenable: DownloadManager.downloadingProgress,
                     builder: (context, progressMap, child) {
@@ -515,47 +547,45 @@ class _DownloadedFilesScreenState extends State<DownloadedFilesScreen> {
                               const SizedBox(height: 24),
                             ],
 
-                            // 📦 قسم مجلدات الباقات (كورسات محمّلة تابعة لنفس الباقة)
-                            // أكورديون: الضغط على المجلد يفتح/يطوي كورساته
-                            // مباشرة أسفله في نفس القائمة (بدون شاشة جديدة).
-                            if (groupedPackages.isNotEmpty) ...[
-                              ...groupedPackages.entries.expand((entry) {
-                                final packageId = entry.key;
-                                final packageTitle =
-                                    packageTitles[packageId] ?? '';
-                                final isExpanded =
-                                    _expandedPackageIds.contains(packageId);
-                                final titlesInPackage = List<String>.from(
-                                    packageCourseTitles[packageId] ?? []);
-
+                            // 📦🔢 مجلدات الباقات (كورسات محمّلة تابعة لنفس الباقة) والكورسات
+                            // المنفردة، معاً وبنفس ترتيب المكتبة. مجلد الباقة أكورديون:
+                            // الضغط عليه يفتح/يطوي كورساته مباشرة أسفله في نفس القائمة
+                            // (بدون شاشة جديدة)، وكورسات الباقة نفسها بترتيب المكتبة.
+                            ...topEntries.expand((entry) {
+                              if (!entry.isPackage) {
                                 return [
-                                  _buildPackageFolderCard(
-                                    context,
-                                    packageId: packageId,
-                                    title: packageTitle,
-                                    fileCount: entry.value,
-                                    isExpanded: isExpanded,
-                                  ),
-                                  // كورسات الباقة تظهر هنا مباشرة عند الفتح فقط،
-                                  // كصف واحد بخط شجرة متصل يجمعها كلها معاً
-                                  // (بدل خط منفصل لكل بطاقة).
-                                  if (isExpanded)
-                                    _buildNestedDownloadedCoursesGroup(
-                                      context,
-                                      titlesInPackage,
-                                      groupedCourses,
-                                    ),
-                                ];
-                              }),
-                              const SizedBox(height: 12),
-                            ],
-
-                            // قسم الكورسات المحملة (كما هو، فيما عدا ما انضم منها لمجلد باقة أعلاه)
-                            if (ungroupedCourses.isNotEmpty) ...[
-                              ...ungroupedCourses.entries.map((entry) =>
                                   _buildDownloadedCourseCard(
-                                      context, entry.key, entry.value)),
-                            ],
+                                      context, entry.id, entry.fileCount),
+                                ];
+                              }
+
+                              final packageId = entry.id;
+                              final packageTitle =
+                                  packageTitles[packageId] ?? '';
+                              final isExpanded =
+                                  _expandedPackageIds.contains(packageId);
+                              final titlesInPackage = List<String>.from(
+                                  packageCourseTitles[packageId] ?? []);
+
+                              return [
+                                _buildPackageFolderCard(
+                                  context,
+                                  packageId: packageId,
+                                  title: packageTitle,
+                                  fileCount: entry.fileCount,
+                                  isExpanded: isExpanded,
+                                ),
+                                // كورسات الباقة تظهر هنا مباشرة عند الفتح فقط،
+                                // كصف واحد بخط شجرة متصل يجمعها كلها معاً
+                                // (بدل خط منفصل لكل بطاقة).
+                                if (isExpanded)
+                                  _buildNestedDownloadedCoursesGroup(
+                                    context,
+                                    titlesInPackage,
+                                    groupedCourses,
+                                  ),
+                              ];
+                            }),
                           ],
                         ),
                       );
@@ -877,4 +907,25 @@ class _DownloadedFilesScreenState extends State<DownloadedFilesScreen> {
       ),
     );
   }
+}
+
+/// عنصر في القائمة الرئيسية للتنزيلات: مجلد باقة أو كورس منفرد، مع موضعه في
+/// المكتبة ([libraryIndex]) وترتيب اكتمال تنزيله ([seq]) كمفتاح ترتيب احتياطي.
+class _DownloadsTopEntry {
+  final bool isPackage;
+  final String id; // id الباقة، أو عنوان الكورس
+  final int fileCount;
+  final int libraryIndex;
+  final int seq;
+
+  const _DownloadsTopEntry._(
+      this.isPackage, this.id, this.fileCount, this.libraryIndex, this.seq);
+
+  factory _DownloadsTopEntry.package(
+          String id, int fileCount, int libraryIndex, int seq) =>
+      _DownloadsTopEntry._(true, id, fileCount, libraryIndex, seq);
+
+  factory _DownloadsTopEntry.course(
+          String title, int fileCount, int libraryIndex, int seq) =>
+      _DownloadsTopEntry._(false, title, fileCount, libraryIndex, seq);
 }

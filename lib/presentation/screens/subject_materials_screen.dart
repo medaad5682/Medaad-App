@@ -16,6 +16,7 @@ import 'teacher/create_exam_screen.dart';
 import 'teacher/exam_stats_screen.dart';
 import '../../core/services/teacher_service.dart';
 import '../../core/services/watermark_repository.dart'; // 💧 كاش إعدادات العلامة المائية (للأوفلاين)
+import '../../core/services/content_order_repository.dart'; // 🔢 ترتيب الكورس (لعرض التنزيلات بنفس الترتيب)
 import '../../data/models/watermark_config.dart';
 import '../../core/constants/api_constants.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -133,6 +134,14 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
       if (res.data is Map) {
         await WatermarkRepository.instance
             .ingest(widget.subjectId, (res.data as Map)['watermark']);
+
+        // 🔢 نحفظ ترتيب الفصول والدروس كما وصل من السيرفر، لتعرض شاشات
+        // التنزيلات (حتى بدون إنترنت) الملفات بترتيب الكورس بدل ترتيب
+        // اكتمال التنزيل. فشل الحفظ لا يجب أن يعطّل عرض المحتوى.
+        try {
+          await ContentOrderRepository.instance
+              .ingest(widget.subjectId, res.data);
+        } catch (_) {}
       }
 
       if (mounted) {

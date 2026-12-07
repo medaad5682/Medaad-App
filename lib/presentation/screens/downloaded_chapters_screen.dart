@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/services/content_order_repository.dart'; // 🔢 ترتيب الكورس
 import 'downloaded_chapter_contents_screen.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
@@ -48,6 +49,8 @@ class _DownloadedChaptersScreenState extends State<DownloadedChaptersScreen> {
     final Map<String, int> groupedChapters = {};
     // اسم المجلد الخاص بكل فصل (لو موجود)
     final Map<String, String> chapterFolder = {};
+    // معرّف المادة لكل فصل (لقراءة ترتيبه من لقطة ترتيب المادة)
+    final Map<String, dynamic> chapterSubjectId = {};
 
     for (var key in box.keys) {
       final item = box.get(key);
@@ -57,6 +60,7 @@ class _DownloadedChaptersScreenState extends State<DownloadedChaptersScreen> {
         final chapter = item['chapter'] ??
             AppLocalizations.of(context)!.unknownChapterFallback;
         groupedChapters[chapter] = (groupedChapters[chapter] ?? 0) + 1;
+        chapterSubjectId.putIfAbsent(chapter, () => item['subjectId']);
 
         final String folder = ((item['folder'] as String?) ?? '').trim();
         if (folder.isNotEmpty && !chapterFolder.containsKey(chapter)) {
@@ -65,12 +69,29 @@ class _DownloadedChaptersScreenState extends State<DownloadedChaptersScreen> {
       }
     }
 
+    // 🔢 ترتيب الفصول كما هي في الكورس (وليس بترتيب اكتمال التنزيل). الفصول
+    // غير المعروفة الترتيب تأتي في الآخر بترتيب اكتمال التنزيل (احتياطي).
+    final repo = ContentOrderRepository.instance;
+    final List<String> chapterNames = groupedChapters.keys.toList();
+    final Map<String, int> completionSeq = {
+      for (int i = 0; i < chapterNames.length; i++) chapterNames[i]: i
+    };
+    chapterNames.sort((a, b) {
+      final int cmp = repo
+          .chapterIndex(chapterSubjectId[a], a)
+          .compareTo(repo.chapterIndex(chapterSubjectId[b], b));
+      return cmp != 0 ? cmp : completionSeq[a]!.compareTo(completionSeq[b]!);
+    });
+    final Map<String, int> sortedChapters = {
+      for (final name in chapterNames) name: groupedChapters[name]!
+    };
+
     // 🗂️ تجميع الفصول التي تشترك في نفس اسم المجلد، بنفس ترتيب أول ظهور،
     // تماماً كما في شاشة محتوى المادة أونلاين.
     final List<_DownloadedEntry> entries = [];
     final Map<String, int> folderPosition = {};
 
-    groupedChapters.forEach((chapterName, fileCount) {
+    sortedChapters.forEach((chapterName, fileCount) {
       final String folderName = chapterFolder[chapterName] ?? '';
       if (folderName.isEmpty) {
         entries.add(_DownloadedEntry.single(chapterName, fileCount));

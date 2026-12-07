@@ -9,6 +9,7 @@ import '../../core/services/local_proxy.dart'; // ✅ استيراد خدمة ا
 import 'video_player_screen.dart';
 import 'pdf_viewer_screen.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/content_order_repository.dart'; // 🔢 ترتيب الكورس
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 import 'package:Medaad/presentation/widgets/marquee_text.dart';
@@ -191,6 +192,30 @@ class _DownloadedChapterContentsScreenState
     }
   }
 
+  // 🔢 ترتيب مستقر: ترتيب الدرس في الكورس (من لقطة الترتيب المحفوظة للمادة)،
+  // والدروس غير المعروفة الترتيب تأتي في الآخر بترتيب اكتمال التنزيل
+  // (نفس السلوك القديم) كحل احتياطي.
+  void _sortByCourseOrder(List<Map<String, dynamic>> items) {
+    if (items.length < 2) return;
+    final repo = ContentOrderRepository.instance;
+    final List<MapEntry<int, Map<String, dynamic>>> decorated = [
+      for (int i = 0; i < items.length; i++)
+        MapEntry(i, items[i]),
+    ];
+    int orderOf(Map<String, dynamic> item) =>
+        repo.lessonIndex(item['subjectId'], item['key'].toString());
+
+    decorated.sort((a, b) {
+      final int cmp = orderOf(a.value).compareTo(orderOf(b.value));
+      return cmp != 0 ? cmp : a.key.compareTo(b.key);
+    });
+
+    final sorted = decorated.map((e) => e.value).toList();
+    items
+      ..clear()
+      ..addAll(sorted);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder(
@@ -219,6 +244,11 @@ class _DownloadedChapterContentsScreenState
             FirebaseCrashlytics.instance
                 .recordError(e, stack, reason: 'Error parsing Hive data');
           }
+
+          // 🔢 ترتيب الدروس كما هي في الكورس (وليس بترتيب اكتمال التنزيل).
+          // الفيديوهات والـ PDFs قائمتان منفصلتان، كلٌّ تُرتَّب على حدة.
+          _sortByCourseOrder(videoItems);
+          _sortByCourseOrder(pdfItems);
 
           return Scaffold(
             backgroundColor: AppColors.backgroundPrimary,

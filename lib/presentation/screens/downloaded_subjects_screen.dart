@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/services/content_order_repository.dart'; // 🔢 ترتيب الكورس
 import 'downloaded_chapters_screen.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
@@ -18,15 +19,44 @@ class DownloadedSubjectsScreen extends StatelessWidget {
      
     // 2. تصفية وتجميع المواد الخاصة بالكورس الحالي
     // Map<SubjectName, FileCount>
-    final Map<String, int> groupedSubjects = {};
+    final Map<String, int> unsortedSubjects = {};
+    // معرّف كل مادة (لمعرفة موضعها في الكورس)
+    final Map<String, String> subjectIdByName = {};
      
     for (var key in box.keys) {
       final item = box.get(key);
       if (item['course'] == courseTitle) {
         final subject = item['subject'] ?? AppLocalizations.of(context)!.unknownSubjectFallback;
-        groupedSubjects[subject] = (groupedSubjects[subject] ?? 0) + 1;
+        unsortedSubjects[subject] = (unsortedSubjects[subject] ?? 0) + 1;
+        if (item['subjectId'] != null) {
+          subjectIdByName.putIfAbsent(subject, () => item['subjectId'].toString());
+        }
       }
     }
+
+    // 🔢 ترتيب المواد كما هي في الكورس (وليس بترتيب اكتمال التنزيل). المواد
+    // غير المعروفة الموضع تأتي في الآخر بترتيب اكتمال التنزيل (احتياطي).
+    final List<String>? courseSubjectIds =
+        ContentOrderRepository.instance.subjectIdsOfCourse(courseTitle);
+    final List<String> subjectNames = unsortedSubjects.keys.toList();
+    final Map<String, int> completionSeq = {
+      for (int i = 0; i < subjectNames.length; i++) subjectNames[i]: i
+    };
+    int positionOf(String name) {
+      final id = subjectIdByName[name];
+      if (id == null || courseSubjectIds == null) {
+        return ContentOrderRepository.unknown;
+      }
+      final idx = courseSubjectIds.indexOf(id);
+      return idx < 0 ? ContentOrderRepository.unknown : idx;
+    }
+    subjectNames.sort((a, b) {
+      final int cmp = positionOf(a).compareTo(positionOf(b));
+      return cmp != 0 ? cmp : completionSeq[a]!.compareTo(completionSeq[b]!);
+    });
+    final Map<String, int> groupedSubjects = {
+      for (final name in subjectNames) name: unsortedSubjects[name]!
+    };
 
     return Scaffold(
       backgroundColor: AppColors.backgroundPrimary,
