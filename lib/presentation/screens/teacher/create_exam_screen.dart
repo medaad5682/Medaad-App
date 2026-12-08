@@ -30,6 +30,8 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
   // ✅ إضافة متغيرات الإعادة والإشعارات
   bool _allowRetake = false;
   bool _notifyStudents = false;
+  // null = لم يُحدَّد (لا نرسله للسيرفر حتى لا نصفّر إعداد المعلم بالغلط)
+  bool? _essayAutoReveal;
    
   DateTime? _startDate; 
   DateTime? _endDate;      
@@ -60,6 +62,7 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
         
         // ✅ جلب إعداد سماحية الإعادة من السيرفر
         _allowRetake = data['allow_retake'] ?? false;
+        _essayAutoReveal = data['essay_auto_reveal'] as bool?;
 
         // ✅ جلب الحالة الحالية لعلَم الإشعار من السيرفر، حتى يقرر المعلم
         //    عند التعديل هل يريد إرسال إشعار جديد لموعد البدء الجديد أم لا
@@ -312,6 +315,7 @@ imageUrl = uploadResult['url']; // استخراج الرابط فقط
         'randomizeQuestions': _randomizeQuestions, 
         'randomizeOptions': _randomizeOptions,     
         'allow_retake': _allowRetake, // ✅ إرسال إعداد السماح بالتدريب
+        if (_essayAutoReveal != null) 'essay_auto_reveal': _essayAutoReveal!,
         'notifyStudents': _notifyStudents, // ✅ إرسال إعداد الإشعارات
         'start_time': _startDate!.toIso8601String(), 
         'end_time': _endDate!.toIso8601String(),
@@ -428,6 +432,21 @@ imageUrl = uploadResult['url']; // استخراج الرابط فقط
                           value: _allowRetake,
                           activeColor: AppColors.accentYellow,
                           onChanged: (val) => setState(() => _allowRetake = val),
+                        ),
+
+                        // ✅ إظهار الإجابة النموذجية تلقائياً للأسئلة المقالية (بدون تصحيح يدوي)
+                        Divider(height: 1, color: AppColors.textSecondary.withOpacity(0.1)),
+                        SwitchListTile(
+                          title: Text(AppLocalizations.of(context)!.essayAutoRevealTitle, style: TextStyle(color: AppColors.textPrimary)),
+                          subtitle: Text(
+                            (_essayAutoReveal ?? false)
+                                ? AppLocalizations.of(context)!.essayAutoRevealWarning
+                                : AppLocalizations.of(context)!.essayAutoRevealSubtitle,
+                            style: TextStyle(color: AppColors.textSecondary),
+                          ),
+                          value: _essayAutoReveal ?? false,
+                          activeColor: AppColors.accentYellow,
+                          onChanged: (val) => setState(() => _essayAutoReveal = val),
                         ),
 
                         // ✅ خيار إرسال الإشعار يظهر عند الإنشاء والتعديل معاً — يقرر المعلم
