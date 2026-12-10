@@ -1,6 +1,39 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:flutter/widgets.dart';
+
+/// الاتجاهات المسموحة داخل شاشات المشغّل: رأسي + أفقي بالاتجاهين.
+/// الشاشة بتلف مع التليفون (وبتحترم قفل التدوير بتاع النظام).
+/// الرأسي المقلوب مستبعد لأن أغلب الآيفونات مش بتدعمه.
+class PlayerOrientations {
+  PlayerOrientations._();
+
+  static const List<DeviceOrientation> allowed = [
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ];
+
+  static const List<DeviceOrientation> portraitOnly = [
+    DeviceOrientation.portraitUp,
+  ];
+
+  static const List<DeviceOrientation> landscapeOnly = [
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ];
+
+  /// زر "لف الشاشة": يقلب للاتجاه التاني ويثبّته، حتى لو التدوير مقفول في
+  /// التليفون. التثبيت بيفضل لحد ما الطالب يخرج من المشغّل (شاشات الخروج
+  /// بترجّع اتجاهات التطبيق العادية بنفسها).
+  static Future<void> toggle(BuildContext context) {
+    final isPortrait =
+        MediaQuery.orientationOf(context) == Orientation.portrait;
+    return SystemChrome.setPreferredOrientations(
+        isPortrait ? landscapeOnly : portraitOnly);
+  }
+}
 
 /// مساحة النظام (taskbar / شريط التنقل / الـ gesture area) اللي لازم أدوات
 /// تحكم المشغّل تبعد عنها.
