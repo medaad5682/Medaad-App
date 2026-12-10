@@ -126,6 +126,19 @@ class MainActivity: FlutterActivity() {
                 "getRecordingDiagnostics" -> {
                     result.success(getRecordingDiagnostics())
                 }
+                // هل "التدوير التلقائي" شغال في التليفون؟ (المشغّلات بتفتح أفقي لو لأ)
+                "isAutoRotateEnabled" -> {
+                    val enabled = try {
+                        android.provider.Settings.System.getInt(
+                            contentResolver,
+                            android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                            1
+                        ) == 1
+                    } catch (e: Throwable) {
+                        true
+                    }
+                    result.success(enabled)
+                }
                 // وضع الرسم في قارئ الـ PDF: إيصال كل عيّنات اللمس بلا تجميع
                 "setUnbufferedInput" -> {
                     unbufferedInput = (call.arguments as? Boolean) ?: false
