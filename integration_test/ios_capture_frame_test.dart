@@ -14,8 +14,11 @@ import 'dart:ui' as ui;
 
 import 'package:better_player_plus/better_player_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+import 'package:Medaad/core/utils/video_frame_composer.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -89,6 +92,92 @@ void main() {
     skip: !onIos,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  // ③ الدمج الكامل زي _captureIosFramePng في الأب بالظبط:
+  //    captureFrame (native) + العلامة المائية من RepaintBoundary → VideoFrameComposer.
+  //    الصندوق 300x150 (2:1) والفيديو 4:3 → contain: فيديو عرضه 200 من x=50 لـ 250
+  //    وشريطين أسودين على الجنبين. العلامة = مربع أزرق 20x20 في الركن الأيسر العلوي.
+  testWidgets(
+    'الدمج الكامل: إطار الـ native + العلامة المائية → VideoFrameComposer',
+    (tester) async {
+      final boxKey = GlobalKey();
+      final wmKey = GlobalKey();
+      final h = await _Harness.start(
+        tester,
+        wrap: (player) => RepaintBoundary(
+          key: boxKey,
+          child: SizedBox(
+            width: 300,
+            height: 150,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                player,
+                RepaintBoundary(
+                  key: wmKey,
+                  child: const Stack(
+                    children: [
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        width: 20,
+                        height: 20,
+                        child: ColoredBox(color: Color(0xFF0000FF)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      try {
+        await h.controller.pause();
+        await h.seekAndSettle(tester, 500);
+        final raw = await h.captureBytes('compose-src paused@0.5s');
+
+        final box =
+            boxKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
+        final wm =
+            wmKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
+        final dpr = tester.view.devicePixelRatio;
+        final overlay = await wm.toImage(pixelRatio: dpr);
+        final Uint8List composed;
+        try {
+          composed = await VideoFrameComposer.compose(
+            frameBytes: raw,
+            boxSize: box.size,
+            pixelRatio: dpr,
+            fit: BoxFit.contain,
+            overlay: overlay,
+          );
+        } finally {
+          overlay.dispose();
+        }
+        debugPrint('COMPOSED_PNG_BASE64[compose paused@0.5s]: ${base64Encode(composed)}');
+
+        final c = await _Frame.decode(composed);
+        int px(double v) => (v * dpr).round();
+        expect(c.width, px(300), reason: 'عرض الناتج لازم = عرض الصندوق × dpr');
+        expect(c.height, px(150), reason: 'ارتفاع الناتج لازم = ارتفاع الصندوق × dpr');
+        _expectRed(c, 'compose: نص الفيديو');
+        final mark = c.at(px(10), px(10));
+        expect(mark.isBlue, isTrue,
+            reason: '[compose] العلامة المائية مش ظاهرة: البكسل (10,10) = $mark');
+        final left = c.at(px(25), px(75));
+        expect(left.isBlack, isTrue,
+            reason: '[compose] الشريط الأيسر المفروض أسود لكنه $left');
+        final right = c.at(px(275), px(75));
+        expect(right.isBlack, isTrue,
+            reason: '[compose] الشريط الأيمن المفروض أسود لكنه $right');
+      } finally {
+        await h.dispose();
+      }
+    },
+    skip: !onIos,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 }
 
 // ───────────────────────── helpers ─────────────────────────
@@ -99,7 +188,10 @@ class _Harness {
   final File file;
   Completer<void> initialized = Completer<void>();
 
-  static Future<_Harness> start(WidgetTester tester) async {
+  static Future<_Harness> start(
+    WidgetTester tester, {
+    Widget Function(Widget player)? wrap,
+  }) async {
     final dir = await Directory.systemTemp.createTemp('capture_test');
     final file = File('${dir.path}/color_test.mp4');
     await file.writeAsBytes(base64Decode(_videoBase64.replaceAll(RegExp(r'\s'), '')));
@@ -129,10 +221,12 @@ class _Harness {
         home: Scaffold(
           backgroundColor: Colors.black,
           body: Center(
-            child: AspectRatio(
-              aspectRatio: 4 / 3,
-              child: BetterPlayer(controller: controller),
-            ),
+            child: wrap != null
+                ? wrap(BetterPlayer(controller: controller))
+                : AspectRatio(
+                    aspectRatio: 4 / 3,
+                    child: BetterPlayer(controller: controller),
+                  ),
           ),
         ),
       ),
@@ -147,7 +241,10 @@ class _Harness {
     await tester.pump(const Duration(milliseconds: 700));
   }
 
-  Future<_Frame> capture(String label) async {
+  Future<_Frame> capture(String label) async =>
+      _Frame.decode(await captureBytes(label));
+
+  Future<Uint8List> captureBytes(String label) async {
     final vpc = controller.videoPlayerController;
     expect(vpc, isNotNull, reason: '[$label] videoPlayerController is null');
     // لو الـ native رجّع خطأ (NO_FRAME/NO_OUTPUT/...) هيطلع PlatformException
@@ -157,7 +254,7 @@ class _Harness {
     expect(png!.isNotEmpty, isTrue, reason: '[$label] captureFrame() رجّع bytes فاضية');
     // للتشخيص: الـ PNG صغير (لون واحد) فبنطبعه base64 عشان تقدر تشوفه لو فشل.
     debugPrint('FRAME_PNG_BASE64[$label]: ${base64Encode(png)}');
-    return _Frame.decode(png);
+    return png;
   }
 
   Future<void> dispose() async {
@@ -189,6 +286,8 @@ class _Px {
   const _Px(this.r, this.g, this.b);
   final int r, g, b;
   bool get isRed => r > 150 && g < 100 && b < 100;
+  bool get isBlue => b > 150 && r < 100 && g < 100;
+  bool get isBlack => r < 40 && g < 40 && b < 40;
   bool get isGreen => g > 150 && r < 100 && b < 100;
   @override
   String toString() => 'RGB($r,$g,$b)';
@@ -204,6 +303,11 @@ class _Frame {
     final img = (await codec.getNextFrame()).image;
     final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
     return _Frame(img.width, img.height, bd!);
+  }
+
+  _Px at(int x, int y) {
+    final i = (y * width + x) * 4;
+    return _Px(_data.getUint8(i), _data.getUint8(i + 1), _data.getUint8(i + 2));
   }
 
   _Px get center {
