@@ -21,11 +21,17 @@ class VideoWatermarkOverlay extends StatefulWidget {
   final String text;
   final double scale;
 
+  /// نسبة عرض/ارتفاع الفيديو. في الوضع الرأسي الفيديو بيبقى شريط في نص
+  /// الشاشة، فبنحصر حركة العلامة المائية جوه مساحة الفيديو بدل المساحات
+  /// السوداء. في الأفقي السلوك زي ما هو (ملء الشاشة).
+  final double? videoAspectRatio;
+
   const VideoWatermarkOverlay({
     super.key,
     required this.config,
     required this.text,
     this.scale = 1.0,
+    this.videoAspectRatio,
   });
 
   @override
@@ -92,7 +98,7 @@ class _VideoWatermarkOverlayState extends State<VideoWatermarkOverlay> {
     final s = widget.scale;
     final glideMs = cfg.motion == 'jump' ? (cfg.glideSec * 1000).round() : 0;
 
-    return AnimatedAlign(
+    final Widget overlay = AnimatedAlign(
       alignment: _alignment,
       duration: Duration(milliseconds: glideMs),
       child: IgnorePointer(
@@ -121,5 +127,13 @@ class _VideoWatermarkOverlayState extends State<VideoWatermarkOverlay> {
         ),
       ),
     );
+
+    final ar = widget.videoAspectRatio;
+    if (ar != null &&
+        ar > 0 &&
+        MediaQuery.orientationOf(context) == Orientation.portrait) {
+      return Center(child: AspectRatio(aspectRatio: ar, child: overlay));
+    }
+    return overlay;
   }
 }
