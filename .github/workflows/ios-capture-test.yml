@@ -1,0 +1,76 @@
+name: iOS captureFrame tests
+
+# تشغيل يدوي من تبويب Actions → "iOS captureFrame tests" → Run workflow
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Clean and Install
+        run: |
+          rm -f pubspec.lock
+          rm -f ios/Podfile.lock
+          flutter clean
+          flutter pub get
+
+      # ① اختبار الوحدة (سريع، مش محتاج Simulator)
+      - name: Unit tests (VideoFrameComposer + FrameSanity)
+        run: flutter test test/video_frame_composer_test.dart
+
+      # ملف فايربيس مطلوب بس عشان مشروع Xcode بيشاور عليه أثناء البناء
+      # (الاختبار نفسه ما بيشغّلش فايربيس).
+      - name: Create Firebase Config
+        env:
+          GOOGLE_PLIST_DATA: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_PLIST_DATA" ]; then
+            echo "$GOOGLE_PLIST_DATA" | base64 --decode > ios/Runner/GoogleService-Info.plist
+          else
+            echo "⚠️ secret مش موجود — بنعمل plist مؤقت للبناء بس"
+            cat > ios/Runner/GoogleService-Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>BUNDLE_ID</key><string>com.medaad.edu</string>
+            <key>GOOGLE_APP_ID</key><string>1:000000000000:ios:0000000000000000</string>
+            <key>GCM_SENDER_ID</key><string>000000000000</string>
+            <key>API_KEY</key><string>dummy</string>
+            <key>PROJECT_ID</key><string>dummy</string>
+          </dict></plist>
+          PLIST
+          fi
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --repo-update
+
+      # ② نجيب أول iPhone Simulator متاح ونشغّله
+      - name: Boot iPhone Simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']))
+          ")
+          echo "Using simulator: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+
+      # ③ اختبار التكامل على الـ Simulator
+      - name: Integration test (captureFrame on iOS Simulator)
+        run: flutter test integration_test/ios_capture_frame_test.dart -d "$SIM_UDID" --reporter expanded
