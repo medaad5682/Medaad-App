@@ -77,7 +77,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
 
     // ✅ 1. ملء الشاشة، والاتجاه (رأسي/أفقي) بيتبع وضع التليفون
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations(PlayerOrientations.allowed);
+    unawaited(PlayerOrientations.applyInitial());
 
     // ✅ 2. تفعيل Wakelock لمنع انطفاء الشاشة
     WakelockPlus.enable();

@@ -461,7 +461,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _setupScreen() async {
     try {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      await SystemChrome.setPreferredOrientations(PlayerOrientations.allowed);
+      await PlayerOrientations.applyInitial();
       await WakelockPlus.enable();
 
       if (_currentQuality.isEmpty || _streamsMap[_currentQuality] == null) {
@@ -1188,10 +1188,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     if (mounted) setState(() {});
   }
 
-  void _setSpeed(double speed) {
+  Future<void> _setSpeed(double speed) async {
+    if (!mounted || _isDisposing) return;
     setState(() => _currentSpeed = speed);
     try {
-      _betterPlayerController?.setSpeed(speed);
+      await _betterPlayerController?.setSpeed(speed);
     } catch (e) {
       FirebaseCrashlytics.instance
           .recordError(e, null, reason: 'Native Player setSpeed Error');

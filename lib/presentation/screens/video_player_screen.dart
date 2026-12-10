@@ -335,7 +335,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     try {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      await SystemChrome.setPreferredOrientations(PlayerOrientations.allowed);
+      await PlayerOrientations.applyInitial();
 
       await WakelockPlus.enable();
       await _startProxyServer();
