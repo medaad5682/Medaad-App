@@ -77,8 +77,24 @@ class _PlaybackSpeedSheetBody extends StatefulWidget {
 }
 
 class _PlaybackSpeedSheetBodyState extends State<_PlaybackSpeedSheetBody> {
-  late double _value = PlaybackSpeed.normalize(widget.initial);
-  late double _applied = _value;
+  /// القيمة المعروضة حالياً على الشريط (بتتغير مع كل حركة).
+  late double _value;
+
+  /// آخر قيمة اتبعتت فعلاً للمشغّل.
+  ///
+  /// ⚠️ لازم تتهيّأ في initState مش بـ `late double _applied = _value;`:
+  /// الـ late initializer بيتنفذ أول مرة الحقل يتقرا فيها، وده كان بيحصل جوه
+  /// `_commit()` بعد ما `_preview()` غيّرت `_value` — فـ `_applied` كان بياخد
+  /// القيمة الجديدة، والشرط `_value == _applied` بيرجّع من غير ما يطبّق، وأول
+  /// تغيير بعد فتح الشيت كان بيضيع دايماً.
+  late double _applied;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = PlaybackSpeed.normalize(widget.initial);
+    _applied = _value;
+  }
 
   void _preview(double v) {
     final n = PlaybackSpeed.normalize(v);
