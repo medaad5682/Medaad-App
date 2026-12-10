@@ -19,6 +19,12 @@ jobs:
           channel: 'stable'
           cache: true
 
+      # Flutter 3.50+ بيحاول يضيف Swift Package Manager لمشروع Xcode قبل البناء،
+      # وده كان بيوقع بـ "Unable to get scheme file for Runner". المشروع شغّال
+      # بـ CocoaPods أصلاً، فبنقفل SPM هنا عشان البناء يمشي زي build-ios-app.yml.
+      - name: Disable Swift Package Manager
+        run: flutter config --no-enable-swift-package-manager
+
       - name: Clean and Install
         run: |
           rm -f pubspec.lock
