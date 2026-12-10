@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -99,6 +100,20 @@ class _PlaybackSpeedSheetBodyState extends State<_PlaybackSpeedSheetBody> {
     _commit();
   }
 
+  /// أمان إضافي: لو الشيت اتقفل (سحب لتحت / ضغط برا / زر الرجوع) وفيه قيمة
+  /// لسه متطبقتش، نطبقها بدل ما تضيع. بنأجلها microtask لأن استدعاء
+  /// setState في الشاشة الأم أثناء dispose ممنوع في فلاتر.
+  @override
+  void dispose() {
+    if (_value != _applied) {
+      final v = _value;
+      final cb = widget.onSelected;
+      _applied = v;
+      Future.microtask(() => cb(v));
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -184,7 +199,16 @@ class _PlaybackSpeedSheetBodyState extends State<_PlaybackSpeedSheetBody> {
 
 /// شريط مرسوم يدوياً علشان مكان الأرقام تحت العلامات يبقى مضبوط بالبكسل
 /// (Slider الافتراضي حشوته الداخلية بتختلف حسب نسخة Material).
-class _SpeedSlider extends StatelessWidget {
+///
+/// الشريط بيعتمد على أحداث اللمس الخام (Listener) مش على GestureDetector:
+/// - أحداث الـ pointer (down/move/up/cancel) بتوصل دايماً، فالقيمة بتتطبق
+///   عند رفع الإصبع أو إلغاء اللمس حتى لو الجيست اتلغى.
+/// - الـ GestureDetector الأفقي كان بيدخل في تنافس (gesture arena) مع سحب
+///   الـ bottom sheet الرأسي (سحب للإغلاق)؛ لو السحب كان مايل شوية كان
+///   الشيت بياخد اللمسة ونهاية السحب مابتوصلش فالسرعة مابتتطبقش.
+/// - الـ EagerGestureRecognizer بيحجز اللمسة فوراً داخل مساحة الشريط
+///   فسحب الشيت مايقدرش يسرقها (الشيت لسه بيتسحب من المقبض والعنوان).
+class _SpeedSlider extends StatefulWidget {
   const _SpeedSlider({
     required this.value,
     required this.onChanged,
@@ -195,8 +219,16 @@ class _SpeedSlider extends StatelessWidget {
   final ValueChanged<double> onChanged;
   final VoidCallback onChangeEnd;
 
+  @override
+  State<_SpeedSlider> createState() => _SpeedSliderState();
+}
+
+class _SpeedSliderState extends State<_SpeedSlider> {
   static const double _hPad = 14;
   static const double _height = 58;
+
+  /// الإصبع النشط حالياً (نتجاهل أي لمسة تانية أثناء السحب).
+  int? _activePointer;
 
   @override
   Widget build(BuildContext context) {
@@ -210,22 +242,52 @@ class _SpeedSlider extends StatelessWidget {
           return PlaybackSpeed.min + t * (PlaybackSpeed.max - PlaybackSpeed.min);
         }
 
-        return GestureDetector(
+        void down(PointerDownEvent e) {
+          if (_activePointer != null) return;
+          _activePointer = e.pointer;
+          widget.onChanged(valueAt(e.localPosition.dx));
+        }
+
+        void move(PointerMoveEvent e) {
+          if (e.pointer != _activePointer) return;
+          widget.onChanged(valueAt(e.localPosition.dx));
+        }
+
+        void up(PointerUpEvent e) {
+          if (e.pointer != _activePointer) return;
+          _activePointer = null;
+          widget.onChanged(valueAt(e.localPosition.dx));
+          widget.onChangeEnd();
+        }
+
+        void cancel(PointerCancelEvent e) {
+          if (e.pointer != _activePointer) return;
+          _activePointer = null;
+          widget.onChangeEnd();
+        }
+
+        return RawGestureDetector(
           behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: (d) => onChanged(valueAt(d.localPosition.dx)),
-          onHorizontalDragUpdate: (d) => onChanged(valueAt(d.localPosition.dx)),
-          onHorizontalDragEnd: (_) => onChangeEnd(),
-          onHorizontalDragCancel: onChangeEnd,
-          onTapUp: (d) {
-            onChanged(valueAt(d.localPosition.dx));
-            onChangeEnd();
+          gestures: <Type, GestureRecognizerFactory>{
+            EagerGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
+              () => EagerGestureRecognizer(),
+              (_) {},
+            ),
           },
-          child: CustomPaint(
-            size: Size(width, _height),
-            painter: _SpeedSliderPainter(
-              value: value,
-              hPad: _hPad,
-              activeColor: AppColors.accentYellow,
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: down,
+            onPointerMove: move,
+            onPointerUp: up,
+            onPointerCancel: cancel,
+            child: CustomPaint(
+              size: Size(width, _height),
+              painter: _SpeedSliderPainter(
+                value: widget.value,
+                hPad: _hPad,
+                activeColor: AppColors.accentYellow,
+              ),
             ),
           ),
         );
