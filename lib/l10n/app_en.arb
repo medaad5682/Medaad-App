@@ -3341,5 +3341,17 @@
   "offlineLimitStillOffline": "Still no internet connection. Check your connection and try again.",
   "@offlineLimitStillOffline": {
     "description": "Snackbar shown when the user taps retry on the blocking screen but there is still no connection"
+  },
+  "playbackSpeedTitle": "Playback speed",
+  "@playbackSpeedTitle": {
+    "description": "Title of the playback speed sheet in the video players"
+  },
+  "normalSpeedLabel": "Normal",
+  "@normalSpeedLabel": {
+    "description": "Button in the playback speed sheet that resets speed to 1x"
+  },
+  "rotateScreen": "Rotate screen",
+  "@rotateScreen": {
+    "description": "Tooltip of the video player button that toggles portrait/landscape even when the phone's rotation lock is on"
   }
 }

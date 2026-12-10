@@ -785,5 +785,8 @@
   "offlineLimitRule1": "يمكنك فتح التطبيق بدون إنترنت حتى {maxEntries} مرات.",
   "offlineLimitRule2": "بعد ذلك يجب الاتصال بالإنترنت مرة واحدة على الأقل للتحقق من حسابك وتحديث صلاحياتك.",
   "offlineLimitRule3": "كل اتصال ناجح بالإنترنت يعيد العدّاد إلى {maxEntries} من جديد، أي يلزم الاتصال بالإنترنت مرة كل {maxEntries} مرات دخول بدون إنترنت.",
-  "offlineLimitStillOffline": "لا يوجد اتصال بالإنترنت حتى الآن. تأكد من اتصالك ثم حاول مرة أخرى."
+  "offlineLimitStillOffline": "لا يوجد اتصال بالإنترنت حتى الآن. تأكد من اتصالك ثم حاول مرة أخرى.",
+  "playbackSpeedTitle": "سرعة التشغيل",
+  "normalSpeedLabel": "عادي",
+  "rotateScreen": "لف الشاشة"
 }
