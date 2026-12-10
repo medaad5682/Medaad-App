@@ -1,6 +1,8 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
+import 'package:flutter/services.dart'
+    show DeviceOrientation, MethodChannel, SystemChrome;
 import 'package:flutter/widgets.dart';
 
 /// الاتجاهات المسموحة داخل شاشات المشغّل: رأسي + أفقي بالاتجاهين.
@@ -23,6 +25,29 @@ class PlayerOrientations {
     DeviceOrientation.landscapeLeft,
     DeviceOrientation.landscapeRight,
   ];
+
+  static const MethodChannel _channel =
+      MethodChannel('medaad.app.com/audio_protection');
+
+  /// هل التدوير التلقائي شغال في التليفون؟ (أندرويد فقط).
+  /// أي فشل أو منصة تانية (iOS مفيهاش API لده) ⇒ true، يعني السلوك القديم.
+  static Future<bool> isAutoRotateEnabled() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _channel.invokeMethod<bool>('isAutoRotateEnabled') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// الاتجاه عند فتح أي مشغّل:
+  /// - التدوير التلقائي شغال ⇒ [allowed] (الشاشة بتتبع وضع التليفون).
+  /// - التدوير التلقائي مقفول ⇒ أفقي افتراضياً، وزر "لف الشاشة" ([toggle])
+  ///   لسه بيرجّعه رأسي لو الطالب عايز.
+  static Future<void> applyInitial() async {
+    final auto = await isAutoRotateEnabled();
+    await SystemChrome.setPreferredOrientations(auto ? allowed : landscapeOnly);
+  }
 
   /// زر "لف الشاشة": يقلب للاتجاه التاني ويثبّته، حتى لو التدوير مقفول في
   /// التليفون. التثبيت بيفضل لحد ما الطالب يخرج من المشغّل (شاشات الخروج
