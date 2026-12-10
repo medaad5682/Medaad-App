@@ -75,12 +75,9 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this); // ✅ تفعيل المراقب
 
-    // ✅ 1. تفعيل وضع ملء الشاشة الأفقي
+    // ✅ 1. ملء الشاشة، والاتجاه (رأسي/أفقي) بيتبع وضع التليفون
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
+    SystemChrome.setPreferredOrientations(PlayerOrientations.allowed);
 
     // ✅ 2. تفعيل Wakelock لمنع انطفاء الشاشة
     WakelockPlus.enable();
@@ -395,12 +392,14 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
               VideoWatermarkOverlay(
                 config: _wm.video,
                 text: _userIdText,
+                videoAspectRatio: 16 / 9, // نسبة YoutubePlayer الافتراضية
               ),
 
             // 3. زر الرجوع والعنوان
             Positioned(
               top: 20,
               left: 20,
+              right: 20,
               child: SafeArea(
                 child: Row(
                   children: [
@@ -417,16 +416,39 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen>
                       ),
                     ),
                     const SizedBox(width: 12),
-                    Container(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(4),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Container(
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                        ),
                       ),
-                      child: Text(
-                        widget.title,
-                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Tooltip(
+                      message: AppLocalizations.of(context)!.rotateScreen,
+                      child: GestureDetector(
+                        onTap: () => PlayerOrientations.toggle(context),
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: const BoxDecoration(
+                            color: Colors.black54,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.screen_rotation,
+                              color: Colors.white, size: 20),
+                        ),
                       ),
                     ),
                   ],

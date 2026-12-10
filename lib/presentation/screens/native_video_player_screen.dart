@@ -30,6 +30,7 @@ import '../../data/models/watermark_config.dart';
 import '../widgets/watermark/video_watermark_overlay.dart';
 import '../../core/services/video_screenshot_service.dart';
 import '../../main.dart' show navigatorKey;
+import '../widgets/playback_speed_sheet.dart';
 
 class NativeVideoPlayerScreen extends StatefulWidget {
   final Map<String, String> streams;
@@ -161,9 +162,6 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   bool _isCapturingScreenshot = false;
 
   double _currentSpeed = 1.0;
-  static const List<double> _speedOptions = [
-    0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0,
-  ];
 
   int _pendingSeekDelta = 0;
   Duration _seekBaseline = Duration.zero;
@@ -463,10 +461,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   Future<void> _setupScreen() async {
     try {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
+      await SystemChrome.setPreferredOrientations(PlayerOrientations.allowed);
       await WakelockPlus.enable();
 
       if (_currentQuality.isEmpty || _streamsMap[_currentQuality] == null) {
@@ -1174,6 +1169,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
 
   void _onHoldStart() {
     if (_betterPlayerController == null || _isDisposing) return;
+    // السرعة الحالية ≥ ×2 أصلاً: الضغط المطوّل كان هيبطّأ الفيديو.
+    if (_currentSpeed >= 2.0) return;
     _speedBeforeHold = _currentSpeed;
     _isHolding2x = true;
     try {
@@ -1202,60 +1199,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   }
 
   void _showSpeedSheet() {
-    showModalBottomSheet(
+    showPlaybackSpeedSheet(
       context: context,
-      isScrollControlled: true,
+      current: _currentSpeed,
       backgroundColor: AppColors.backgroundSecondary,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) {
-        final maxSheetHeight = MediaQuery.of(sheetContext).size.height * 0.7;
-        return PlayerSafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxSheetHeight),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.white24,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _speedOptions.length,
-                    itemBuilder: (context, index) {
-                      final speed = _speedOptions[index];
-                      final selected = speed == _currentSpeed;
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(
-                          selected ? LucideIcons.checkCircle2 : LucideIcons.circle,
-                          color: selected ? AppColors.accentYellow : Colors.white54,
-                        ),
-                        title: Text(
-                          speed == 1.0 ? 'عادي (×1)' : '×${speed.toString()}',
-                          style: TextStyle(color: AppColors.textPrimary),
-                        ),
-                        onTap: () {
-                          Navigator.pop(sheetContext);
-                          _setSpeed(speed);
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      onSelected: _setSpeed,
     );
   }
 
@@ -1750,6 +1698,8 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
     final systemInsets = PlayerInsets.systemInsets(context);
     final taskbarLift =
         max(0.0, systemInsets.bottom - MediaQuery.of(context).padding.bottom);
+    final isPortrait =
+        MediaQuery.orientationOf(context) == Orientation.portrait;
 
     return PopScope(
       canPop: false,
@@ -1795,6 +1745,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                       VideoWatermarkOverlay(
                         config: _wm.video,
                         text: _watermarkText,
+                        videoAspectRatio: _videoAspectRatio,
                       ),
                   ],
                 ),
@@ -2032,6 +1983,17 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                       duration: const Duration(milliseconds: 200),
                       child: IgnorePointer(
                         ignoring: !_controlsVisible,
+                        // في الرأسي العرض أقل، فبنصغّر الأزرار علشان الصف
+                        // (رجوع + عنوان + 5 أزرار) مايطلعش برّه الشاشة.
+                        child: IconButtonTheme(
+                          data: isPortrait
+                              ? IconButtonThemeData(
+                                  style: IconButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.all(6),
+                                  ),
+                                )
+                              : IconButtonTheme.of(context),
                         child: Row(
                           children: [
                             IconButton(
@@ -2049,6 +2011,12 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            IconButton(
+                              icon: Icon(Icons.screen_rotation,
+                                  color: AppColors.accentYellow),
+                              tooltip: AppLocalizations.of(context)!.rotateScreen,
+                              onPressed: () => PlayerOrientations.toggle(context),
+                            ),
                             if (!_isError && _betterPlayerController != null) ...[
                               IconButton(
                                 icon: Icon(
@@ -2065,7 +2033,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                               IconButton(
                                 icon: Icon(Icons.speed, color: AppColors.accentYellow),
                                 onPressed: _showSpeedSheet,
-                                tooltip: '×$_currentSpeed',
+                                tooltip: '×${PlaybackSpeed.format(_currentSpeed)}',
                               ),
                             ],
                             if (_sortedQualities.length > 1 && !_isError)
@@ -2166,6 +2134,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                               ),
                           ],
                         ),
+                        ),
                       ),
                     ),
                   ),
@@ -2175,6 +2144,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         ),
       ),
     );
+  }
+
+  /// نسبة الفيديو الفعلية (16:9 لحد ما الأبعاد توصل من المشغّل).
+  double get _videoAspectRatio {
+    final size = _betterPlayerController?.videoPlayerController?.value.size;
+    if (size == null || size.width <= 0 || size.height <= 0) return 16 / 9;
+    return size.width / size.height;
   }
 
   Widget _buildSecurityAlert() {

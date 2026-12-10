@@ -28,6 +28,7 @@ import '../../core/services/video_progress_service.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 import 'package:Medaad/presentation/widgets/safe_seek_bar.dart';
 import 'package:Medaad/core/utils/player_insets.dart';
+import 'package:Medaad/presentation/widgets/playback_speed_sheet.dart';
 
 class VideoPlayerScreen extends StatefulWidget {
   final Map<String, String> streams;
@@ -334,10 +335,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     try {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
+      await SystemChrome.setPreferredOrientations(PlayerOrientations.allowed);
 
       await WakelockPlus.enable();
       await _startProxyServer();
@@ -1028,6 +1026,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _onLongPressStart() {
     if (_isRecordingDetected || _isDisposing || _isError) return;
+    // السرعة الحالية ≥ ×2 أصلاً: الضغط المطوّل كان هيبطّأ الفيديو.
+    if (_currentSpeed >= 2.0) return;
     if (mounted) setState(() => _isLongPressActive = true);
     _player.setRate(2.0);
   }
@@ -1068,7 +1068,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ),
             ListTile(
               leading: const Icon(LucideIcons.gauge, color: Colors.white),
-              title: Text(AppLocalizations.of(context)!.speedLabel(_currentSpeed.toString()),
+              title: Text(AppLocalizations.of(context)!.speedLabel(PlaybackSpeed.format(_currentSpeed)),
                   style: const TextStyle(color: Colors.white)),
               onTap: () {
                 Navigator.pop(ctx);
@@ -1118,33 +1118,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _showSpeedSelection() {
-    final speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
     if (!mounted) return;
-    showModalBottomSheet(
+    showPlaybackSpeedSheet(
       context: context,
+      current: _currentSpeed,
       backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => PlayerSafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: speeds
-              .map((s) => ListTile(
-                    title: Text("${s}x",
-                        style: TextStyle(
-                            color: s == _currentSpeed
-                                ? AppColors.accentYellow
-                                : Colors.white)),
-                    trailing: s == _currentSpeed
-                        ? Icon(LucideIcons.check, color: AppColors.accentYellow)
-                        : null,
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      setState(() => _currentSpeed = s);
-                      _player.setRate(s);
-                    },
-                  ))
-              .toList(),
-        ),
-      ),
+      onSelected: (s) {
+        if (!mounted) return;
+        setState(() => _currentSpeed = s);
+        _player.setRate(s);
+      },
     );
   }
 
@@ -1474,11 +1457,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           icon: DirectionalFlip(child: Icon(LucideIcons.arrowLeft, color: Colors.white)),
         ),
         const SizedBox(width: 14),
-        Text(widget.title,
-            style: const TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.bold)),
+        // Expanded + ellipsis: في الوضع الرأسي العنوان الطويل كان هيعمل overflow.
+        Expanded(
+          child: Text(widget.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold)),
+        ),
+        MaterialCustomButton(
+          onPressed: () => PlayerOrientations.toggle(context),
+          icon: const Icon(Icons.screen_rotation, color: Colors.white),
+        ),
       ],
       // ── Only play/pause remains in the centre — no seek buttons ──────
       primaryButtonBar: [
@@ -1713,9 +1705,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
 
             if (!_isDisposing && !_isError && _isInitialized)
-              VideoWatermarkOverlay(
-                config: _wm.video,
-                text: _watermarkText,
+              ValueListenableBuilder<Rect?>(
+                valueListenable: _controller.rect,
+                builder: (context, rect, _) => VideoWatermarkOverlay(
+                  config: _wm.video,
+                  text: _watermarkText,
+                  videoAspectRatio: (rect != null && rect.height > 0)
+                      ? rect.width / rect.height
+                      : 16 / 9,
+                ),
               ),
 
             // ── Security alert overlay ────────────────────────────────────
