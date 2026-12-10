@@ -29,6 +29,7 @@ import '../../core/services/watermark_repository.dart'; // 💧 إعدادات �
 import '../../data/models/watermark_config.dart';
 import '../widgets/watermark/video_watermark_overlay.dart';
 import '../../core/services/video_screenshot_service.dart';
+import '../../core/utils/video_frame_composer.dart';
 import '../../main.dart' show navigatorKey;
 import '../widgets/playback_speed_sheet.dart';
 
@@ -159,6 +160,10 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   // حقيقي) خارج شجرة رسم Flutter، فلا يمكن لـ RepaintBoundary التقاط
   // بكسلاته.
   final GlobalKey _screenshotBoundaryKey = GlobalKey();
+  // ✅ iOS: العلامة المائية لوحدها (خلفية شفافة) عشان تتركّب فوق الإطار
+  // اللي بيتسحب من الـ native (AVPlayerItemVideoOutput) — راجع
+  // _captureIosFramePng().
+  final GlobalKey _watermarkBoundaryKey = GlobalKey();
   bool _isCapturingScreenshot = false;
 
   double _currentSpeed = 1.0;
@@ -1611,13 +1616,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
   /// ⚠️ هذه ليست لقطة شاشة نظام (لا تستخدم أي MediaProjection/Screenshot
   /// API)، لذا فهي لا تتعارض مع FLAG_SECURE المُفعّل على هذه الشاشة.
   ///
-  /// ملاحظة: أندرويد فقط. better_player_plus يركّب الفيديو عبر `Texture`
-  /// (نسيج OpenGL/SurfaceTexture) وهو جزء فعلي من شجرة رسم Flutter
-  /// (Skia)، لذا RenderRepaintBoundary.toImage() يلتقطه بشكل صحيح مع
-  /// العلامة المائية معاً في عملية واحدة. هذا الزر مخفي على iOS (راجع
-  /// شرط الظهور في build()) لأن better_player_plus هناك يركّب الفيديو
-  /// عبر `UiKitView` (Platform View حقيقي خارج شجرة رسم Flutter) فلا
-  /// يمكن لـ RepaintBoundary.toImage() التقاط بكسلاته.
+  /// أندرويد: better_player_plus يركّب الفيديو عبر `Texture` وهو جزء من شجرة
+  /// رسم Flutter، فـ RenderRepaintBoundary.toImage() يلتقطه مع العلامة المائية.
+  ///
+  /// iOS: الفيديو بيترسم بـ AVPlayerLayer داخل `UiKitView` (خارج شجرة رسم
+  /// Flutter) فالـ toImage() بيطلع أسود. عشان كده بنسحب الإطار من الـ native
+  /// عبر AVPlayerItemVideoOutput (فورك better_player_plus: captureFrame) وبنركّب
+  /// عليه العلامة المائية في Dart (VideoFrameComposer).
   Future<void> _captureCurrentFrame() async {
     if (_isCapturingScreenshot) return;
     if (_isError || _isInitializing || _betterPlayerController == null) return;
@@ -1631,6 +1636,11 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       // المائية) قبل الالتقاط.
       await Future.delayed(const Duration(milliseconds: 20));
 
+      if (Platform.isIOS) {
+        // iOS: الفيديو AVPlayerLayer داخل UiKitView → نسحب الإطار من الـ
+        // native ونركّب عليه العلامة المائية في Dart.
+        pngBytes = await _captureIosFramePng();
+      } else {
       final boundary = _screenshotBoundaryKey.currentContext
           ?.findRenderObject() as RenderRepaintBoundary?;
 
@@ -1652,6 +1662,7 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       }
 
       pngBytes = byteData.buffer.asUint8List();
+      }
 
       await VideoScreenshotService.saveEncrypted(
         pngBytes: pngBytes,
@@ -1670,6 +1681,16 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
         ),
       );
     } catch (e, stack) {
+      // سياق إضافي يظهر في Crashlytics مع الخطأ (للقطات iOS: كود الخطأ
+      // القادم من الـ native مثل NO_FRAME / NO_OUTPUT / ENCODE_FAILED
+      // بيظهر داخل رسالة الـ PlatformException نفسها).
+      FirebaseCrashlytics.instance
+        ..setCustomKey('screenshot_path',
+            Platform.isIOS ? 'ios_native_frame' : 'android_boundary')
+        ..setCustomKey('screenshot_video_fit', _videoFit.toString())
+        ..setCustomKey('screenshot_is_playing',
+            _betterPlayerController?.isPlaying() ?? false)
+        ..log('screenshot failed: $e');
       FirebaseCrashlytics.instance.recordError(
         e,
         stack,
@@ -1688,6 +1709,47 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
       );
     } finally {
       if (mounted) setState(() => _isCapturingScreenshot = false);
+    }
+  }
+
+  /// iOS فقط: يسحب الإطار الحالي من الـ native ويركّب عليه العلامة المائية.
+  Future<Uint8List> _captureIosFramePng() async {
+    final vpc = _betterPlayerController?.videoPlayerController;
+    final raw = await vpc?.captureFrame();
+    if (raw == null || raw.isEmpty) {
+      throw Exception('Native iOS frame capture returned no data');
+    }
+
+    final boundary = _screenshotBoundaryKey.currentContext
+        ?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) {
+      throw Exception('Screenshot boundary not found in render tree');
+    }
+    final dpr = MediaQuery.of(context).devicePixelRatio;
+
+    ui.Image? watermark;
+    try {
+      final wmBoundary = _watermarkBoundaryKey.currentContext
+          ?.findRenderObject() as RenderRepaintBoundary?;
+      if (wmBoundary != null) {
+        watermark = await wmBoundary.toImage(pixelRatio: dpr);
+      }
+
+      // 'fill' (BoxFit.fitWidth عندنا) = resizeAspectFill = cover.
+      // أي حاجة تانية على iOS = resizeAspect = contain (الـ plugin بيحوّل
+      // 'stretch' لـ resizeAspect برضه).
+      final fit =
+          _videoFit == BoxFit.fitWidth ? BoxFit.cover : BoxFit.contain;
+
+      return await VideoFrameComposer.compose(
+        frameBytes: raw,
+        boxSize: boundary.size,
+        pixelRatio: dpr,
+        fit: fit,
+        overlay: watermark,
+      );
+    } finally {
+      watermark?.dispose();
     }
   }
 
@@ -1743,10 +1805,13 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                     // ✅ نُقلت إلى داخل نفس الطبقة القابلة للالتقاط حتى تظهر
                     // العلامة المائية دائماً على أي لقطة فيديو محفوظة.
                     if (!_isDisposing && !_isError && !_isInitializing)
-                      VideoWatermarkOverlay(
-                        config: _wm.video,
-                        text: _watermarkText,
-                        videoAspectRatio: _videoAspectRatio,
+                      RepaintBoundary(
+                        key: _watermarkBoundaryKey,
+                        child: VideoWatermarkOverlay(
+                          config: _wm.video,
+                          text: _watermarkText,
+                          videoAspectRatio: _videoAspectRatio,
+                        ),
                       ),
                   ],
                 ),
@@ -2044,10 +2109,9 @@ class _NativeVideoPlayerScreenState extends State<NativeVideoPlayerScreen>
                                 tooltip: _currentQuality,
                               ),
                             
-                            // ── Video Screenshot Button (Android only) ──
+                            // ── Video Screenshot Button (Android + iOS) ──
                             if (!_isError &&
-                                _betterPlayerController != null &&
-                                !Platform.isIOS)
+                                _betterPlayerController != null)
                               IconButton(
                                 icon: _isCapturingScreenshot
                                     ? SizedBox(

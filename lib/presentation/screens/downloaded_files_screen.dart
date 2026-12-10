@@ -125,10 +125,9 @@ class _DownloadedFilesScreenState extends State<DownloadedFilesScreen> {
                   Row(
                     children: [
                       // ✅ [SCREENSHOT FEATURE] لقطات الفيديو متاحة على أندرويد
-                      // فقط (طابق شرط زر الالتقاط نفسه في
-                      // native_video_player_screen.dart)، لذا أيقونة المعرض
-                      // تظهر على أندرويد فقط.
-                      if (Platform.isAndroid) ...[
+                      // و iOS (طابق شرط زر الالتقاط في
+                      // native_video_player_screen.dart).
+                      if (Platform.isAndroid || Platform.isIOS) ...[
                         GestureDetector(
                           onTap: () {
                             Navigator.push(
