@@ -1,0 +1,68 @@
+name: Build Windows App
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.9'
+          cache: true
+
+      # نفس خطوة الأندرويد: حذف pubspec.lock عشان نفس إصدارات المكتبات
+      - name: Clean and Get Packages
+        shell: pwsh
+        run: |
+          Remove-Item pubspec.lock -ErrorAction SilentlyContinue
+          flutter clean
+          flutter pub get
+
+      - name: Build Windows (Release)
+        run: flutter build windows --release
+
+      # نسخ مكتبات VC++ بجانب الـ exe عشان يشتغل على جهاز نظيف
+      - name: Bundle VC++ runtime DLLs
+        shell: pwsh
+        run: |
+          $dest = "build\windows\x64\runner\Release"
+          foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            $src = Join-Path $env:SystemRoot "System32\$dll"
+            if (Test-Path $src) {
+              Copy-Item $src $dest -Force
+              Write-Host "Bundled $dll"
+            } else {
+              Write-Warning "$dll not found on runner, skipped"
+            }
+          }
+
+      - name: Verify build output
+        shell: pwsh
+        run: |
+          $dir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path "$dir\Medaad.exe")) {
+            Write-Error "Medaad.exe not found in $dir"
+            exit 1
+          }
+          $size = "{0:N1} MB" -f ((Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+          "## Windows build OK ($size)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Get-ChildItem $dir -Name | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      # الـ artifact بيتضغط تلقائيًا: حمّله وفكّه وشغّل Medaad.exe
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Medaad-Windows
+          path: build/windows/x64/runner/Release
+          if-no-files-found: error
+          retention-days: 14
