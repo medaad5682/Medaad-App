@@ -11,11 +11,6 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install unzip
-        shell: pwsh
-        run: |
-          choco install unzip -y
-
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -23,6 +18,37 @@ jobs:
           flutter-version: '3.47.9'
           cache: true
 
+      # لازم يكون عندك Secret باسم WINDOWS_APP_SECRET بقيمة الـ secret
+      # الصريحة العادية (مش محتاج تشغّل أي حاجة بنفسك — الخطوة الجاية بتعمّيها
+      # تلقائيًا أثناء البناء).
+      - name: Check WINDOWS_APP_SECRET
+        shell: pwsh
+        env:
+          APP_SECRET_PLAIN: ${{ secrets.WINDOWS_APP_SECRET }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:APP_SECRET_PLAIN)) {
+            Write-Error "Secret WINDOWS_APP_SECRET is missing. Add it in: Settings > Secrets and variables > Actions."
+            exit 1
+          }
+
+      # 🪟 تعمية الـ secret (XOR) بتحصل هنا تلقائيًا — مفيش أي أمر تشغّله
+      # إنت بنفسك. نفس مفتاح XOR الموجود في windows/runner/app_secret_channel.cpp.
+      - name: Obfuscate secret
+        shell: pwsh
+        env:
+          APP_SECRET_PLAIN: ${{ secrets.WINDOWS_APP_SECRET }}
+        run: |
+          $key = @(0x4D,0x65,0x64,0x61,0x61,0x64,0x57,0x69,0x6E,0x53,0x65,0x63,0x32,0x30,0x32,0x36)
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($env:APP_SECRET_PLAIN)
+          $encoded = New-Object byte[] $bytes.Length
+          for ($i = 0; $i -lt $bytes.Length; $i++) {
+            $encoded[$i] = $bytes[$i] -bxor $key[$i % $key.Length]
+          }
+          $hex = ($encoded | ForEach-Object { $_.ToString("x2") }) -join ''
+          echo "::add-mask::$hex"
+          echo "APP_SECRET=$hex" >> $env:GITHUB_ENV
+
+      # نفس خطوة الأندرويد: حذف pubspec.lock عشان نفس إصدارات المكتبات
       - name: Clean and Get Packages
         shell: pwsh
         run: |
@@ -30,9 +56,14 @@ jobs:
           flutter clean
           flutter pub get
 
+      # 🪟 المتغير APP_SECRET (المُعمّى من الخطوة اللي فوق) بيوصل تلقائيًا
+      # لكل الخطوات الجاية في نفس الـ job، وCMake بيقرأه وقت الـ configure
+      # (راجع windows/runner/CMakeLists.txt) ويضمّنه في الكود native مباشرة.
       - name: Build Windows (Release)
+        shell: pwsh
         run: flutter build windows --release
 
+      # نسخ مكتبات VC++ بجانب الـ exe عشان يشتغل على جهاز نظيف
       - name: Bundle VC++ runtime DLLs
         shell: pwsh
         run: |
@@ -61,6 +92,7 @@ jobs:
           Get-ChildItem $dir -Name | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      # الـ artifact بيتضغط تلقائيًا: حمّله وفكّه وشغّل Medaad.exe
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
