@@ -23,11 +23,6 @@ import 'login_screen.dart';
 // شاشات الطالب
 import 'my_requests_screen.dart';
 
-// شاشات المعلم
-import 'teacher/student_requests_screen.dart';
-import 'teacher/manage_students_screen.dart';
-import 'teacher/manage_team_screen.dart';
-import 'teacher/financial_stats_screen.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -39,7 +34,6 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   final String _baseUrl = ApiConstants.baseUrl;
-  bool _isTeacher = false;
   String? _profileImage; // ✅ متغير لتخزين رابط الصورة
 
   @override
@@ -51,12 +45,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ✅ تحميل بيانات المستخدم والصلاحية والصورة
   Future<void> _loadUserData() async {
     var box = await StorageService.openBox('auth_box');
-    String? role = box.get('role');
     String? image = box.get('profile_image'); // ✅ جلب الصورة المخزنة
 
     if (mounted) {
       setState(() {
-        _isTeacher = role == 'teacher';
         _profileImage = image; // ✅ تعيين الصورة
       });
     }
@@ -245,9 +237,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                _isTeacher
-                    ? AppLocalizations.of(context)!.teacherDashboardSubtitle
-                    : AppLocalizations.of(context)!.manageYourAccountSubtitle,
+                AppLocalizations.of(context)!.manageYourAccountSubtitle,
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.bold,
@@ -282,26 +272,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         border: Border.all(
                             color: AppColors.accentYellow.withOpacity(0.5),
                             width: 2),
-                        image: (_isTeacher &&
-                                _profileImage != null &&
-                                _profileImage!.isNotEmpty)
-                            ? DecorationImage(
-                                image: NetworkImage(_profileImage!
-                                        .startsWith('http')
-                                    ? _profileImage!
-                                    : '$_baseUrl/api/public/get-avatar?file=$_profileImage'),
-                                fit: BoxFit.cover,
-                                // ✅ Fix: 404/فشل شبكة على صورة الأفاتار كان
-                                // يُسقط التطبيق. onError يمنع الكراش.
-                                onError: (exception, stackTrace) {},
-                              )
-                            : null,
                       ),
-                      child: (_isTeacher &&
-                              _profileImage != null &&
-                              _profileImage!.isNotEmpty)
-                          ? null
-                          : Center(
+                      child: Center(
                               child: Text(
                                 firstLetter,
                                 style: TextStyle(
@@ -376,86 +348,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 32),
 
-              // ========================================================
-              // 🟢 قسم المعلم (يظهر فقط للمعلم)
-              // ========================================================
-              if (_isTeacher && !isGuest) ...[
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 8, bottom: 12),
-                  child: Text(
-                    AppLocalizations.of(context)!.teacherControlsSection,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.textSecondary,
-                        letterSpacing: 2.0),
-                  ),
-                ),
-                Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.backgroundSecondary,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                        color: AppColors.accentYellow.withOpacity(0.2)),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      // 1. طلبات الاشتراك (🙈 مخفية عند kShowPaymentUI = false)
-                      if (kShowPaymentUI) ...[
-                        _buildMenuItem(context,
-                            icon: LucideIcons.bellRing,
-                            title: AppLocalizations.of(context)!.incomingRequestsMenu,
-                            onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                    builder: (_) =>
-                                        const StudentRequestsScreen()))),
-                        Divider(
-                            height: 1,
-                            color: AppColors.textSecondary.withOpacity(0.1)),
-                      ],
-
-                      // 2. إدارة الطلاب
-                      _buildMenuItem(context,
-                          icon: LucideIcons.users,
-                          title: AppLocalizations.of(context)!.myStudentsMenu,
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) =>
-                                      const ManageStudentsScreen()))),
-                      Divider(
-                          height: 1,
-                          color: AppColors.textSecondary.withOpacity(0.1)),
-
-                      // 3. فريق العمل
-                      _buildMenuItem(context,
-                          icon: LucideIcons.shieldCheck,
-                          title: AppLocalizations.of(context)!.manageTeamMenu,
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) => const ManageTeamScreen()))),
-                      Divider(
-                          height: 1,
-                          color: AppColors.textSecondary.withOpacity(0.1)),
-
-                      // 4. الإحصائيات المالية
-                      _buildMenuItem(context,
-                          icon: LucideIcons.barChart2,
-                          title: AppLocalizations.of(context)!.financialStatsMenu,
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) =>
-                                      const FinancialStatsScreen()))),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 32),
-              ],
-
               // --- Account Settings (للجميع ما عدا الضيف) ---
               if (!isGuest) ...[
                 Padding(
@@ -501,7 +393,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       const ChangePasswordScreen()))),
 
                       // ⚠️ إظهار "طلباتي" فقط للطالب
-                      if (!_isTeacher && kShowPaymentUI) ...[
+                      if (kShowPaymentUI) ...[
                         Divider(
                             height: 1,
                             color: AppColors.textSecondary.withOpacity(0.1)),

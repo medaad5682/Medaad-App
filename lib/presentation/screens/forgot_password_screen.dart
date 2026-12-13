@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
@@ -33,7 +33,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   @override
   void initState() {
     super.initState();
-    FirebaseCrashlytics.instance.log("Entered Forgot Password Screen");
+    CrashReporter.instance.log("Entered Forgot Password Screen");
     _identifierFocus.addListener(() => setState(() {}));
   }
 
@@ -93,7 +93,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             AppLocalizations.of(context)!.forgotPasswordNoMatch);
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack);
+      CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);
     } finally {
       if (mounted) setState(() => _isLoading = false);

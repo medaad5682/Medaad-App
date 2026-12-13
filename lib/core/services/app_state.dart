@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart'; // ✅ ضروري لـ ThemeMode و ValueNotifier
 import 'package:hive_flutter/hive_flutter.dart';
@@ -11,8 +9,7 @@ import '../../data/models/course_model.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
 import '../constants/api_constants.dart';
-import 'download_manager.dart'; // 👈 ✅ تم استيراد مدير التحميل
-import 'offline_access_guard.dart'; // 🔒 حدّ الدخول بدون إنترنت
+import 'crash_reporter.dart'; // 🪟 بديل Crashlytics (يرسل للسيرفر)
 
 class AppState {
   // Singleton Pattern
@@ -78,14 +75,12 @@ class AppState {
       unawaited(_cacheIsDarkMode(storedIsDark));
     } catch (e, st) {
       debugPrint('⚠️ initTheme() failed to read settings_box (keeping fast-cached value): $e');
-      if (Firebase.apps.isNotEmpty) {
-        await FirebaseCrashlytics.instance.recordError(
-          e,
-          st,
-          reason: 'initTheme(): could not confirm theme from settings_box (fast-cached value kept)',
-          fatal: false,
-        );
-      }
+      await CrashReporter.instance.recordError(
+        e,
+        st,
+        reason: 'initTheme(): could not confirm theme from settings_box (fast-cached value kept)',
+        fatal: false,
+      );
     }
   }
 
@@ -197,14 +192,12 @@ class AppState {
       unawaited(_cacheLanguageCode(resolvedCode));
     } catch (e, st) {
       debugPrint('⚠️ initLocale() failed to read settings_box (keeping fast-cached value): $e');
-      if (Firebase.apps.isNotEmpty) {
-        await FirebaseCrashlytics.instance.recordError(
-          e,
-          st,
-          reason: 'initLocale(): could not confirm locale from settings_box (fast-cached value kept)',
-          fatal: false,
-        );
-      }
+      await CrashReporter.instance.recordError(
+        e,
+        st,
+        reason: 'initLocale(): could not confirm locale from settings_box (fast-cached value kept)',
+        fatal: false,
+      );
     }
   }
 
@@ -436,9 +429,6 @@ class AppState {
             .map((e) => _makeSafeMap(e)) // ✅ تحويل آمن لكل عنصر في المكتبة
             .toList();
             
-        // 👈 ✅ السطر الجديد: بعد بناء المكتبة، نستخرج كل المواد المتاحة وننظف التحميلات (يطبق على الطالب والمعلم)
-        List<String> allAuthSubjects = _getAllAuthorizedSubjectIds();
-        DownloadManager().validateAndCleanRevokedDownloads(allAuthSubjects);
 
         // ⏳ [Feature B] تم إلغاء طلب /api/student/my-access هنا (كان يُرسل بعد كل
         // get-app-init-data بدون أن تستخدم أي شاشة نتيجته، فكان يضيف طلباً زائداً
@@ -450,8 +440,6 @@ class AppState {
         // إذا كان ضيفاً، نجعل المكتبة فارغة دائماً
         myLibrary = [];
         
-        // 👈 ✅ السطر الجديد: حذف التحميلات المحمية لأن الضيف لا يملك صلاحيات
-        DownloadManager().validateAndCleanRevokedDownloads([]);
       }
 
       if (kDebugMode) {
@@ -525,48 +513,6 @@ class AppState {
     }
   }
 
-  // ✅ محاولة تحميل البيانات من الذاكرة المحلية (Offline Mode)
-  Future<bool> loadOfflineData() async {
-    try {
-      if (kDebugMode) print("📂 Attempting to load offline data...");
-
-      // ✅ استخدام الدالة الجديدة لجلب البيانات الكاملة المخزنة
-      final cachedData = await StorageService.getFullAppInitData();
-
-      if (cachedData != null) {
-        if (kDebugMode) print("📂 Found cached data, processing...");
-
-        // تحديث التطبيق بالبيانات المخبأة
-        updateFromInitData(cachedData);
-
-        // ⚠️ استرجاع نوع المستخدم وصورته من auth_box لضمان التزامن
-        var authBox = await StorageService.openBox('auth_box');
-        if (userData != null) {
-          if (authBox.containsKey('role')) {
-            userData!['role'] = authBox.get('role');
-          }
-          if (authBox.containsKey('profile_image')) {
-            userData!['profile_image'] = authBox.get('profile_image');
-          }
-          // ✅ استرجاع رقم الهاتف من التخزين السريع إذا لم يكن موجوداً
-          if (userData!['phone'] == null) {
-            userData!['phone'] = await StorageService.getUserPhone();
-          }
-        }
-
-        // إذا نجحنا في تحميل الكورسات أو المكتبة، نعتبر العملية ناجحة
-        if (allCourses.isNotEmpty || myLibrary.isNotEmpty) {
-          return true;
-        }
-      } else {
-        if (kDebugMode) print("⚠️ No offline data found in storage.");
-      }
-    } catch (e) {
-      if (kDebugMode) print("❌ Offline Load Error: $e");
-    }
-    return false; // فشل التحميل أو لا توجد بيانات
-  }
-
   // 🔄 [Pull-to-Refresh] نفس reloadAppInit() لكن مع حد أدنى بين كل سحب وآخر
   // (افتراضياً 5 ثوانٍ) لحماية السيرفر من تكرار السحب المتتالي؛ أي سحب أثناء هذه
   // الفترة يعود فوراً دون طلب. reloadAppInit() نفسها (المستدعاة بعد تعديل
@@ -602,26 +548,15 @@ class AppState {
       if (response.statusCode == 200) {
         final data = response.data;
 
-        // 🔒 رد ناجح من السيرفر (حتى لو حدث وأنت داخل التطبيق بعد عودة الاتصال)
-        // → إعادة تعيين حد الدخول بدون إنترنت للحد الكامل.
-        if (data is Map && data['success'] == true) {
-          await OfflineAccessGuard.instance.resetOnSuccessfulSync();
-        }
-
         // 1. تحديث الذاكرة الحية (RAM)
         updateFromInitData(data);
 
-        // 2. ✅ حفظ كامل الرد في الذاكرة الدائمة (للأوفلاين)
-        // نقوم بتحويل البيانات إلى Map<String, dynamic> قبل الحفظ للتأكد
-        await StorageService.saveFullAppInitData(
-            Map<String, dynamic>.from(data));
-
-        // 3. ✅ حفظ رقم الهاتف للعلامة المائية (وصول سريع)
+        // 2. ✅ حفظ رقم الهاتف للعلامة المائية (وصول سريع)
         if (data['user'] != null && data['user']['phone'] != null) {
           await StorageService.saveUserPhone(data['user']['phone']);
         }
 
-        // 4. ✅ حفظ معلومات التواصل (وصول سريع)
+        // 3. ✅ حفظ معلومات التواصل (وصول سريع)
         if (data['contactInfo'] != null) {
           await StorageService.saveContactInfo(
             whatsapp: data['contactInfo']['whatsapp'] ?? '',

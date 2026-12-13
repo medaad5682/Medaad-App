@@ -6,15 +6,11 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:hive_flutter/hive_flutter.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:dio/dio.dart';
 // ✅ مكتبات الحماية
-import 'package:flutter_windowmanager_plus/flutter_windowmanager_plus.dart';
-import '../../core/services/audio_protection_service.dart';
 import 'package:Medaad/l10n/generated/app_localizations.dart';
-import 'package:Medaad/presentation/widgets/recording_alert_overlay.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/api_constants.dart';
@@ -23,7 +19,6 @@ import '../../core/services/app_state.dart';
 import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
 import '../../data/models/watermark_config.dart';
 import '../widgets/watermark/video_watermark_overlay.dart';
-import '../../core/services/local_proxy.dart';
 import '../../core/services/video_progress_service.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 import 'package:Medaad/presentation/widgets/safe_seek_bar.dart';
@@ -85,24 +80,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   StreamSubscription? _playerPositionSubscription;
   late final VideoController _controller;
 
-  final LocalProxyService _proxyService = LocalProxyService();
-
   // ✅ نسخة قابلة للتعديل من widget.streams. تبدأ بنفس القيم الممرَّرة من
   // الشاشة السابقة، لكن _refreshStreamUrlsIfPossible() (تُستدعى عند إعادة
   // المحاولة بعد خطأ) قد تستبدلها بروابط جديدة موقّعة حديثًا بدل الاعتماد
   // إلى الأبد على نفس الخريطة الأصلية التي قد تحتوي روابط منتهية الصلاحية.
   // نفس الفكرة المطبَّقة في NativeVideoPlayerScreen._streamsMap.
   late Map<String, String> _streamsMap;
-
-  // ✅ خدمة الحماية الخاصة
-  final AudioProtectionService _protectionService = AudioProtectionService();
-  StreamSubscription? _recordingSubscription;
-  bool _isRecordingDetected = false;
-  // ✅ [RECORDING-RETRY] true أثناء فحص «إعادة المحاولة» بعد تنبيه التسجيل.
-  bool _isCheckingRecording = false;
-  // ✅ [RECORDING-RETRY] true لو التسجيل اتكشف في نص تهيئة/فتح المصدر فالمصدر
-  // ما اتجهّزش بالكامل — يعني لازم نعيد فتحه بدل play() بس عند إعادة المحاولة.
-  bool _needsReopenAfterRecording = false;
 
   String _currentQuality = "";
   List<String> _sortedQualities = [];
@@ -122,7 +105,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Duration _lastKnownPosition = Duration.zero;
 
   bool _isVideoLoading = true;
-  bool _isOfflineMode = false;
 
   // ✅ [QUALITY-SWITCH RESUME FIX] موضع الاستئناف المطلوب بعد فتح مصدر
   // جديد (مثلاً عند تغيير الجودة). لا نستدعي seek() مباشرة بعد open() لأن
@@ -142,11 +124,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // (_ensureAutoPlay) كانت بتخرج من غير ما تعمل حاجة. الحل: المستمع
   // يتجاهل أي حدث قبل ما open() (وربط الصوت) يخلصوا فعلاً.
   bool _sourceOpened = false;
-
-  // ✅ [AUTOPLAY-FIX-2] عدّاد «جاري التجهيز 10..1» اللي كان بيأخّر تشغيل
-  // الفيديوهات المحمّلة (أوفلاين). مقفول افتراضياً عشان الفيديو يشتغل علطول.
-  // لو ظهرت مشكلة تزامن صوت/صورة على أجهزة ضعيفة جداً ممكن ترجّعه true.
-  static const bool _kOfflineStabilizingCountdown = false;
 
   // ✅ [RESUME] حفظ تقدّم المشاهدة: لو الطالب قفل الفيديو ورجع فتحه يكمّل
   // من نفس النقطة. _progressHoldUntil بيمنع الحفظ لحظات قصيرة بعد الـ seek
@@ -230,85 +207,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       curve: Curves.easeOut,
     );
 
-    _initializeProtection();
     _initializePlayerScreen();
-  }
-
-  Future<void> _initializeProtection() async {
-    try {
-      await FlutterWindowManagerPlus.addFlags(
-          FlutterWindowManagerPlus.FLAG_SECURE);
-      await _protectionService.blockAudioCapture();
-      await _protectionService.startMonitoring();
-      _recordingSubscription =
-          _protectionService.recordingStateStream.listen((isRecording) {
-        if (isRecording) {
-          _handleRecordingDetected();
-        }
-      });
-      debugPrint("🛡️ Protection Enabled in Video Player");
-    } catch (e) {
-      FirebaseCrashlytics.instance
-          .recordError(e, null, reason: 'Protection Init Error');
-    }
-  }
-
-  void _handleRecordingDetected() {
-    if (!mounted) return;
-    setState(() => _isRecordingDetected = true);
-    _player.setVolume(0.0);
-    _player.pause();
-    FirebaseCrashlytics.instance
-        .log("🚨 Security: Screen Recording Detected! Player Muted & Paused.");
-  }
-
-  /// ✅ [RECORDING-RETRY] زر «إعادة المحاولة» في شاشة التنبيه الأمني.
-  /// بيعيد فحص حالة التسجيل الفعلية (مكالمة / تسجيل واتساب / تسجيل شاشة)؛
-  /// لو خلص يشيل التنبيه ويرجّع الصوت ويكمّل الفيديو من نفس المكان، ولو
-  /// لسه شغّال بيفضل التنبيه ظاهر. قبل كده كان التنبيه يفضل للأبد حتى بعد
-  /// انتهاء التسجيل (المشغّل كان بيتجاهل إشارة «التسجيل وقف»).
-  Future<void> _retryAfterRecording() async {
-    if (!mounted || _isDisposing || _isCheckingRecording) return;
-    setState(() => _isCheckingRecording = true);
-
-    bool stillRecording = true;
-    try {
-      stillRecording = await _protectionService.checkRecordingStatus();
-      // تأخير بسيط عشان المستخدم يشوف الـ spinner ونتجنب سباق مع النداء الدوري.
-      await Future.delayed(const Duration(milliseconds: 600));
-    } catch (_) {
-      stillRecording = true;
-    }
-
-    if (!mounted || _isDisposing) return;
-
-    if (stillRecording) {
-      setState(() => _isCheckingRecording = false);
-      return;
-    }
-
-    setState(() {
-      _isRecordingDetected = false;
-      _isCheckingRecording = false;
-    });
-    FirebaseCrashlytics.instance
-        .log("✅ Security: Recording ended — user retried, playback resumed.");
-
-    try {
-      await _player.setVolume(100.0);
-      if (_needsReopenAfterRecording) {
-        _needsReopenAfterRecording = false;
-        final url = _streamsMap[_currentQuality];
-        if (url != null) {
-          await _playVideo(url, startAt: _lastKnownPosition);
-          return;
-        }
-      }
-      await _player.play();
-    } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack,
-          reason: 'MediaKit Resume After Recording Retry Error');
-    }
   }
 
   @override
@@ -316,21 +215,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (state == AppLifecycleState.paused) {
       _saveProgressNow();
       _player.pause();
-    } else if (state == AppLifecycleState.resumed) {
-      _protectionService.blockAudioCapture();
-      if (_isRecordingDetected) {
-        _player.setVolume(0.0);
-        _player.pause();
-      }
     }
   }
 
   Future<void> _initializePlayerScreen() async {
     _streamsMap = Map<String, String>.from(widget.streams);
 
-    FirebaseCrashlytics.instance
+    CrashReporter.instance
         .log("🎬 MediaKit: Optimized Init for '${widget.title}'");
-    await FirebaseCrashlytics.instance
+    await CrashReporter.instance
         .setCustomKey('video_title', widget.title);
 
     try {
@@ -338,7 +231,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       await PlayerOrientations.applyInitial();
 
       await WakelockPlus.enable();
-      await _startProxyServer();
 
       bool forceSoftwareDecoding = false;
       if (Platform.isAndroid) {
@@ -428,20 +320,20 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           }
           // Breadcrumb only — shows up attached to any *later* fatal event
           // for context, but doesn't create its own console entry.
-          FirebaseCrashlytics.instance
+          CrashReporter.instance
               .log('ℹ️ Transient network/stream error (handled): $error');
           return;
         }
 
         if (isExpectedNonError) {
-          FirebaseCrashlytics.instance
+          CrashReporter.instance
               .log('ℹ️ Media "failed to open" (expected, handled): $error');
           return;
         }
 
         // Anything else is a genuinely unexpected player error — worth
         // keeping in Crashlytics so it's actually visible.
-        FirebaseCrashlytics.instance
+        CrashReporter.instance
             .recordError(error, null, reason: 'MediaKit Stream Error', fatal: false);
       });
 
@@ -468,7 +360,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _parseQualities();
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance
+      CrashReporter.instance
           .recordError(e, stack, reason: "Initialization Failed");
       if (mounted) {
         setState(() {
@@ -491,14 +383,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     setState(() => _isVideoLoading = false);
 
-    if (_isRecordingDetected) {
-      if (_pendingResumePosition != null) {
-        _needsReopenAfterRecording = true;
-      }
-      _player.setVolume(0.0);
-      _player.pause();
-      return;
-    }
 
     // ✅ [QUALITY-SWITCH RESUME FIX] الآن — وليس فور open() — أصبح للمصدر
     // نطاق قابل للـ seek فعلياً، لذا ننفذ موضع الاستئناف المخزّن هنا قبل
@@ -514,15 +398,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted || _isDisposing) return;
     }
 
-    if (_isRecordingDetected) {
-      _player.setVolume(0.0);
-      _player.pause();
-      return;
-    }
 
-    if (_isOfflineMode && _kOfflineStabilizingCountdown) {
-      _startCountdown();
-    } else {
+{
       // ✅ [AUTOPLAY-FIX-2] تشغيل فوري (أونلاين وأوفلاين) + ضمان إن التشغيل
       // بدأ فعلاً.
       try {
@@ -543,9 +420,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!mounted ||
           _isDisposing ||
           _isError ||
-          _isRecordingDetected ||
-          gen != _playGeneration ||
-          _stabilizingCountdown > 0) {
+          gen != _playGeneration) {
         return;
       }
       try {
@@ -674,15 +549,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
-  Future<void> _startProxyServer() async {
-    try {
-      await _proxyService.start();
-    } catch (e, s) {
-      FirebaseCrashlytics.instance
-          .recordError(e, s, reason: 'Proxy Start Error');
-    }
-  }
-
   Future<void> _playVideo(String url, {Duration? startAt}) async {
     if (_isDisposing) return;
     final int playGen = ++_playGeneration;
@@ -714,7 +580,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       String playUrl = url;
       String? audioUrl;
 
-      _isOfflineMode = false;
 
       if (url.contains('|')) {
         final parts = url.split('|');
@@ -722,31 +587,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         if (parts.length > 1) audioUrl = parts[1];
       }
 
-      if (!playUrl.startsWith('http')) {
-        _isOfflineMode = true;
-        final file = File(playUrl);
-        if (!await file.exists()) throw Exception("Offline file missing");
-        
-        playUrl = _proxyService.getSignedUrl(file.path, isAudio: false);
-
-        if (audioUrl == null && Hive.isBoxOpen('downloads_box')) {
-          final box = Hive.box('downloads_box');
-          try {
-            final absoluteVideoPath = file.absolute.path;
-            final downloadItem = box.values.firstWhere(
-                (item) =>
-                    item['path'] != null &&
-                    File(item['path']).absolute.path == absoluteVideoPath,
-                orElse: () => null);
-            if (downloadItem != null && downloadItem['audioPath'] != null) {
-              final audioPath = downloadItem['audioPath'];
-              if (await File(audioPath).exists()) {
-                audioUrl = _proxyService.getSignedUrl(audioPath, isAudio: true);
-              }
-            }
-          } catch (_) {}
-        }
-      } else {
+{
         if (audioUrl == null && widget.preReadyAudioUrl != null) {
           audioUrl = widget.preReadyAudioUrl;
         }
@@ -773,11 +614,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       await _player.open(Media(playUrl, httpHeaders: headers), play: false);
 
-      if (_isRecordingDetected) {
-        _needsReopenAfterRecording = true;
-        await _player.setVolume(0.0);
-        return;
-      }
 
       if (audioUrl != null) {
         // ✅ [ROOT-FIX] Wait for the demuxer to be ready before attaching the
@@ -827,7 +663,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (playGen == _playGeneration) _sourceOpened = true;
       unawaited(_ensureAutoPlay(playGen));
     } catch (e, stack) {
-      FirebaseCrashlytics.instance
+      CrashReporter.instance
           .recordError(e, stack, reason: 'PlayVideo Function Failed');
       if (mounted && !_isDisposing) {
         setState(() {
@@ -928,11 +764,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       });
 
-      FirebaseCrashlytics.instance.log(
+      CrashReporter.instance.log(
         '🔄 MediaKit Player retry: refreshed stream URLs for lesson $lessonId (${freshQualities.length} qualities)',
       );
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack,
+      CrashReporter.instance.recordError(e, stack,
           reason: 'MediaKit Player Refresh Stream URL Error');
       // نتجاهل الفشل بصمت ونكمل بمحاولة إعادة الاتصال بنفس الرابط القديم
       // الموجود أصلاً في _streamsMap — أفضل من عدم فعل أي شيء إطلاقًا.
@@ -940,7 +776,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<void> _seekRelative(Duration amount) async {
-    if (_isRecordingDetected) return;
 
     _accumulatedSeekAmount += amount;
     if (_seekDebounceTimer?.isActive ?? false) _seekDebounceTimer!.cancel();
@@ -962,7 +797,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
         await _player.seek(targetPos);
       } catch (e) {
-        FirebaseCrashlytics.instance.recordError(e, null, reason: 'Seek Error');
+        CrashReporter.instance.recordError(e, null, reason: 'Seek Error');
       } finally {
         _accumulatedSeekAmount = Duration.zero;
       }
@@ -983,7 +818,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool get _isSeekLocked => _seekLockCount > 0;
 
   void _onDoubleTapLeft() {
-    if (_isRecordingDetected || _isDisposing || _isError) return;
+    if (_isDisposing || _isError) return;
 
     _leftTapCount++;
     _leftRippleController.forward(from: 0.0);
@@ -1004,7 +839,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _onDoubleTapRight() {
-    if (_isRecordingDetected || _isDisposing || _isError) return;
+    if (_isDisposing || _isError) return;
 
     _rightTapCount++;
     _rightRippleController.forward(from: 0.0);
@@ -1025,7 +860,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _onLongPressStart() {
-    if (_isRecordingDetected || _isDisposing || _isError) return;
+    if (_isDisposing || _isError) return;
     // السرعة الحالية ≥ ×2 أصلاً: الضغط المطوّل كان هيبطّأ الفيديو.
     if (_currentSpeed >= 2.0) return;
     if (mounted) setState(() => _isLongPressActive = true);
@@ -1039,7 +874,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   void _showSettingsSheet() {
-    if (!mounted || _isRecordingDetected) return;
+    if (!mounted) return;
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E1E1E),
@@ -1131,33 +966,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     );
   }
 
-  void _startCountdown() {
-    setState(() => _stabilizingCountdown = _isWeakDevice ? 6 : 10);
-    _countdownTimer?.cancel();
-
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (_isDisposing) {
-        timer.cancel();
-        return;
-      }
-
-      if (_stabilizingCountdown <= 1) {
-        timer.cancel();
-        if (mounted) {
-          setState(() => _stabilizingCountdown = 0);
-          if (!_isRecordingDetected) {
-            _player.play();
-          } else {
-            _player.setVolume(0.0);
-            _player.pause();
-          }
-        }
-      } else {
-        if (mounted) setState(() => _stabilizingCountdown--);
-      }
-    });
-  }
-
   void _parseQualities() {
     if (_streamsMap.isEmpty) {
       setState(() {
@@ -1193,12 +1001,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   /// 💧 يحدد إعداد العلامة المائية (الممرّر ← كاش المادة ← الافتراضي) ونصها.
-  /// للتشغيل الأوفلاين نستخدم subjectId المخزّن مع عنصر التحميل (downloads_box).
   Future<void> _initWatermark() async {
     final cfg = await WatermarkRepository.instance.resolve(
       passed: widget.watermark,
       subjectId: widget.subjectId,
-      downloadedItemId: widget.progressLessonId ?? widget.lessonId,
     );
     final text = await WatermarkRepository.instance.resolveText(cfg.video.content);
     if (!mounted || _isDisposing) return;
@@ -1260,8 +1066,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _recordingSubscription?.cancel();
-    _protectionService.stopMonitoring();
 
     if (!_isDisposing) _safeExit();
     super.dispose();
@@ -1516,7 +1320,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       ElevatedButton.icon(
                         icon: const Icon(Icons.refresh, color: Colors.black),
                         onPressed: () {
-                          FirebaseCrashlytics.instance
+                          CrashReporter.instance
                               .log("🔄 User clicked Retry on network error");
                           _retryPlayback();
                         },
@@ -1597,7 +1401,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
 
             // ── Gesture layer: left half (rewind) + right half (forward) ──
-            if (!_isDisposing && !_isError && _isInitialized && !_isRecordingDetected)
+            if (!_isDisposing && !_isError && _isInitialized)
               Positioned(
                 top: 70,
                 bottom: 70,
@@ -1637,7 +1441,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
 
             // ── Left seek overlay ─────────────────────────────────────────
-            if (_showLeftTapOverlay && !_isDisposing && !_isRecordingDetected)
+            if (_showLeftTapOverlay && !_isDisposing)
               Positioned(
                 left: 0,
                 top: 0,
@@ -1651,7 +1455,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
 
             // ── Right seek overlay ────────────────────────────────────────
-            if (_showRightTapOverlay && !_isDisposing && !_isRecordingDetected)
+            if (_showRightTapOverlay && !_isDisposing)
               Positioned(
                 right: 0,
                 top: 0,
@@ -1665,7 +1469,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               ),
 
             // ── Long-press ×2 speed indicator ─────────────────────────────
-            if (_isLongPressActive && !_isDisposing && !_isRecordingDetected)
+            if (_isLongPressActive && !_isDisposing)
               Positioned(
                 top: 20,
                 left: 0,
@@ -1719,15 +1523,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             // ── Security alert overlay ────────────────────────────────────
             // ✅ ودجت مشتركة: SafeArea + scroll (تشتغل في الوضع الأفقي) +
             // زر إعادة المحاولة + زر الإغلاق.
-            if (_isRecordingDetected)
-              Positioned.fill(
-                child: RecordingAlertOverlay(
-                  showFinalWarning: true,
-                  isChecking: _isCheckingRecording,
-                  onRetry: _retryAfterRecording,
-                  onClose: () => _safeExit(),
-                ),
-              ),
+
           ],
         ),
       ),

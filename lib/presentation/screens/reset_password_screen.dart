@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
@@ -52,7 +52,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   @override
   void initState() {
     super.initState();
-    FirebaseCrashlytics.instance.log("Entered Reset Password Screen");
+    CrashReporter.instance.log("Entered Reset Password Screen");
     for (var node in [_codeFocus, _passFocus, _confirmPassFocus]) {
       node.addListener(() => setState(() {}));
     }
@@ -122,7 +122,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             data['message'] ?? AppLocalizations.of(context)!.otpSendFailedDefault);
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack);
+      CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);
     } finally {
       if (mounted) setState(() => _isResending = false);
@@ -207,7 +207,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             AppLocalizations.of(context)!.resetPasswordFailedDefault);
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack);
+      CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);

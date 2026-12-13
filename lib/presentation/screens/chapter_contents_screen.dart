@@ -1,22 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
-import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
+import '../../core/utils/windows_texts.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
-import '../../core/services/download_manager.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
-import '../../core/services/teacher_service.dart';
 import '../../core/services/watermark_repository.dart'; // 💧 كاش إعدادات العلامة المائية (للأوفلاين)
 import '../../data/models/watermark_config.dart';
 import 'video_player_screen.dart';
-import 'native_video_player_screen.dart';
-import 'youtube_player_screen.dart';
 import 'pdf_viewer_screen.dart';
-import 'teacher/manage_content_screen.dart';
 import '../../core/constants/api_constants.dart';
 import '../../data/models/player_settings_model.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -50,75 +45,16 @@ class ChapterContentsScreen extends StatefulWidget {
 class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
   String activeTab = 'videos';
   final String _baseUrl = ApiConstants.baseUrl;
-  final TeacherService _teacherService = TeacherService();
-  bool _isTeacher = false;
-  Map<String, dynamic> _permissions = {
-    'can_upload_pdf': true,
-    'can_upload_video': true,
-    'can_create_exam': true,
-  };
   late Map<String, dynamic> _currentChapter;
   // 💧 آخر إعداد علامة مائية وصل (يتحدّث مع كل جلب لمحتوى المادة)
   WatermarkConfig? _watermark;
   bool _isLoading = false;
-  // 🛡️ يبقى false إلى أن يصل رد /teacher/permissions الحقيقي — نستخدمه لمنع
-  // ظهور الأيقونة كمفعّلة لحظياً (بالاعتماد على القيمة الافتراضية أعلاه) قبل
-  // معرفة الصلاحية الفعلية، ثم تتحول فجأة لمعطّلة بعد وصول الرد.
-  bool _permissionsLoaded = false;
-
   @override
   void initState() {
     super.initState();
     _currentChapter = widget.chapter;
     _watermark = widget.watermark;
-    _checkUserRole();
   }
-
-  Future<void> _checkUserRole() async {
-    var box = await StorageService.openBox('auth_box');
-    String? role = box.get('role');
-    if (mounted) {
-      setState(() {
-        _isTeacher = role == 'teacher';
-      });
-
-      if (_isTeacher) {
-        _refreshChapterData();
-        _fetchPermissions();
-      }
-    }
-  }
-
-  // 🛡️ جلب صلاحيات المعلم (رفع فيديو / رفع PDF) لتحديد إظهار/تعطيل زر الإضافة
-  Future<void> _fetchPermissions() async {
-    final perms = await _teacherService.getPermissions();
-    if (mounted) {
-      setState(() {
-        _permissions = perms;
-        _permissionsLoaded = true;
-      });
-    }
-  }
-
-  // 🛡️ هل يملك المعلم صلاحية إضافة العنصر النشط حالياً (فيديو/PDF)؟
-  // قبل وصول رد الصلاحيات الفعلي، نعتبرها غير مسموحة مؤقتاً (آمن افتراضياً)
-  // بدلاً من الاعتماد على القيمة الافتراضية "مسموح" التي قد تُظهر الأيقونة
-  // مفعّلة لحظياً لمعلم صلاحيته فعلياً معطّلة.
-  bool _canAddCurrentTab() {
-    if (!_permissionsLoaded) return false;
-    final key = activeTab == 'videos' ? 'can_upload_video' : 'can_upload_pdf';
-    return _permissions[key] != false;
-  }
-
-  void _showPermissionDeniedMessage() {
-    final msg = activeTab == 'videos'
-        ? 'تم إيقاف صلاحية رفع الفيديوهات لحسابك من قبل الإدارة.'
-        : 'تم إيقاف صلاحية رفع ملفات PDF لحسابك من قبل الإدارة.';
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: Colors.red),
-    );
-  }
-
 
   // showLoader=false (السحب للتحديث): لا نستبدل القائمة بدائرة تحميل لأن RefreshIndicator
   // يعرض مؤشره الخاص. لو فشل التحديث تبقى البيانات الحالية معروضة كما هي.
@@ -148,7 +84,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
         });
       }
     } catch (e) {
-      FirebaseCrashlytics.instance
+      CrashReporter.instance
           .recordError(e, StackTrace.current, reason: 'Refresh Chapter Failed');
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -158,53 +94,9 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
   // 🔄 السحب للتحديث: يعيد جلب محتوى المادة بصمت ويحدّث بيانات هذا الفصل فقط.
   Future<void> _onPullToRefresh() => _refreshChapterData(showLoader: false);
 
-  void _handleReturnData(dynamic result) {
-    if (result == true) {
-      _refreshChapterData();
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // 🟢 دوال مساعدة لفك الإعدادات وتطبيق الشروط (Players & Downloads)
   // ---------------------------------------------------------------------------
-
-  bool _isVideoDownloadEnabled() {
-    final settings = PlayerSettings.fromJson(widget.playerSettings);
-    return settings.downloads.videoEnabled;
-  }
-
-  bool _isPdfDownloadEnabled() {
-    final settings = PlayerSettings.fromJson(widget.playerSettings);
-    return settings.downloads.pdfEnabled;
-  }
-
-  // ---------------------------------------------------------------------------
-  // 🟢 دوال مساعدة لحساب الحجم وتنسيقه
-  // ---------------------------------------------------------------------------
-
-  int _getFileSizeFromUrl(String? url) {
-    if (url == null) return 0;
-    try {
-      final uri = Uri.parse(url);
-      final clen = uri.queryParameters['clen'];
-      return int.tryParse(clen ?? '0') ?? 0;
-    } catch (e) {
-      return 0;
-    }
-  }
-
-  String _formatBytes(int bytes, int decimals) {
-    if (bytes <= 0) return ""; // إرجاع نص فارغ تماماً بدلاً من Unknown Size
-    
-    const suffixes = ["B", "KB", "MB", "GB", "TB"];
-    var i = 0;
-    double size = bytes.toDouble();
-    while (size >= 1024 && i < suffixes.length - 1) {
-      size /= 1024;
-      i++;
-    }
-    return '${size.toStringAsFixed(decimals)} ${suffixes[i]}';
-  }
 
   // ===========================================================================
   // 1. منطق المشاهدة (Watch Logic) واختيار المشغل
@@ -279,13 +171,18 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                             subtitle: player.description,
                             onTap: () {
                               Navigator.pop(context);
-                              if (player.engine == PlayerEngine.explodeDirect) {
+                              if (player.engine == PlayerEngine.youtube) {
+                                // 🪟 مشغل YouTube (WebView) غير متاح على Windows
+                                _showErrorSnackBar(
+                                    WindowsTexts.youtubeUnavailable(this.context));
+                              } else if (player.engine ==
+                                  PlayerEngine.explodeDirect) {
                                 _fetchAndPlayWithExplode(video);
                               } else {
-                                // bunny_hls / bunny_native / youtube جميعها تعتمد
-                                // على نفس نقطة النهاية get-video-id، وتختلف فقط في
-                                // شاشة العرض التي يفتحها التطبيق بعد جلب البيانات.
-                                _fetchAndPlayVideo(video, engine: player.engine);
+                                // bunny_hls / bunny_native: نفس نقطة get-video-id،
+                                // ويُعرضان عبر media_kit (VideoPlayerScreen).
+                                _fetchAndPlayVideo(video,
+                                    engine: PlayerEngine.bunnyHls);
                               }
                             },
                           ),
@@ -324,25 +221,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
         final data = res.data;
         final String videoTitle = data['db_video_title'] ?? video['title'];
 
-        if (engine == PlayerEngine.youtube) {
-          String? youtubeId = data['youtube_video_id'];
-          if (youtubeId != null && youtubeId.isNotEmpty) {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => YoutubePlayerScreen(
-                  videoId: youtubeId,
-                  title: videoTitle,
-                  watermark: _watermark,
-                  subjectId: widget.subjectId,
-                ),
-              ),
-            );
-          } else {
-            FirebaseCrashlytics.instance.log("YouTube ID missing for lesson: ${video['id']}");
-            _showErrorSnackBar("Not a YouTube video or ID missing.");
-          }
-        } else {
+{
           // engine == bunny_hls أو bunny_native: نفس بيانات الجودات القادمة
           // من get-video-id، الفرق فقط في شاشة العرض المستخدَمة.
           Map<String, String> qualities = {};
@@ -358,22 +237,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
           }
 
           if (qualities.isNotEmpty) {
-            if (engine == PlayerEngine.bunnyNative) {
-              // ✅ المشغل البديل: لا يعتمد على media_kit (مفيد للأجهزة التي
-              // تواجه مشاكل توافق معه)
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => NativeVideoPlayerScreen(
-                    streams: qualities,
-                    title: videoTitle,
-                    lessonId: video['id'].toString(),
-                    watermark: _watermark,
-                    subjectId: widget.subjectId,
-                  ),
-                ),
-              );
-            } else {
+{
               Navigator.push(
                 context,
                 MaterialPageRoute(
@@ -388,7 +252,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
               );
             }
           } else {
-            FirebaseCrashlytics.instance.log("No streamable URLs found for lesson: ${video['id']}");
+            CrashReporter.instance.log("No streamable URLs found for lesson: ${video['id']}");
             _showErrorSnackBar("No playable stream found.");
           }
         }
@@ -397,14 +261,14 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
       }
     } catch (e, stack) {
       if (mounted) Navigator.pop(context);
-      FirebaseCrashlytics.instance.recordError(e, stack, reason: 'Play Video Exception');
+      CrashReporter.instance.recordError(e, stack, reason: 'Play Video Exception');
       _showErrorSnackBar(_describeAccessError(e,
           fallback: "Connection Error: Please check internet"));
     }
   }
 
   Future<void> _fetchAndPlayWithExplode(Map<String, dynamic> video) async {
-    FirebaseCrashlytics.instance.log("🚀 Starting Direct Play (Explode) for: ${video['title']}");
+    CrashReporter.instance.log("🚀 Starting Direct Play (Explode) for: ${video['title']}");
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -454,7 +318,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
           }
 
           if (processedQualities.isNotEmpty) {
-            FirebaseCrashlytics.instance.log("✅ Streams processed. Launching player.");
+            CrashReporter.instance.log("✅ Streams processed. Launching player.");
             Navigator.push(
               context,
               MaterialPageRoute(
@@ -470,280 +334,22 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
               ),
             );
           } else {
-            FirebaseCrashlytics.instance.log("⚠️ No valid video qualities processed.");
+            CrashReporter.instance.log("⚠️ No valid video qualities processed.");
             _showErrorSnackBar("No playable streams found.");
           }
         } else {
           _showErrorSnackBar("Video streams unavailable.");
         }
       } else {
-        FirebaseCrashlytics.instance.log("❌ Server Error: ${res.statusCode}");
+        CrashReporter.instance.log("❌ Server Error: ${res.statusCode}");
         _showErrorSnackBar("Server Error: ${res.statusCode}");
       }
     } catch (e, stack) {
       if (mounted) Navigator.pop(context);
-      FirebaseCrashlytics.instance.recordError(e, stack, reason: "Direct Stream Error");
+      CrashReporter.instance.recordError(e, stack, reason: "Direct Stream Error");
       _showErrorSnackBar(
           _describeAccessError(e, fallback: "Connection Error or Timeout."));
     }
-  }
-
-  // ===========================================================================
-  // 2. منطق التحميل (Download Logic) - مع دعم الـ Fallback
-  // ===========================================================================
-
-  Future<void> _prepareVideoDownload(String videoId, String videoTitle, String duration) async {
-    FirebaseCrashlytics.instance.log("⬇️ Fetching download info for: $videoTitle");
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => Center(child: CircularProgressIndicator(color: AppColors.accentYellow)),
-    );
-
-    try {
-      // ================================================================
-      // 1. المحاولة الأولى: get-video-id (Bunny Stream HLS — الأسرع والأفضل)
-      // ================================================================
-      // نبدأ بـ get-video-id لأن معظم الفيديوهات الآن على Bunny Stream وتُعيد
-      // availableQualities جاهزة ومباشرة بدون الحاجة لسيرفر وسيط.
-      try {
-        FirebaseCrashlytics.instance.log("🔄 [Download] Trying get-video-id (Bunny) first...");
-        final res = await ApiClient.instance.get(
-          '$_baseUrl/api/secure/get-video-id',
-          queryParameters: {'lessonId': videoId},
-          options: Options(
-            receiveTimeout: const Duration(minutes: 3),
-            sendTimeout: const Duration(minutes: 3),
-          ),
-        );
-
-        if (res.statusCode == 200) {
-          final data = res.data;
-          List<dynamic> rawQualities = data['availableQualities'] ?? [];
-
-          // ✅ نتحقق أن الرابط هو HLS (m3u8) وليس stream proxy قابل للتحميل المباشر.
-          // روابط Bunny هي signed HLS — نمررها مباشرة لـ DownloadManager
-          // الذي يعرف كيف يتعامل مع HLS عبر muxer.
-          if (rawQualities.isNotEmpty) {
-            if (mounted) Navigator.pop(context);
-            _showQualitySelectionDialog(videoId, videoTitle, rawQualities, duration, null, 0);
-            return;
-          } else if (data['url'] != null) {
-            if (mounted) Navigator.pop(context);
-            _showQualitySelectionDialog(videoId, videoTitle, [
-              {'quality': 'Auto', 'url': data['url'], 'type': 'video_audio'}
-            ], duration, null, 0);
-            return;
-          }
-          // لو الـ response فارغ تمامًا -> نكمل للاحتياطي
-          FirebaseCrashlytics.instance.log("⚠️ [Download] get-video-id returned empty qualities. Trying proxy...");
-        }
-      } catch (primaryError) {
-        FirebaseCrashlytics.instance.log("⚠️ [Download] get-video-id failed: $primaryError. Trying proxy fallback...");
-      }
-
-      // ================================================================
-      // 2. المحاولة الاحتياطية: get-stream-proxy (YouTube / proxy streams)
-      // ================================================================
-      // يُستخدم عند فشل Bunny أو عند الفيديوهات القادمة من اليوتيوب/البروكسي
-      // حيث تكون الجودات مع audio_only منفصل.
-      FirebaseCrashlytics.instance.log("🔄 [Download] Trying get-stream-proxy fallback...");
-      final fallbackRes = await ApiClient.instance.get(
-        '$_baseUrl/api/secure/get-stream-proxy',
-        queryParameters: {'lessonId': videoId},
-        options: Options(
-          receiveTimeout: const Duration(minutes: 3),
-          sendTimeout: const Duration(minutes: 3),
-        ),
-      );
-
-      if (mounted) Navigator.pop(context);
-
-      if (fallbackRes.statusCode == 200) {
-        final data = fallbackRes.data;
-        List<dynamic> rawQualities = data['availableQualities'] ?? [];
-        var videoOptions = rawQualities.where((q) => q['type'] != 'audio_only').toList();
-
-        if (videoOptions.isNotEmpty) {
-          String? bestAudioUrl;
-          int audioSize = 0;
-          try {
-            final audioObj = rawQualities.firstWhere(
-                (q) => q['type'] == 'audio_only',
-                orElse: () => null);
-            if (audioObj != null) {
-              bestAudioUrl = audioObj['url'];
-              audioSize = _getFileSizeFromUrl(bestAudioUrl);
-            }
-          } catch (_) {}
-
-          _showQualitySelectionDialog(videoId, videoTitle, videoOptions, duration, bestAudioUrl, audioSize);
-        } else {
-          _showErrorSnackBar("No compatible video streams found.");
-        }
-      } else {
-        _showErrorSnackBar("Server Error: ${fallbackRes.statusCode}");
-      }
-    } catch (e, stack) {
-      if (mounted) Navigator.pop(context);
-      FirebaseCrashlytics.instance.recordError(e, stack, reason: 'Both Download APIs Failed');
-      _showErrorSnackBar(_describeAccessError(e,
-          fallback: "Failed to fetch download info. Please check internet."));
-    }
-  }
-
-  void _showQualitySelectionDialog(
-      String videoId,
-      String title,
-      List<dynamic> qualities,
-      String duration,
-      String? audioUrl,
-      int audioSize) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.white,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) {
-        return Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.8,
-          ),
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                AppLocalizations.of(context)!.selectDownloadQualityTitle,
-                style: const TextStyle(
-                  color: Colors.black, 
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.0,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: qualities.map((q) {
-                      int videoSize = _getFileSizeFromUrl(q['url']);
-                      int totalSize = videoSize + audioSize;
-                      String sizeText = _formatBytes(totalSize, 1);
-
-                      return ListTile(
-                        leading: const Icon(LucideIcons.download, color: Colors.black), 
-                        title: Text(
-                          "${q['quality']}p",
-                          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold), 
-                        ),
-                        subtitle: sizeText.isNotEmpty
-                            ? Text(
-                                sizeText,
-                                style: TextStyle(color: Colors.grey[600], fontSize: 12),
-                              )
-                            : null,
-                        trailing: DirectionalFlip(child: Icon(LucideIcons.chevronRight, color: Colors.black54, size: 16)), 
-                        onTap: () {
-                          if (!mounted) return;
-                          Navigator.pop(context);
-                          String? targetAudio = (q['type'] == 'video_only') ? audioUrl : null;
-                          _startVideoDownload(videoId, title, q['url'], targetAudio, "${q['quality']}p", duration);
-                        },
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  // ✅ [MOVED] _resumeVideoDownload used to live here; the tappable Resume
-  // action is now on the Downloads screen (DownloadedFilesScreen), which
-  // calls DownloadManager().resumeDownload() directly. This screen only
-  // shows a "Paused" status now (see isResumable branch above).
-
-  void _startVideoDownload(String videoId, String videoTitle,
-      String? downloadUrl, String? audioUrl, String quality, String duration) {
-    // ── Fix: "Null check operator used on a null value" في State.context ──
-    // إن أُغلقت هذه الشاشة (مثلاً بضغط زر الرجوع بسرعة) بينما نافذة اختيار
-    // الجودة لا تزال مفتوحة فوقها، فإن الضغط على أحد الخيارات يستدعي هذه
-    // الدالة على شاشة تم التخلص منها بالفعل. الوصول إلى context حينها
-    // يرمي هذا الخطأ ويُسقط التطبيق. هذا الفحص يمنع ذلك بأمان.
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(AppLocalizations.of(context)!.downloadStartedMessage)));
-    FirebaseCrashlytics.instance.log("⬇️ Starting download: $videoTitle ($quality)");
-
-    DownloadManager().startDownload(
-      lessonId: videoId,
-      videoTitle: videoTitle,
-      subjectId: widget.subjectId,
-      courseName: widget.courseTitle,
-      subjectName: widget.subjectTitle,
-      chapterName: _currentChapter['title'] ?? AppLocalizations.of(context)!.chapterFallbackTitle,
-      folderName: (_currentChapter['folder_name'] as String?),
-      downloadUrl: downloadUrl,
-      audioUrl: audioUrl,
-      quality: quality,
-      duration: duration,
-      onProgress: (p) {},
-      onComplete: () {
-        if (mounted)
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(AppLocalizations.of(context)!.downloadCompletedMessage),
-              backgroundColor: AppColors.success));
-      },
-      onError: (e) {
-        // ✅ [FIX] No snackbar here anymore — the download manager already
-        // auto-retries transient connection drops on its own, and if it
-        // still can't finish, the video's row below switches to a "Resume"
-        // button automatically (driven by pending_downloads_box), so the
-        // user always has a persistent way to continue instead of a toast
-        // that disappears.
-        debugPrint("Download paused for $videoTitle: $e");
-      },
-    );
-  }
-
-  // ✅ [MOVED] _resumePdfDownload used to live here; resume for PDFs is now
-  // also handled from the Downloads screen, same as videos.
-
-  void _startPdfDownload(String pdfId, String pdfTitle) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(AppLocalizations.of(context)!.pdfDownloadStartedMessage)));
-    FirebaseCrashlytics.instance.log("⬇️ Starting PDF download: $pdfTitle");
-
-    DownloadManager().startDownload(
-      lessonId: pdfId,
-      videoTitle: pdfTitle,
-      subjectId: widget.subjectId,
-      courseName: widget.courseTitle,
-      subjectName: widget.subjectTitle,
-      chapterName: _currentChapter['title'] ?? AppLocalizations.of(context)!.chapterFallbackTitle,
-      folderName: (_currentChapter['folder_name'] as String?),
-      isPdf: true,
-      quality: "PDF",
-      onProgress: (p) {},
-      onComplete: () {
-        if (mounted)
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(AppLocalizations.of(context)!.pdfDownloadCompletedMessage),
-              backgroundColor: AppColors.success));
-      },
-      onError: (e) {
-        // ✅ [FIX] Same as videos — the manager auto-retries and then
-        // leaves this resumable in pending_downloads_box; no snackbar.
-        debugPrint("PDF download paused for $pdfTitle: $e");
-      },
-    );
   }
 
   // ===========================================================================
@@ -838,56 +444,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                             ),
                           ),
 
-                          if (_isTeacher) ...[
-                            const SizedBox(width: 10),
-                            GestureDetector(
-                              onTap: () {
-                                // 🛡️ لا نزال ننتظر رد الصلاحيات الفعلي — لا نعرض رسالة
-                                // "أوقفها الأدمن" لأننا لا نعرف بعد (قد تكون مسموحة فعلاً)،
-                                // ونتجاهل الضغطة بصمت بدلاً من الجزم بمنعها خطأً.
-                                if (!_permissionsLoaded) return;
-                                if (!_canAddCurrentTab()) {
-                                  _showPermissionDeniedMessage();
-                                  return;
-                                }
-                                ContentType type = activeTab == 'videos'
-                                    ? ContentType.video
-                                    : ContentType.pdf;
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => ManageContentScreen(
-                                      contentType: type,
-                                      parentId: _currentChapter['id']
-                                          .toString(), 
-                                    ),
-                                  ),
-                                ).then((val) =>
-                                    _handleReturnData(val)); 
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: _canAddCurrentTab()
-                                      ? AppColors.accentYellow.withOpacity(0.1)
-                                      : AppColors.textSecondary.withOpacity(0.08),
-                                  borderRadius: BorderRadius.circular(50),
-                                  border: Border.all(
-                                      color: _canAddCurrentTab()
-                                          ? AppColors.accentYellow.withOpacity(0.5)
-                                          : AppColors.textSecondary.withOpacity(0.3)),
-                                ),
-                                child: Icon(
-                                    activeTab == 'videos'
-                                        ? LucideIcons.video
-                                        : LucideIcons.filePlus,
-                                    color: _canAddCurrentTab()
-                                        ? AppColors.accentYellow
-                                        : AppColors.textSecondary.withOpacity(0.5),
-                                    size: 22),
-                              ),
-                            ),
-                          ],
+
                         ],
                       ),
                     ),
@@ -981,14 +538,6 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
         final video = videos[index];
         final String videoId = video['id'].toString();
         final String duration = video['duration']?.toString() ?? "--:--";
-        // ✅ فيديوهات Bunny التي ما زالت "في انتظار المعالجة" أو "قيد المعالجة"
-        // لا يمكن مشاهدتها أو تحميلها بعد — نخفي الزرين للمعلم في هذه الحالة
-        // (فيديوهات يوتيوب جاهزة دائماً فور إضافتها، فلا تتأثر بهذا الشرط)
-        final String? encodingStatus = video['encoding_status']?.toString();
-        final bool isBunnyVideo = video['bunny_video_id'] != null;
-        final bool isVideoNotReadyYet =
-            _isTeacher && isBunnyVideo && encodingStatus != 'ready';
-
         return Container(
           margin: const EdgeInsets.only(bottom: 16),
           decoration: BoxDecoration(
@@ -1059,57 +608,19 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                           // ✅ حالة معالجة الفيديو على Bunny Stream — تظهر للمعلم فقط
                           // (تماماً كما تظهر في لوحة تحكم الويب: في انتظار المعالجة /
                           // قيد المعالجة / جاهز) — تُقرأ من حقل encoding_status
-                          if (_isTeacher && video['bunny_video_id'] != null) ...[
-                            const SizedBox(height: 6),
-                            _buildEncodingStatusBadge(videoId, video['encoding_status']?.toString()),
-                          ],
+
 
                         ],
                       ),
                     ),
 
-                    if (_isTeacher)
-                      IconButton(
-                        icon: Icon(LucideIcons.edit2,
-                            size: 18, color: AppColors.accentYellow),
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ManageContentScreen(
-                                contentType: ContentType.video,
-                                initialData: video,
-                                parentId: _currentChapter['id'].toString(),
-                              ),
-                            ),
-                          ).then(
-                              (val) => _handleReturnData(val)); 
-                        },
-                      ),
+
                   ],
                 ),
               ),
               Divider(
                   height: 1, color: AppColors.textSecondary.withOpacity(0.1)),
-              // ✅ بينما الفيديو "في انتظار المعالجة" أو "قيد المعالجة" على
-              // Bunny Stream لا يمكن مشاهدته أو تحميله بعد — نخفي الزرين
-              // ونعرض رسالة توضيحية بدلاً منهما (للمعلم فقط).
-              if (isVideoNotReadyYet)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  child: Center(
-                    child: Text(
-                      AppLocalizations.of(context)!.videoProcessingNotice,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textSecondary),
-                    ),
-                  ),
-                )
-              else
-                Row(
+              Row(
                   children: [
                     Expanded(
                       child: _buildActionButton(
@@ -1118,192 +629,14 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                         () => _showPlayerSelectionDialog(video),
                       ),
                     ),
-                    Container(
-                        width: 1,
-                        height: 48,
-                        color: AppColors.textSecondary.withOpacity(0.1)),
-                    Expanded(
-                      child: ValueListenableBuilder(
-                        valueListenable: DownloadManager.downloadingProgress,
-                        builder:
-                            (context, Map<String, double> progresses, child) {
-                          return ValueListenableBuilder(
-                            valueListenable:
-                                Hive.box('downloads_box').listenable(),
-                            builder: (context, Box box, _) {
-                              return ValueListenableBuilder(
-                                valueListenable: Hive.box('pending_downloads_box')
-                                    .listenable(),
-                                builder: (context, Box pendingBox, __) {
-                              String storageKey = 'vid_$videoId';
-                              bool isDownloaded = box.containsKey(storageKey);
-                              bool isDownloading = progresses.containsKey(videoId);
-                              // ✅ [FIX] A download that started but hasn't
-                              // finished (connection dropped, app killed,
-                              // etc.) shows up here so it can be resumed
-                              // with one tap instead of going back through
-                              // quality selection.
-                              bool isResumable =
-                                  !isDownloading && pendingBox.containsKey(videoId);
 
-                              String? sizeStr;
-                              if (isDownloaded) {
-                                final item = box.get(storageKey);
-                                if (item != null) {
-                                  int bytes = item['size'] ?? 0;
-                                  sizeStr =
-                                      "${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB";
-                                }
-                              }
 
-                              if (isDownloaded) {
-                                return _buildStatusButton(
-                                    "${AppLocalizations.of(context)!.savedLabel}${sizeStr != null ? ' ($sizeStr)' : ''}",
-                                    AppColors.success,
-                                    LucideIcons.checkCircle);
-                              }
-                              else if (isDownloading) {
-                                return _buildStatusButton(AppLocalizations.of(context)!.processingLabel,
-                                    AppColors.accentYellow, LucideIcons.loader);
-                              }
-                              else if (isResumable) {
-                                // ✅ [MOVED] The tappable "Resume" action now
-                                // lives in the Downloads screen (next to the
-                                // active-downloads progress bars), so this
-                                // row just shows a non-interactive "Paused"
-                                // status pointing the user there.
-                                return _buildStatusButton(
-                                    AppLocalizations.of(context)!.downloadPausedStatusLabel,
-                                    AppColors.accentYellow,
-                                    LucideIcons.pause);
-                              } else {
-                                // ✅ إخفاء زر التحميل بناءً على الإعدادات
-                                if (!_isVideoDownloadEnabled()) {
-                                  return _buildStatusButton(AppLocalizations.of(context)!.downloadDisabledLabel,
-                                      AppColors.textSecondary, LucideIcons.lock);
-                                }
-                                return _buildActionButton(
-                                    AppLocalizations.of(context)!.downloadButton,
-                                    AppColors.textSecondary,
-                                    () => _prepareVideoDownload(
-                                        videoId, video['title'], duration));
-                              }
-                                },
-                              );
-                            },
-                          );
-                        },
-                      ),
-                    ),
                   ],
                 ),
             ],
           ),
         );
       },
-    );
-  }
-
-  // ===========================================================================
-  // 🎬 شارة حالة معالجة الفيديو على Bunny Stream — مطابقة تماماً للوحة التحكم
-  // (pages/admin/teacher/content.js STATUS_MAP): waiting / encoding / ready
-  // ✅ قابلة للضغط لتحديث الحالة يدوياً طالما لم تصل بعد لـ "جاهز"
-  // ===========================================================================
-  final Set<String> _refreshingVideoIds = {};
-
-  Future<void> _refreshSingleVideoStatus(String videoId) async {
-    if (_refreshingVideoIds.contains(videoId)) return;
-    setState(() => _refreshingVideoIds.add(videoId));
-    try {
-      final result = await _teacherService.getVideoStatus(videoId);
-      final newStatus = result['encoding_status']?.toString();
-      if (mounted && newStatus != null) {
-        setState(() {
-          final videos = (_currentChapter['videos'] as List?) ?? [];
-          for (final v in videos) {
-            if (v is Map && v['id'].toString() == videoId) {
-              v['encoding_status'] = newStatus;
-              if (result['duration'] != null) {
-                v['duration'] = result['duration'];
-              }
-            }
-          }
-        });
-      }
-    } catch (e) {
-      if (mounted) _showErrorSnackBar(AppLocalizations.of(context)!.videoStatusRefreshFailed);
-    } finally {
-      if (mounted) setState(() => _refreshingVideoIds.remove(videoId));
-    }
-  }
-
-  Widget _buildEncodingStatusBadge(String videoId, String? encodingStatus) {
-    late String label;
-    late Color color;
-    late IconData icon;
-
-    switch (encodingStatus) {
-      case 'encoding':
-        label = AppLocalizations.of(context)!.encodingStatusEncoding;
-        color = AppColors.accentYellow;
-        icon = LucideIcons.loader;
-        break;
-      case 'ready':
-        label = AppLocalizations.of(context)!.encodingStatusReady;
-        color = AppColors.success;
-        icon = LucideIcons.checkCircle;
-        break;
-      case 'waiting':
-      default:
-        // أي قيمة غير معروفة (أو null) تُعامل كـ "waiting" تماماً كما في
-        // لوحة التحكم على الويب (STATUS_MAP[v.encoding_status] || waiting)
-        label = AppLocalizations.of(context)!.encodingStatusWaiting;
-        color = AppColors.textSecondary;
-        icon = LucideIcons.clock;
-        break;
-    }
-
-    final bool isReady = encodingStatus == 'ready';
-    final bool isRefreshing = _refreshingVideoIds.contains(videoId);
-
-    final badge = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (isRefreshing) ...[
-            SizedBox(
-              width: 10,
-              height: 10,
-              child: CircularProgressIndicator(strokeWidth: 1.5, color: color),
-            ),
-            const SizedBox(width: 5),
-            Text(AppLocalizations.of(context)!.updatingLabel,
-                style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: color)),
-          ] else ...[
-            Icon(icon, size: 11, color: color),
-            const SizedBox(width: 4),
-            Text(label,
-                style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: color)),
-            if (!isReady) ...[
-              const SizedBox(width: 4),
-              Icon(LucideIcons.refreshCw, size: 10, color: color.withOpacity(0.7)),
-            ],
-          ],
-        ],
-      ),
-    );
-
-    if (isReady || isRefreshing) return badge;
-
-    return GestureDetector(
-      onTap: () => _refreshSingleVideoStatus(videoId),
-      child: badge,
     );
   }
 
@@ -1369,24 +702,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                       ),
                     ),
 
-                    if (_isTeacher)
-                      IconButton(
-                        icon: Icon(LucideIcons.edit2,
-                            size: 18, color: AppColors.accentYellow),
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ManageContentScreen(
-                                contentType: ContentType.pdf,
-                                initialData: pdf,
-                                parentId: _currentChapter['id'].toString(),
-                              ),
-                            ),
-                          ).then(
-                              (val) => _handleReturnData(val));
-                        },
-                      ),
+
                   ],
                 ),
               ),
@@ -1407,63 +723,8 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                                   subjectId: widget.subjectId)));
                     }),
                   ),
-                  Container(
-                      width: 1,
-                      height: 48,
-                      color: AppColors.textSecondary.withOpacity(0.1)),
-                  Expanded(
-                    child: ValueListenableBuilder(
-                      valueListenable: DownloadManager.downloadingProgress,
-                      builder:
-                          (context, Map<String, double> progresses, child) {
-                        return ValueListenableBuilder(
-                          valueListenable:
-                              Hive.box('downloads_box').listenable(),
-                          builder: (context, Box box, _) {
-                            return ValueListenableBuilder(
-                              valueListenable:
-                                  Hive.box('pending_downloads_box').listenable(),
-                              builder: (context, Box pendingBox, __) {
-                            String storageKey = 'pdf_$pdfId';
-                            bool isDownloaded = box.containsKey(storageKey);
-                            bool isDownloading = progresses.containsKey(pdfId);
-                            bool isResumable =
-                                !isDownloading && pendingBox.containsKey(pdfId);
 
-                            if (isDownloaded) {
-                              return _buildStatusButton(AppLocalizations.of(context)!.savedLabel,
-                                  AppColors.success, LucideIcons.checkCircle);
-                            }
-                            else if (isDownloading) {
-                              return _buildStatusButton(AppLocalizations.of(context)!.processingLabel,
-                                  AppColors.accentYellow, LucideIcons.loader);
-                            }
-                            else if (isResumable) {
-                              // ✅ [MOVED] Resume action now lives in the
-                              // Downloads screen; this is just a status.
-                              return _buildStatusButton(
-                                  AppLocalizations.of(context)!.downloadPausedStatusLabel,
-                                  AppColors.accentYellow,
-                                  LucideIcons.pause);
-                            }
-                            else {
-                              // ✅ التحقق من إعدادات زر تحميل الـ PDF
-                              if (!_isPdfDownloadEnabled()) {
-                                return _buildStatusButton(AppLocalizations.of(context)!.downloadDisabledLabel,
-                                    AppColors.textSecondary, LucideIcons.lock);
-                              }
-                              return _buildActionButton(
-                                  AppLocalizations.of(context)!.downloadButton,
-                                  AppColors.textSecondary,
-                                  () => _startPdfDownload(pdfId, pdf['title']));
-                            }
-                              },
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
+
                 ],
               ),
             ],

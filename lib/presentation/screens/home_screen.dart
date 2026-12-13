@@ -11,7 +11,6 @@ import '../../data/models/course_model.dart'; // تأكد من استيراد ا
 import 'course_details_screen.dart';
 import 'my_requests_screen.dart';
 import 'teacher_profile_screen.dart';
-import 'teacher/student_requests_screen.dart';
 // ✅ 1. استيراد شاشة الإشعارات
 import 'notifications_screen.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -37,8 +36,6 @@ class _HomeScreenState extends State<HomeScreen> {
   // قائمة لتخزين الكورسات العشوائية
   List<dynamic> _randomCourses = []; 
 
-  bool _isTeacher = false;
-
   // ✅ البحث الآن يتم عبر السيرفر (search-courses) بدل الفلترة المحلية،
   // لأن get-app-init-data لم يعد يرسل كل الكورسات (5 عشوائية فقط)
   Timer? _searchDebounce;
@@ -51,7 +48,6 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _checkUserRole();
     _generateRandomCourses(); // توليد القائمة العشوائية عند بدء الشاشة
 
     // إعداد مؤقت السلايدر للنص التشجيعي
@@ -80,16 +76,6 @@ class _HomeScreenState extends State<HomeScreen> {
       tempList.shuffle(); // خلط القائمة عشوائياً
       setState(() {
         _randomCourses = tempList.take(5).toList(); // أخذ أول 5 عناصر بعد الخلط
-      });
-    }
-  }
-
-  Future<void> _checkUserRole() async {
-    var box = await StorageService.openBox('auth_box');
-    String? role = box.get('role');
-    if (mounted) {
-      setState(() {
-        _isTeacher = role == 'teacher';
       });
     }
   }
@@ -280,17 +266,10 @@ class _HomeScreenState extends State<HomeScreen> {
                           // زر الطلبات 📋
                           GestureDetector(
                             onTap: () {
-                               if (_isTeacher) {
-                                 Navigator.push(
-                                   context, 
-                                   MaterialPageRoute(builder: (_) => const StudentRequestsScreen())
-                                 );
-                               } else {
-                                 Navigator.push(
-                                   context, 
-                                   MaterialPageRoute(builder: (_) => const MyRequestsScreen())
-                                 );
-                               }
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const MyRequestsScreen())
+                              );
                             },
                             child: Container(
                               padding: const EdgeInsets.all(12),
@@ -301,7 +280,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
                               ),
                               child: Icon(
-                                _isTeacher ? LucideIcons.inbox : LucideIcons.clipboardList,
+                                LucideIcons.clipboardList,
                                 color: AppColors.accentYellow, 
                                 size: 22
                               ),

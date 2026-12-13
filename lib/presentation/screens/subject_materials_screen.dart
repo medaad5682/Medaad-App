@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
@@ -11,12 +11,7 @@ import '../../core/services/api_client.dart';
 import 'chapter_contents_screen.dart';
 import 'exam_view_screen.dart';
 import 'exam_result_screen.dart';
-import 'teacher/manage_content_screen.dart';
-import 'teacher/create_exam_screen.dart';
-import 'teacher/exam_stats_screen.dart';
-import '../../core/services/teacher_service.dart';
 import '../../core/services/watermark_repository.dart'; // 💧 كاش إعدادات العلامة المائية (للأوفلاين)
-import '../../core/services/content_order_repository.dart'; // 🔢 ترتيب الكورس (لعرض التنزيلات بنفس الترتيب)
 import '../../data/models/watermark_config.dart';
 import '../../core/constants/api_constants.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -52,7 +47,6 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
   // أو null إن كان الخطأ اتصال حقيقي وليس رفض وصول من السيرفر.
   String? _accessDenialReason;
   Map<String, dynamic>? _content;
-  bool _isTeacher = false;
 
   // 🗂️ الفلاش كاردس: المجموعة التي يجري تحميلها الآن + رقم يُزاد لإعادة قراءة التقدم المحلي
   int? _openingDeckId;
@@ -65,44 +59,13 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
   final Set<String> _knownFolderNames = {};
 
   final String _baseUrl = ApiConstants.baseUrl;
-  final TeacherService _teacherService = TeacherService();
-  // 🛡️ صلاحية إنشاء/تعديل الامتحانات — يتحكم بها السوبر أدمن
-  bool _canCreateExam = true;
 
   @override
   void initState() {
     super.initState();
-    FirebaseCrashlytics.instance
+    CrashReporter.instance
         .log("Opened Subject: ${widget.subjectTitle} (${widget.subjectId})");
-    _checkUserRole();
     _fetchContent();
-  }
-
-  Future<void> _checkUserRole() async {
-    var box = await StorageService.openBox('auth_box');
-    String? role = box.get('role');
-    if (mounted) {
-      setState(() {
-        _isTeacher = role == 'teacher';
-      });
-      if (_isTeacher) _fetchPermissions();
-    }
-  }
-
-  Future<void> _fetchPermissions() async {
-    final perms = await _teacherService.getPermissions();
-    if (mounted) {
-      setState(() => _canCreateExam = perms['can_create_exam'] != false);
-    }
-  }
-
-  void _showExamPermissionDenied() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('تم إيقاف صلاحية إنشاء/تعديل الامتحانات لحسابك من قبل الإدارة.'),
-        backgroundColor: Colors.red,
-      ),
-    );
   }
 
   // 🔄 السحب للتحديث: إعادة جلب محتوى المادة بصمت (بدون شاشة تحميل كاملة).
@@ -134,14 +97,6 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
       if (res.data is Map) {
         await WatermarkRepository.instance
             .ingest(widget.subjectId, (res.data as Map)['watermark']);
-
-        // 🔢 نحفظ ترتيب الفصول والدروس كما وصل من السيرفر، لتعرض شاشات
-        // التنزيلات (حتى بدون إنترنت) الملفات بترتيب الكورس بدل ترتيب
-        // اكتمال التنزيل. فشل الحفظ لا يجب أن يعطّل عرض المحتوى.
-        try {
-          await ContentOrderRepository.instance
-              .ingest(widget.subjectId, res.data);
-        } catch (_) {}
       }
 
       if (mounted) {
@@ -154,7 +109,7 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
         });
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance
+      CrashReporter.instance
           .recordError(e, stack, reason: 'Fetching Subject Content Failed');
 
       // ⏳ [Feature B] get-subject-content يُرجع 403 مع { reason: 'expired' |
@@ -339,147 +294,6 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
     );
   }
 
-  void _showTeacherFeedbackDialog(String chapterId) {
-    List<dynamic> feedbacks = [];
-    int currentPage = 1;
-    bool isInitialLoading = true;
-    bool isFetchingMore = false;
-    bool hasMoreData = true;
-    bool isInit = true;
-
-    final ScrollController scrollController = ScrollController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setState) {
-            Future<void> fetchFeedbacks() async {
-              try {
-                final res = await ApiClient.instance.get(
-                  '$_baseUrl/api/teacher/get-feedback',
-                  queryParameters: {
-                    'chapter_id': chapterId,
-                    'page': currentPage,
-                    'limit': 10,
-                  },
-                );
-
-                if (res.statusCode == 200) {
-                  List newData = res.data['data'];
-                  setState(() {
-                    feedbacks.addAll(newData);
-                    hasMoreData = res.data['hasMore'] ?? false;
-                    isInitialLoading = false;
-                    isFetchingMore = false;
-                  });
-                }
-              } catch (e) {
-                setState(() {
-                  isInitialLoading = false;
-                  isFetchingMore = false;
-                });
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                    content: Text(
-                        AppLocalizations.of(context)!.teacherFeedbackFetchFailed),
-                    backgroundColor: AppColors.error));
-              }
-            }
-
-            if (isInit) {
-              isInit = false;
-              fetchFeedbacks();
-
-              scrollController.addListener(() {
-                if (scrollController.position.pixels >=
-                        scrollController.position.maxScrollExtent - 50 &&
-                    !isFetchingMore &&
-                    hasMoreData) {
-                  setState(() {
-                    isFetchingMore = true;
-                    currentPage++;
-                  });
-                  fetchFeedbacks();
-                }
-              });
-            }
-
-            return AlertDialog(
-              backgroundColor: AppColors.backgroundSecondary,
-              title: Text(AppLocalizations.of(context)!.teacherFeedbackDialogTitle,
-                  style: TextStyle(color: AppColors.textPrimary)),
-              content: SizedBox(
-                width: double.maxFinite,
-                height: MediaQuery.of(context).size.height * 0.5,
-                child: isInitialLoading
-                    ? Center(
-                        child: CircularProgressIndicator(
-                            color: AppColors.accentYellow))
-                    : feedbacks.isEmpty
-                        ? Center(
-                            child: Text(
-                                AppLocalizations.of(context)!
-                                    .teacherFeedbackEmptyState,
-                                style:
-                                    TextStyle(color: AppColors.textSecondary)))
-                        : ListView.builder(
-                            controller: scrollController,
-                            itemCount:
-                                feedbacks.length + (isFetchingMore ? 1 : 0),
-                            itemBuilder: (context, index) {
-                              if (index == feedbacks.length) {
-                                return Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 16.0),
-                                    child: CircularProgressIndicator(
-                                        color: AppColors.accentYellow,
-                                        strokeWidth: 2),
-                                  ),
-                                );
-                              }
-
-                              return Card(
-                                color: AppColors.backgroundPrimary,
-                                margin: const EdgeInsets.only(bottom: 8),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(12.0),
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Icon(LucideIcons.messageSquare,
-                                          color: AppColors.accentYellow,
-                                          size: 20),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Text(
-                                          feedbacks[index]['content'],
-                                          style: TextStyle(
-                                              color: AppColors.textPrimary),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(AppLocalizations.of(context)!.close,
-                      style: TextStyle(color: AppColors.accentYellow)),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
   // ===========================================================================
   // واجهة المستخدم (UI)
   // ===========================================================================
@@ -618,60 +432,7 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
                           ],
                         ),
                       ),
-                      if (_isTeacher) ...[
-                        const SizedBox(width: 10),
-                        GestureDetector(
-                          onTap: () {
-                            if (_activeTab == 'chapters') {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => ManageContentScreen(
-                                    contentType: ContentType.chapter,
-                                    parentId: widget.subjectId,
-                                    existingFolders: _existingFolderNames(),
-                                  ),
-                                ),
-                              ).then((val) {
-                                if (val == true) _fetchContent();
-                              });
-                            } else {
-                              if (!_canCreateExam) {
-                                _showExamPermissionDenied();
-                                return;
-                              }
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => CreateExamScreen(
-                                      subjectId: widget.subjectId),
-                                ),
-                              ).then((_) => _fetchContent());
-                            }
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: (_activeTab == 'chapters' || _canCreateExam)
-                                  ? AppColors.accentYellow.withOpacity(0.1)
-                                  : AppColors.textSecondary.withOpacity(0.08),
-                              borderRadius: BorderRadius.circular(50),
-                              border: Border.all(
-                                  color: (_activeTab == 'chapters' || _canCreateExam)
-                                      ? AppColors.accentYellow.withOpacity(0.5)
-                                      : AppColors.textSecondary.withOpacity(0.3)),
-                            ),
-                            child: Icon(
-                                _activeTab == 'chapters'
-                                    ? LucideIcons.folderPlus
-                                    : LucideIcons.filePlus,
-                                color: (_activeTab == 'chapters' || _canCreateExam)
-                                    ? AppColors.accentYellow
-                                    : AppColors.textSecondary.withOpacity(0.5),
-                                size: 22),
-                          ),
-                        ),
-                      ],
+
                     ],
                   ),
                   const SizedBox(height: 24),
@@ -723,8 +484,6 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
   // --- قائمة الامتحانات ---
   Widget _buildExamsList(List allExams) {
     final visibleExams = allExams.where((exam) {
-      if (_isTeacher) return true;
-
       if (exam['start_time'] != null) {
         final DateTime startTime = DateTime.parse(exam['start_time']).toLocal();
         if (DateTime.now().isBefore(startTime)) {
@@ -883,55 +642,8 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
                 ),
               ),
 
-              // 🟢 أزرار التحكم للمعلم
-              if (_isTeacher)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: Icon(LucideIcons.edit,
-                          color: AppColors.accentOrange, size: 20),
-                      tooltip: AppLocalizations.of(context)!.editExamTooltip,
-                      onPressed: () {
-                        if (!_canCreateExam) {
-                          _showExamPermissionDenied();
-                          return;
-                        }
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => CreateExamScreen(
-                              subjectId: widget.subjectId,
-                              examId: exam['id'].toString(),
-                            ),
-                          ),
-                        ).then((val) {
-                          if (val == true) _fetchContent();
-                        });
-                      },
-                    ),
-                    IconButton(
-                      icon: Icon(LucideIcons.barChart2,
-                          color: AppColors.accentYellow, size: 20),
-                      tooltip: AppLocalizations.of(context)!.statisticsTooltip,
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ExamStatsScreen(
-                              examId: exam['id'].toString(),
-                              examTitle: exam['title'] ??
-                                  AppLocalizations.of(context)!
-                                      .examFallbackTitle,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                )
-              else
-                IconButton(
+
+              IconButton(
                   icon: DirectionalFlip(child: Icon(LucideIcons.chevronRight,
                       size: 20, color: statusColor.withOpacity(0.5))),
                   onPressed: () => _openExam(exam, isCompleted, isExpired),
@@ -976,7 +688,7 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
         _fetchContent();
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, reason: 'Opening flashcard deck failed');
+      CrashReporter.instance.recordError(e, stack, reason: 'Opening flashcard deck failed');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1459,37 +1171,13 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
                   icon: Icon(LucideIcons.messageCircle,
                       size: actionIconSize, color: AppColors.textSecondary),
                   onPressed: () {
-                    if (_isTeacher) {
-                      _showTeacherFeedbackDialog(chapter['id'].toString());
-                    } else {
-                      _showStudentFeedbackDialog(chapter['id'].toString());
-                    }
+                    _showStudentFeedbackDialog(chapter['id'].toString());
                   },
                 ),
 
-                if (_isTeacher)
-                  IconButton(
-                    icon: Icon(LucideIcons.edit2,
-                        size: editIconSize, color: AppColors.accentYellow),
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => ManageContentScreen(
-                            contentType: ContentType.chapter,
-                            initialData: chapter,
-                            parentId: widget.subjectId,
-                            existingFolders: _existingFolderNames(),
-                          ),
-                        ),
-                      ).then((val) {
-                        if (val == true) _fetchContent();
-                      });
-                    },
-                  )
-                else
-                  DirectionalFlip(child: Icon(LucideIcons.chevronRight,
-                      size: chevronSize, color: AppColors.textSecondary)),
+
+                DirectionalFlip(child: Icon(LucideIcons.chevronRight,
+                    size: chevronSize, color: AppColors.textSecondary)),
               ],
             ),
           ],
@@ -1504,7 +1192,7 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
       child: GestureDetector(
         onTap: () {
           setState(() => _activeTab = key);
-          FirebaseCrashlytics.instance.log("Switched tab to: $key");
+          CrashReporter.instance.log("Switched tab to: $key");
         },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),

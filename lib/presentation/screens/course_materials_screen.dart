@@ -7,7 +7,6 @@ import '../../core/services/app_state.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
 import 'subject_materials_screen.dart';
-import 'teacher/manage_content_screen.dart';
 import '../../core/constants/api_constants.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
@@ -36,12 +35,10 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
   bool _loading = true;
   List<dynamic> _ownedSubjects = [];
   final String _baseUrl = ApiConstants.baseUrl;
-  bool _isTeacher = false;
 
   @override
   void initState() {
     super.initState();
-    _checkUserRole();
 
     // 1. استخدام البيانات الممررة (إذا وجدت) لتسريع الفتح
     if (widget.preLoadedSubjects != null &&
@@ -51,17 +48,6 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
     } else {
       // 2. وإلا نقوم بجلبها من السيرفر
       _fetchSubjects();
-    }
-  }
-
-  // ✅ التحقق من الصلاحية (هل هو معلم؟)
-  Future<void> _checkUserRole() async {
-    var box = await StorageService.openBox('auth_box');
-    String? role = box.get('role');
-    if (mounted) {
-      setState(() {
-        _isTeacher = role == 'teacher';
-      });
     }
   }
 
@@ -81,7 +67,6 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
 
         setState(() {
           _ownedSubjects = allSubjects.where((sub) {
-            if (_isTeacher) return true; // ✅ المعلم يرى كل المواد
             bool ownsSubject = AppState().ownsSubject(sub['id'].toString());
             return ownsCourse || ownsSubject;
           }).toList();
@@ -197,41 +182,7 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
                       ),
                     ),
 
-                    // 🟢 زر إضافة مادة (يظهر للمعلم فقط)
-                    if (_isTeacher) ...[
-                      const SizedBox(width: 10), // مسافة أمان
-                      GestureDetector(
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ManageContentScreen(
-                                contentType: ContentType.subject,
-                                parentId: widget
-                                    .courseId, // تمرير ID الكورس كأب للمادة
-                              ),
-                            ),
-                          ).then((value) {
-                            // ✅ إعادة طلب البيانات عند نجاح الإضافة
-                            if (value == true) {
-                              setState(() => _loading = true);
-                              _fetchSubjects();
-                            }
-                          });
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: AppColors.accentYellow.withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(50),
-                            border: Border.all(
-                                color: AppColors.accentYellow.withOpacity(0.5)),
-                          ),
-                          child: Icon(LucideIcons.plus,
-                              color: AppColors.accentYellow, size: 22),
-                        ),
-                      ),
-                    ],
+
                   ],
                 ),
               ),
@@ -341,40 +292,11 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
                                             ),
                                           ),
 
-                                          // 🟢 أيقونة التعديل (للمعلم) أو أيقونة التشغيل (للطالب)
-                                          if (_isTeacher)
-                                            GestureDetector(
-                                              onTap: () {
-                                                // فتح شاشة التعديل للمادة
-                                                Navigator.push(
-                                                  context,
-                                                  MaterialPageRoute(
-                                                    builder: (_) =>
-                                                        ManageContentScreen(
-                                                      contentType:
-                                                          ContentType.subject,
-                                                      initialData: subject,
-                                                      parentId: widget.courseId,
-                                                    ),
-                                                  ),
-                                                ).then((val) {
-                                                  // ✅ إعادة طلب البيانات عند نجاح التعديل
-                                                  if (val == true) {
-                                                    setState(
-                                                        () => _loading = true);
-                                                    _fetchSubjects();
-                                                  }
-                                                });
-                                              },
-                                              child: Icon(LucideIcons.edit2,
-                                                  size: 20,
-                                                  color:
-                                                      AppColors.accentYellow),
-                                            )
-                                          else
-                                            Icon(LucideIcons.playCircle,
-                                                size: 20,
-                                                color: AppColors.accentOrange),
+                                          // أيقونة التشغيل
+
+                                          Icon(LucideIcons.playCircle,
+                                              size: 20,
+                                              color: AppColors.accentOrange),
                                         ],
                                       ),
 

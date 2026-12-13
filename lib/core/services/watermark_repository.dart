@@ -85,39 +85,15 @@ class WatermarkRepository {
   /// يحدد الإعداد لتشغيل عنصر (فيديو أو PDF):
   ///   1) [passed] الممرّر من الشاشة (أونلاين — من آخر جلب)
   ///   2) كاش [subjectId] الممرّر
-  ///   3) subjectId المخزّن مع عنصر التحميل (downloads_box) ثم كاشه
-  ///   4) الافتراضي (السلوك القديم)
+  ///   3) الافتراضي (السلوك القديم)
   Future<WatermarkConfig> resolve({
     WatermarkConfig? passed,
     dynamic subjectId,
-    String? downloadedItemId,
-    bool isPdf = false,
   }) async {
     if (passed != null) return passed;
 
-    var sid = subjectId;
-    if ((sid == null || sid.toString().isEmpty) &&
-        downloadedItemId != null &&
-        downloadedItemId.isNotEmpty) {
-      sid = await _subjectIdOfDownload(downloadedItemId, isPdf);
-    }
-
-    final fromCache = await cached(sid);
+    final fromCache = await cached(subjectId);
     return fromCache ?? WatermarkConfig.defaults;
-  }
-
-  Future<String?> _subjectIdOfDownload(String itemId, bool isPdf) async {
-    try {
-      final box = await StorageService.openBox('downloads_box');
-      final item = box.get(isPdf ? 'pdf_$itemId' : 'vid_$itemId');
-      if (item is Map) {
-        final sid = item['subjectId']?.toString();
-        if (sid != null && sid.isNotEmpty) return sid;
-      }
-    } catch (e) {
-      debugPrint('⚠️ WatermarkRepository download lookup failed: $e');
-    }
-    return null;
   }
 
   /// نص العلامة للمستخدم الحالي حسب [content] (phone / username / both).

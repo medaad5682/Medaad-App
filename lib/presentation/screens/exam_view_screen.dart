@@ -3,14 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../core/constants/app_colors.dart';
 import 'exam_result_screen.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
-import '../../core/services/attestation_service.dart';
 import '../../core/constants/api_constants.dart';
+import '../../core/services/platform_headers.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../widgets/exam_explanation_box.dart';
 
@@ -55,16 +55,13 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
   String? _userId;
   String? _deviceId;
   String? _token;
-  // 🆕 هيدر الإثبات: X-Firebase-AppCheck (جوجل) أو X-App-Attestation (هواوي)
-  Map<String, String> _attestationHeaders = const <String, String>{};
-  final String _appSecret = 'My_Sup3r_S3cr3t_K3y_For_Android_App_Only';
 
   final String _baseUrl = ApiConstants.baseUrl;
 
   @override
   void initState() {
     super.initState();
-    FirebaseCrashlytics.instance.log("Opened Exam: ${widget.examId}");
+    CrashReporter.instance.log("Opened Exam: ${widget.examId}");
     _startExamAttempt();
   }
 
@@ -117,8 +114,6 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
       _token = box.get('jwt_token');
       final name = box.get('first_name') ?? 'Student';
 
-      // getHeaders() لا ترمي أبداً (تعود بخريطة فارغة عند الفشل)
-      _attestationHeaders = await AttestationService.instance.getHeaders();
 
       final res = await ApiClient.instance.post(
         '$_baseUrl/api/exams/start-attempt',
@@ -150,7 +145,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
         }
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance
+      CrashReporter.instance
           .recordError(e, stack, reason: 'Start Exam Failed');
       if (mounted) {
         String msg = AppLocalizations.of(context)!.failedToStartExam;
@@ -335,8 +330,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                 httpHeaders: {
                   'Authorization': 'Bearer $_token',
                   'x-device-id': _deviceId ?? '',
-                  'x-app-secret': _appSecret,
-                  ..._attestationHeaders,
+                  ...PlatformHeaders.base,
                 },
                 placeholder: (context, url) => Center(
                     child: CircularProgressIndicator(
@@ -717,8 +711,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                                     httpHeaders: {
                                       'Authorization': 'Bearer $_token',
                                       'x-device-id': _deviceId ?? '',
-                                      'x-app-secret': _appSecret,
-                                      ..._attestationHeaders,
+                                      ...PlatformHeaders.base,
                                     },
                                     placeholder: (context, url) => Center(
                                         child: CircularProgressIndicator(

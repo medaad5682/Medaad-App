@@ -7,6 +7,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "app_secret_channel.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -29,6 +30,14 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
+
+# 🪟 x-app-secret المُعمّاة (hex): تجي من متغير البيئة APP_SECRET وقت البناء
+# (GitHub Secret WINDOWS_APP_SECRET)، وتتضمّن مباشرة في الملف التنفيذي —
+# فك التعمية في app_secret_channel.cpp. لو المتغير مش موجود (مثلاً تشغيل
+# محلي عادي بـ flutter run)، تفضل فاضية بأمان (راجع الـ #ifndef هناك).
+if(DEFINED ENV{APP_SECRET})
+  target_compile_definitions(${BINARY_NAME} PRIVATE "APP_SECRET_OBFUSCATED_HEX=\"$ENV{APP_SECRET}\"")
+endif()
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.

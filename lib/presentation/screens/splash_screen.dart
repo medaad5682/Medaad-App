@@ -1,36 +1,26 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:Medaad/core/services/security_manager.dart';
 import 'package:Medaad/core/services/update_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart'; // نحتاجه فقط لـ Options إذا لزم الأمر
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
-import '../../core/services/pdf_cache_cleaner.dart';
 import '../../core/services/storage_service.dart';
-import '../../core/services/video_screenshot_service.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
+import '../../core/utils/windows_texts.dart';
 import '../../core/services/api_client.dart';
 import '../../core/theme/app_theme_config.dart';
-// ✅ 1. استيراد خدمة الإشعارات
-import '../../core/services/notification_service.dart';
-// 🔒 حدّ الدخول بدون إنترنت
-import '../../core/services/offline_access_guard.dart';
-// 🆕 هيدرز تسجيل الإشعارات (FCM / HMS)
-import '../../core/services/push/push_service.dart';
 // ✅ [FIX] استيراد AppReadySignal لتبليغ main.dart أن SplashScreen وصلت
 // فعلياً لوجهتها النهائية — راجع الشرح الكامل في main.dart أعلى تعريف
 // AppReadySignal، ودالة `_navigateToFinalDestination` أسفل هذا الملف.
 import '../../main.dart';
 import 'login_screen.dart';
 import 'main_wrapper.dart';
-import 'offline_limit_screen.dart';
 import 'privacy_policy_screen.dart';
 import 'terms_conditions_screen.dart';
 import '../../core/constants/api_constants.dart';
@@ -64,7 +54,7 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void initState() {
     super.initState();
-    FirebaseCrashlytics.instance.log("App Started - Splash Screen");
+    CrashReporter.instance.log("App Started - Splash Screen");
 
     // 1. إعدادات الأنيميشن
     _bounceController = AnimationController(
@@ -89,43 +79,6 @@ class _SplashScreenState extends State<SplashScreen>
     _initializeApp();
   }
 
-  /// دالة لحذف الملفات المؤقتة (تنظيف المخلفات)
-  Future<void> _cleanupTempFiles() async {
-    // Previous app versions opened online PDFs with PdfViewer.uri, which left
-    // pdfrx's disk cache (a PLAINTEXT copy of every PDF viewed online) under
-    // <temp>/pdfrx.cache/<xx>/<yy>/<hash>.pdf. The loop below only deletes
-    // top-level files named view_* / temp_* / downloading_*, so it never saw
-    // that nested folder. Online mode no longer writes there, but devices that
-    // ran the old version still hold those files: the first launch after the
-    // update purges them. (wipe() never throws.)
-    await PdfCacheCleaner.wipe();
-
-    try {
-      final tempDir = await getTemporaryDirectory();
-      final dir = Directory(tempDir.path);
-
-      if (await dir.exists()) {
-        final List<FileSystemEntity> entities = dir.listSync();
-        for (final entity in entities) {
-          if (entity is File) {
-            // حذف ملفات PDF المفكوكة وملفات التحميل المؤقتة
-            final filename = entity.uri.pathSegments.last;
-            if (filename.startsWith('view_') ||
-                filename.startsWith('temp_') ||
-                filename.startsWith('downloading_')) {
-              try {
-                await entity.delete();
-                debugPrint("🧹 Deleted temp file: $filename");
-              } catch (_) {}
-            }
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint("Cleanup error: $e");
-    }
-  }
-
   // ✅ [FIX] نقطة خروج واحدة موحّدة لكل مسار "وصلت SplashScreen لوجهتها
   // النهائية" (LoginScreen أو MainWrapper). كانت هذه الشاشة تكرر نفس
   // الثلاث خطوات (فحص mounted + فحص SecurityManager + pushAndRemoveUntil)
@@ -137,7 +90,6 @@ class _SplashScreenState extends State<SplashScreen>
   // SplashScreen (راجع AppReadySignal في main.dart).
   Future<void> _navigateToFinalDestination(Widget destination) async {
     if (!mounted) return;
-    if (!await SecurityManager.instance.checkSecurity()) return;
 
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => destination),
@@ -233,29 +185,14 @@ class _SplashScreenState extends State<SplashScreen>
       // لا يرمي أبداً؛ فشل السيرفر/النت = تجاهل صامت.
       unawaited(AppThemeConfig.refreshFromServer());
 
-      // تنظيف الملفات المؤقتة فوراً عند الفتح
-      await _cleanupTempFiles();
-
       // ✅ [FIX] StorageService.ensureInitialized() بدل Hive.initFlutter()
       // المباشرة — main.dart يستدعي نفس الدالة بالتوازي تقريباً (fire-and-
       // forget بعد runApp())، فيتقاسم الاثنان نتيجة تهيئة واحدة بدل
-      // تكرارها. auth_box وdownloads_box يبقيان يُفتحان هنا كما كانا: هذه
-      // الشاشة هي المالك الفعلي لهما عند الإقلاع (تحتاج auth_box فوراً
-      // لقراءة terms_accepted/is_guest/user_id)، وmain.dart لم يعد يفتحهما
-      // بنفسه (راجع _initStorageAfterAppReady في main.dart).
+      // تكرارها. auth_box يُفتح هنا: هذه الشاشة هي المالك الفعلي له عند
+      // الإقلاع (تحتاج auth_box فوراً لقراءة terms_accepted/is_guest/user_id)،
+      // وmain.dart لا يفتحه بنفسه (راجع _initStorageAfterAppReady في main.dart).
       await StorageService.ensureInitialized();
       var box = await StorageService.openBox('auth_box');
-      await StorageService.openBox('downloads_box');
-      // ✅ [FIX] Tracks downloads that started but haven't finished (network
-      // dropped, app killed mid-download, etc.) so the chapter screen can
-      // show a "Resume" state instead of a plain "Download" button, without
-      // needing the quality-selection dialog again.
-      await StorageService.openBox('pending_downloads_box');
-      // ✅ لقطات الفيديو (screenshots داخل مشغل الفيديو الأصلي) — صندوق
-      // بيانات وصفية مشفّر بنفس آلية downloads_box، يُفتح هنا مبكراً حتى
-      // يكون جاهزاً فور دخول المستخدم لأي شاشة تستخدمه.
-      await StorageService.openBox(VideoScreenshotService.boxName);
-
       final UpdateService _updateService = UpdateService();
 
       final updateResult = await _updateService.checkUpdate();
@@ -273,12 +210,8 @@ class _SplashScreenState extends State<SplashScreen>
       if (!termsAccepted) {
         await Future.delayed(const Duration(seconds: 1));
         if (mounted) {
-          // التحقق الأمني قبل عرض الشروط
-          if (!await SecurityManager.instance.checkSecurity()) return;
-
           bool userAgreed = await _showTermsDialog(box);
           if (!userAgreed) {
-            if (Platform.isAndroid) SystemNavigator.pop();
             exit(0);
           } else {
             await box.put('terms_accepted', true);
@@ -318,7 +251,7 @@ class _SplashScreenState extends State<SplashScreen>
       // StorageService، بما في ذلك مسار الترحيل بين صنفي الحماية) عدداً
       // محدوداً من المرات ضمن نفس فتحة التطبيق قبل الاستسلام، بدل الحكم على
       // أول فشل بأنه "غير مسجل دخول".
-      FirebaseCrashlytics.instance.log(
+      CrashReporter.instance.log(
         "Splash: StorageKeyUnavailableException, retry "
         "${_storageUnavailableRetryCount + 1}/$_maxStorageUnavailableRetries: $e",
       );
@@ -334,7 +267,7 @@ class _SplashScreenState extends State<SplashScreen>
       // فالبيانات سليمة ولم تُحذف) وننتقل لشاشة تسجيل الدخول كحل أخير، مع
       // ترك مسار last-resort reset داخل StorageService (بعد 3 إقلاعات
       // متتالية فاشلة) ليتعامل مع الحالة النادرة لفقدان المفتاح الفعلي.
-      FirebaseCrashlytics.instance.recordError(
+      CrashReporter.instance.recordError(
         e,
         stack,
         reason:
@@ -345,7 +278,7 @@ class _SplashScreenState extends State<SplashScreen>
     } catch (e, stack) {
       // أي خطأ آخر غير متوقع (تلف بيانات فعلي، فشل Hive، إلخ) — نحافظ على
       // السلوك الأصلي: تسجيل الخطأ والذهاب لشاشة تسجيل الدخول.
-      FirebaseCrashlytics.instance.recordError(e, stack);
+      CrashReporter.instance.recordError(e, stack);
       await _navigateToFinalDestination(const LoginScreen());
     }
   }
@@ -394,7 +327,7 @@ class _SplashScreenState extends State<SplashScreen>
                   );
                 }
               } catch (e, stack) {
-                FirebaseCrashlytics.instance.recordError(
+                CrashReporter.instance.recordError(
                   e,
                   stack,
                   reason: 'Update store link launch failed',
@@ -411,17 +344,12 @@ class _SplashScreenState extends State<SplashScreen>
 
   Future<void> _initAsGuest(String deviceId, Box box) async {
     try {
-      // ✅ هيدرز تسجيل الإشعارات (FCM أو HMS): x-push-provider + x-push-token
-      final Map<String, String> pushHeaders =
-          await PushService.instance.registrationHeadersFor(box);
-
       // الاعتماد على ApiClient دون حقن الهيدرز يدوياً باستثناء الهيدرز الخاصة بهذه العملية
       final response = await ApiClient.instance.get(
         '$_baseUrl/api/public/get-app-init-data',
         options: Options(
           headers: {
             'x-user-id': '0', // للزائر (Guest)
-            ...pushHeaders, // توكن الإشعارات
           },
           receiveTimeout: const Duration(seconds: 10),
         ),
@@ -429,18 +357,6 @@ class _SplashScreenState extends State<SplashScreen>
 
       if (response.statusCode == 200) {
         AppState().updateFromInitData(response.data);
-
-        bool serverFreeMode = response.data['freeModeV12'] ?? false;
-        if (Platform.isAndroid) {
-          serverFreeMode = false;
-        }
-        await box.put('free_mode', serverFreeMode);
-
-        // ✅ 3. تحديث قنوات الإشعارات للزائر
-        if (response.data['myAccess'] != null && response.data['myAccess']['topics'] != null) {
-          List<String> topics = List<String>.from(response.data['myAccess']['topics']);
-          await NotificationService().updateSubscriptions(topics);
-        }
       }
     } catch (_) {
     } finally {
@@ -449,38 +365,77 @@ class _SplashScreenState extends State<SplashScreen>
     }
   }
 
+  /// 🪟 حسابات المدرسين غير مدعومة في نسخة Windows: نُنهي الجلسة ونعيد
+  /// المستخدم لشاشة الدخول مع رسالة واضحة.
+  Future<void> _rejectTeacherAccount(Box box) async {
+    await box.clear();
+    await box.put('terms_accepted', true);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(WindowsTexts.teacherAccountUnsupported(context)),
+          backgroundColor: AppColors.error,
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    }
+    await _navigateToFinalDestination(const LoginScreen());
+  }
+
+  /// 🪟 لا يوجد وضع أوفلاين: عند تعذّر الاتصال بالسيرفر نعرض رسالة مع زر
+  /// "إعادة المحاولة" بدل الدخول ببيانات مخبأة.
+  Future<void> _showRetryDialog(Future<void> Function() onRetry) async {
+    if (!mounted) return;
+    final l10n = AppLocalizations.of(context)!;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          backgroundColor: AppColors.backgroundSecondary,
+          title: Text(
+            l10n.connectionError,
+            style: TextStyle(
+              color: AppColors.accentYellow,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          content: Text(
+            l10n.networkConnectionProblemMessage,
+            style: TextStyle(color: AppColors.textPrimary),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(l10n.retry),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted) await onRetry();
+  }
+
   Future<void> _initAsUser(String userId, String deviceId, Box box) async {
     try {
-      // ✅ هيدرز تسجيل الإشعارات (FCM أو HMS): x-push-provider + x-push-token
-      final Map<String, String> pushHeaders =
-          await PushService.instance.registrationHeadersFor(box);
-
-      // الاعتماد الكامل على ApiClient لحقن الهيدرز والتوكنز بشكل مركزي مع إضافة توكن الإشعارات
+      // الاعتماد الكامل على ApiClient لحقن الهيدرز والتوكنز بشكل مركزي
       final response = await ApiClient.instance.get(
         '$_baseUrl/api/public/get-app-init-data',
         options: Options(
-          headers: {
-            ...pushHeaders, // توكن الإشعارات
-          },
           receiveTimeout: const Duration(seconds: 10),
         ),
       );
 
       if (response.statusCode == 200 && response.data['success'] == true) {
-        // 🔒 رد ناجح من السيرفر → إعادة تعيين حد الدخول أوفلاين للحد الكامل.
-        // (updateFromInitData أدناه تنظّف أيضاً أي تحميلات صلاحيتها ملغاة.)
-        await OfflineAccessGuard.instance.resetOnSuccessfulSync();
+        // 🪟 حسابات المدرسين غير مدعومة على Windows
+        final dynamic initUser = response.data['user'];
+        if (initUser != null && initUser['role'] == 'teacher') {
+          await _rejectTeacherAccount(box);
+          return;
+        }
 
         AppState().updateFromInitData(response.data);
-
-        bool serverFreeMode = response.data['freeModeV12'] ?? false;
-        if (Platform.isAndroid) {
-          serverFreeMode = false;
-        }
-        await box.put('free_mode', serverFreeMode);
-
-        await StorageService.saveFullAppInitData(
-            Map<String, dynamic>.from(response.data));
 
         if (response.data['user'] != null &&
             response.data['user']['phone'] != null) {
@@ -509,16 +464,10 @@ class _SplashScreenState extends State<SplashScreen>
           }
         }
 
-        // ✅ 5. تحديث قنوات الإشعارات (Topics) للمستخدم المسجل بناءً على كورساته
-        if (response.data['myAccess'] != null && response.data['myAccess']['topics'] != null) {
-          List<String> topics = List<String>.from(response.data['myAccess']['topics']);
-          await NotificationService().updateSubscriptions(topics);
-        }
-
         bool isLoggedIn = response.data['isLoggedIn'] ?? false;
 
         if (!isLoggedIn) {
-          await box.clear(); 
+          await box.clear();
           await box.put('terms_accepted', true);
 
           await _navigateToFinalDestination(const LoginScreen());
@@ -530,62 +479,21 @@ class _SplashScreenState extends State<SplashScreen>
         throw Exception("Server Error: ${response.statusCode}");
       }
     } catch (serverError) {
-      FirebaseCrashlytics.instance.log("Splash Offline Mode: $serverError");
+      CrashReporter.instance.log("Splash init failed: $serverError");
 
-      // 🔒 حدّ الدخول بدون إنترنت: نحتسب هذا الدخول *قبل* تحميل أي بيانات
-      // مخبأة. إن استُنفد الحد لا نُحمّل شيئاً ونعرض شاشة اشتراط الاتصال.
-      final OfflineEntryResult entry =
-          await OfflineAccessGuard.instance.consumeEntry();
-      if (!entry.allowed) {
-        await _navigateToFinalDestination(const OfflineLimitScreen());
-        return;
-      }
-
-      bool offlineSuccess = await AppState().loadOfflineData();
-
-      // 🔒 رسالة "المتبقي من حد الدخول بدون إنترنت" — تُعرض في كل دخول
-      // أوفلاين (سواء وُجد كاش أم لا) على شكل توست فقط.
-      String? countMessage;
-      if (mounted) {
-        final l10n = AppLocalizations.of(context)!;
-        final int? remaining = entry.remaining;
-        if (remaining != null) {
-          countMessage = remaining == 0
-              ? l10n.offlineEntryLastMessage
-              : l10n.offlineEntryRemainingMessage(remaining, entry.max);
+      // 401/403 = الجلسة منتهية/مرفوضة: نعيد المستخدم لشاشة الدخول بدل حلقة
+      // إعادة المحاولة.
+      if (serverError is DioException) {
+        final int? status = serverError.response?.statusCode;
+        if (status == 401 || status == 403) {
+          await box.clear();
+          await box.put('terms_accepted', true);
+          await _navigateToFinalDestination(const LoginScreen());
+          return;
         }
       }
-      final bool isLastEntry = entry.isLastEntry;
 
-      if (offlineSuccess) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(countMessage ??
-                  AppLocalizations.of(context)!.offlineModeEnteredMessage),
-              // آخر دخول → لون تحذير أقوى
-              backgroundColor:
-                  isLastEntry ? AppColors.error : AppColors.accentOrange,
-              duration: const Duration(seconds: 5),
-            ),
-          );
-        }
-        await _navigateToFinalDestination(const MainWrapper());
-      } else {
-        if (mounted) {
-          final limited =
-              AppLocalizations.of(context)!.offlineModeLimitedMessage;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  countMessage == null ? limited : '$limited\n$countMessage'),
-              backgroundColor: isLastEntry ? AppColors.error : Colors.grey,
-              duration: const Duration(seconds: 5),
-            ),
-          );
-        }
-        await _navigateToFinalDestination(const MainWrapper());
-      }
+      await _showRetryDialog(() => _initAsUser(userId, deviceId, box));
     }
   }
 

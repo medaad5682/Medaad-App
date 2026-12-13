@@ -5,10 +5,8 @@ import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/storage_service.dart';
 // ✅ إضافة استيراد خدمة المدرس
-import '../../core/services/teacher_service.dart';
 import 'course_materials_screen.dart';
 import 'login_screen.dart';
-import 'teacher/manage_content_screen.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'package:Medaad/presentation/widgets/directional_icon.dart';
 
@@ -43,37 +41,12 @@ class MyCoursesScreen extends StatefulWidget {
 }
 
 class _MyCoursesScreenState extends State<MyCoursesScreen> {
-  bool _isTeacher = false;
   bool _isUpdating = false;
-  bool _isFreeMode = false; // ✅ متغير لحفظ حالة الوضع المجاني
 
   // 📦 معرّفات مجلدات الباقات المفتوحة حالياً (أكورديون) — بدون شاشة
   // منفصلة، بمجرد الضغط على مجلد باقة تُضاف/تُحذف هنا وتظهر/تختفي
   // كورساتها كصفوف فرعية أسفل المجلد مباشرة في نفس القائمة.
   final Set<String> _expandedPackageIds = {};
-
-  // ✅ تعريف خدمة المدرس
-  final TeacherService _teacherService = TeacherService();
-
-  @override
-  void initState() {
-    super.initState();
-    _checkUserRole();
-  }
-
-  Future<void> _checkUserRole() async {
-    var box = await StorageService.openBox('auth_box');
-    String? role = box.get('role');
-    bool freeMode =
-        box.get('free_mode', defaultValue: false); // ✅ قراءة الوضع من التخزين
-
-    if (mounted) {
-      setState(() {
-        _isTeacher = role == 'teacher';
-        _isFreeMode = freeMode; // ✅ تحديث الحالة
-      });
-    }
-  }
 
   // ✅ منطق التحديث المعدل (الحل الجذري للمشكلة)
   // showLoader=false (السحب للتحديث): لا نستبدل القائمة بدائرة تحميل، لأن
@@ -82,18 +55,7 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
     if (showLoader && mounted) setState(() => _isUpdating = true); // إظهار التحميل فوراً
 
     try {
-      // 1. إذا كان المستخدم مدرساً، نجبر التطبيق على جلب أحدث محتوى له من السيرفر وتحديث الكاش
-      if (_isTeacher) {
-        try {
-          final updatedContent = await _teacherService.getMyContent();
-          var box = await StorageService.openBox('teacher_data');
-          await box.put('my_content', updatedContent);
-        } catch (e) {
-          debugPrint("Failed to refresh teacher content: $e");
-        }
-      }
-
-      // 2. إعادة تحميل حالة التطبيق العامة (والتي ستقرأ الآن الكاش المحدث)
+      // إعادة تحميل حالة التطبيق العامة من السيرفر
       if (fromPull) {
         await AppState().reloadAppInitFromPull();
       } else {
@@ -102,7 +64,7 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
     } catch (e) {
       debugPrint("Error refreshing data: $e");
     } finally {
-      // 3. إخفاء التحميل وإعادة بناء الواجهة
+      // إخفاء التحميل وإعادة بناء الواجهة
       if (mounted) {
         setState(() {
           _isUpdating = false;
@@ -299,38 +261,7 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
                   // Buttons
                   Row(
                     children: [
-                      // 🟢 زر إضافة كورس (للمدرس)
-                      if (_isTeacher) ...[
-                        GestureDetector(
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const ManageContentScreen(
-                                    contentType: ContentType.course),
-                              ),
-                            ).then((value) {
-                              // ✅ عند العودة بنجاح (value == true)، نقوم بالتحديث
-                              if (value == true) {
-                                _refreshData();
-                              }
-                            });
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: AppColors.accentYellow.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(50),
-                              border: Border.all(
-                                  color:
-                                      AppColors.accentYellow.withOpacity(0.5)),
-                            ),
-                            child: Icon(LucideIcons.plusSquare,
-                                color: AppColors.accentYellow, size: 22),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                      ],
+
                     ],
                   ),
                 ],
@@ -593,57 +524,11 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
               ),
             ),
 
-            // 🟢 زر التعديل (داخل البطاقة)
-            if (_isTeacher)
-              GestureDetector(
-                onTap: () {
-                  double realPrice = localPrice;
-                  try {
-                    final freshCourse = AppState()
-                        .allCourses
-                        .firstWhere((c) => c.id == id);
-                    realPrice = freshCourse.fullPrice;
-                  } catch (_) {}
-
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => ManageContentScreen(
-                        contentType: ContentType.course,
-                        initialData: {
-                          'id': id,
-                          'title': title,
-                          'code': code,
-                          'price': realPrice,
-                          'fullPrice': realPrice,
-                          'description': description,
-                        },
-                      ),
-                    ),
-                  ).then((value) {
-                    if (value == true) {
-                      _refreshData();
-                    }
-                  });
-                },
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppColors.accentYellow.withOpacity(0.1),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                        color: AppColors.accentYellow.withOpacity(0.3)),
-                  ),
-                  child: Icon(LucideIcons.edit3,
-                      color: AppColors.accentYellow, size: 18),
-                ),
-              )
-            else
-              DirectionalFlip(
-                child: Icon(LucideIcons.chevronRight,
-                    color: AppColors.textSecondary.withOpacity(0.6),
-                    size: nested ? 16 : 20),
-              ),
+            DirectionalFlip(
+              child: Icon(LucideIcons.chevronRight,
+                  color: AppColors.textSecondary.withOpacity(0.6),
+                  size: nested ? 16 : 20),
+            ),
           ],
         ),
       ),

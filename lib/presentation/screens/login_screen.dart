@@ -1,18 +1,15 @@
 import 'dart:math';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart'; // مطلوب من أجل Options
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
-import 'package:device_info_plus/device_info_plus.dart';
-import 'package:android_id/android_id.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
-import '../../core/services/notification_service.dart';
-import '../../core/services/push/push_service.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
+import '../../core/services/windows_device_id.dart';
+import '../../core/utils/windows_texts.dart';
 import 'main_wrapper.dart';
 import 'register_screen.dart';
 import 'forgot_password_screen.dart';
@@ -131,7 +128,7 @@ class _LoginScreenState extends State<LoginScreen>
       vsync: this,
       duration: const Duration(milliseconds: 700),
     );
-    FirebaseCrashlytics.instance.log("Entered Login Screen");
+    CrashReporter.instance.log("Entered Login Screen");
     _userFocus.addListener(() => setState(() {}));
     _passFocus.addListener(() => setState(() {}));
   }
@@ -146,31 +143,9 @@ class _LoginScreenState extends State<LoginScreen>
     super.dispose();
   }
 
-  // دالة الحصول على معرف الجهاز الفريد (Android ID)
-  Future<String> _getAndSaveDeviceId(Box box) async {
-    String deviceId;
-    try {
-      if (Platform.isAndroid) {
-        const androidIdPlugin = AndroidId();
-        final String? androidId = await androidIdPlugin.getId();
-        deviceId = androidId ??
-            'unknown_android_${DateTime.now().millisecondsSinceEpoch}';
-      } else if (Platform.isIOS) {
-        final deviceInfo = DeviceInfoPlugin();
-        final iosInfo = await deviceInfo.iosInfo;
-        deviceId = 'ios_${iosInfo.identifierForVendor}';
-      } else {
-        deviceId = 'unknown_${DateTime.now().millisecondsSinceEpoch}';
-      }
-    } catch (e) {
-      final random = Random();
-      deviceId =
-          'fallback_${DateTime.now().millisecondsSinceEpoch}_${random.nextInt(1000)}';
-    }
-
-    await box.put('device_id', deviceId);
-    return deviceId;
-  }
+  // 🪟 معرّف الجهاز لنسخة Windows: win_ + windowsInfo.deviceId (ثابت حتى
+  // إعادة تثبيت Windows) — راجع WindowsDeviceId.
+  Future<String> _getAndSaveDeviceId(Box box) => WindowsDeviceId.getAndSave(box);
 
   Future<void> _handleLogin() async {
     final identifier = stripInvisible(_identifierController.text);
@@ -210,6 +185,14 @@ class _LoginScreenState extends State<LoginScreen>
 
       if (response.statusCode == 200 && data['success'] == true) {
         final userMap = data['user'];
+
+        // 🪟 حسابات المدرسين غير مدعومة على Windows: لا نحفظ جلسة ولا نكمل.
+        if (userMap['role'] == 'teacher') {
+          setState(() => _errorMessage =
+              WindowsTexts.teacherAccountUnsupported(context));
+          _shakeSupportButton();
+          return;
+        }
 
         // حفظ البيانات الأساسية
         await box.put('user_id', userMap['id'].toString());
@@ -255,7 +238,7 @@ class _LoginScreenState extends State<LoginScreen>
         _shakeSupportButton(); // السيرفر رجّع خطأ
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack);
+      CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);
       _shakeSupportButton(); // فشل الاتصال أو خطأ 5xx من السيرفر
     } finally {
@@ -271,37 +254,16 @@ class _LoginScreenState extends State<LoginScreen>
       var box = await StorageService.openBox('auth_box');
       await _getAndSaveDeviceId(box);
       
-      // ✅ هيدرز تسجيل الإشعارات (FCM أو HMS): x-push-provider + x-push-token
-      // (ومعهما x-fcm-token عند FCM للتوافق مع السيرفر القديم)
-      final Map<String, String> pushHeaders =
-          await PushService.instance.registrationHeadersFor(box);
-
-      // الاعتماد على ApiClient مع تمرير هيدرز الإشعارات و x-user-id للضيف
+      // الاعتماد على ApiClient مع تمرير x-user-id للضيف
       final response = await ApiClient.instance.get(
         '$_baseUrl/api/public/get-app-init-data',
         options: Options(headers: {
           'x-user-id': '0', // ✅ تمت إضافته لتوحيد منطق الزائر
-          ...pushHeaders,
         }),
       );
 
       if (response.statusCode == 200 && response.data['success'] == true) {
         AppState().updateFromInitData(response.data);
-
-        bool serverFreeMode = response.data['freeModeV12'] ?? false;
-
-        // ⛔ إجبار الإغلاق للأندرويد
-        if (Platform.isAndroid) {
-          serverFreeMode = false;
-        }
-
-        await box.put('free_mode', serverFreeMode);
-        
-        // تحديث قنوات الإشعارات للزائر
-        if (response.data['myAccess'] != null && response.data['myAccess']['topics'] != null) {
-          List<String> topics = List<String>.from(response.data['myAccess']['topics']);
-          await NotificationService().updateSubscriptions(topics);
-        }
       }
 
       await box.put('is_guest', true);
@@ -333,17 +295,10 @@ class _LoginScreenState extends State<LoginScreen>
   Future<void> _fetchInitData(String deviceId) async {
     try {
       var box = await StorageService.openBox('auth_box');
-      
-      // ✅ هيدرز تسجيل الإشعارات (FCM أو HMS): x-push-provider + x-push-token
-      final Map<String, String> pushHeaders =
-          await PushService.instance.registrationHeadersFor(box);
 
-      // الاعتماد على ApiClient مع إضافة هيدرز الإشعارات فقط كاستثناء ذكي
+      // الاعتماد الكامل على ApiClient لحقن الهيدرز
       final response = await ApiClient.instance.get(
         '$_baseUrl/api/public/get-app-init-data',
-        options: Options(headers: {
-          ...pushHeaders,
-        }),
       );
 
       if (response.statusCode == 200 && response.data['success'] == true) {
@@ -354,20 +309,6 @@ class _LoginScreenState extends State<LoginScreen>
           await box.put('email', response.data['user']['email']);
         }
 
-        bool serverFreeMode = response.data['freeModeV12'] ?? false;
-
-        // ⛔ إجبار الإغلاق للأندرويد دائماً
-        if (Platform.isAndroid) {
-          serverFreeMode = false;
-        }
-
-        await box.put('free_mode', serverFreeMode);
-        
-        // تحديث قنوات الإشعارات (Topics) بعد تسجيل الدخول
-        if (response.data['myAccess'] != null && response.data['myAccess']['topics'] != null) {
-          List<String> topics = List<String>.from(response.data['myAccess']['topics']);
-          await NotificationService().updateSubscriptions(topics);
-        }
       }
     } catch (e) {
       debugPrint("Init Data Error: $e");

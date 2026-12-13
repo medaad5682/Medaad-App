@@ -4,13 +4,13 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:percent_indicator/percent_indicator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
-import '../../core/services/attestation_service.dart';
 import '../../core/constants/api_constants.dart';
+import '../../core/services/platform_headers.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../widgets/exam_explanation_box.dart';
 
@@ -37,15 +37,12 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
   String? _userId;
   String? _deviceId;
   String? _token;
-  // 🆕 هيدر الإثبات: X-Firebase-AppCheck (جوجل) أو X-App-Attestation (هواوي)
-  Map<String, String> _attestationHeaders = const <String, String>{};
-  final String _appSecret = 'My_Sup3r_S3cr3t_K3y_For_Android_App_Only';
   final String _baseUrl = ApiConstants.baseUrl;
 
   @override
   void initState() {
     super.initState();
-    FirebaseCrashlytics.instance.log("View Result: ${widget.attemptId}");
+    CrashReporter.instance.log("View Result: ${widget.attemptId}");
     _initData();
   }
 
@@ -56,8 +53,6 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
       _deviceId = box.get('device_id');
       _token = box.get('jwt_token');
 
-      // getHeaders() لا ترمي أبداً (تعود بخريطة فارغة عند الفشل)
-      _attestationHeaders = await AttestationService.instance.getHeaders();
     } catch (e) {
       debugPrint("Error loading auth tokens: $e");
     }
@@ -90,7 +85,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
         _cacheResultLocally(res.data);
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance
+      CrashReporter.instance
           .recordError(e, stack, reason: 'Fetch Results Error');
       if (mounted) setState(() => _loading = false);
     }
@@ -126,8 +121,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                   httpHeaders: {
                     'Authorization': 'Bearer $_token',
                     'x-device-id': _deviceId ?? '',
-                    'x-app-secret': _appSecret,
-                    ..._attestationHeaders,
+                    ...PlatformHeaders.base,
                   },
                   placeholder: (context, url) => Center(
                       child: CircularProgressIndicator(
@@ -274,8 +268,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                     httpHeaders: {
                       'Authorization': 'Bearer $_token',
                       'x-device-id': _deviceId ?? '',
-                      'x-app-secret': _appSecret,
-                      ..._attestationHeaders,
+                      ...PlatformHeaders.base,
                     },
                     placeholder: (context, url) => Center(
                         child: CircularProgressIndicator(
@@ -756,8 +749,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                                 httpHeaders: {
                                   'Authorization': 'Bearer $_token',
                                   'x-device-id': _deviceId ?? '',
-                                  'x-app-secret': _appSecret,
-                                  ..._attestationHeaders,
+                                  ...PlatformHeaders.base,
                                 },
                                 placeholder: (context, url) => Center(
                                     child: CircularProgressIndicator(

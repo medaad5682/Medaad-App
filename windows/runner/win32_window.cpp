@@ -16,7 +16,11 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+// Medaad: renamed from the Flutter template default ("FLUTTER_RUNNER_WIN32_WINDOW")
+// to something unique, so Dart-side FindWindowW (used for the screen-capture
+// protection feature) can never collide with some other Flutter app on the
+// same machine that happens to still use the unmodified template class name.
+constexpr const wchar_t kWindowClassName[] = L"MedaadWindowsAppWindow";
 
 /// Registry key for app theme preference.
 ///
@@ -150,7 +154,8 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  // Medaad: open maximized (full-width content).
+  return ShowWindow(window_handle_, SW_SHOWMAXIMIZED);
 }
 
 // static

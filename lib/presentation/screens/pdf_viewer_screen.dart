@@ -9,13 +9,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart' hide PdfPageTextCache;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart' show CancelToken;
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
-import '../../core/services/file_crypto_service.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/online_pdf_fetcher.dart';
 import '../../core/services/storage_service.dart';
@@ -39,7 +38,6 @@ import '../../core/pdf_viewer/pdf_page_text_cache.dart';
 import '../../core/pdf_viewer/pdf_highlight_controller.dart';
 import '../../core/pdf_viewer/pdf_shape_controller.dart';
 import '../../core/pdf_viewer/pdf_text_note_controller.dart';
-import '../../core/services/secure_chunk_reader.dart';
 import '../../core/pdf_viewer/pdf_image_annotation_controller.dart';
 import '../../core/pdf_viewer/palm_rejection_filter.dart';
 import '../../core/pdf_viewer/ink_input.dart';
@@ -88,11 +86,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   // --- متغيرات فك التشفير (بدون أي تغيير عن النسخة الأصلية) ---
-  File? _encryptedFile;
-  // One reader per open document: keeps the file handle open and caches
-  // decrypted blocks in RAM only (never on disk). Closed in dispose().
-  SecureChunkReader? _reader;
-  int? _originalFileSize;
   String? _sessionToken;
 
   // --- متغيرات العرض الأونلاين ---
@@ -115,7 +108,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
   // Why the document could not be opened (null = no error). Holds a sanitised,
   // user-safe message; the raw exception goes to Crashlytics only.
   PdfLoadFailure? _error;
-  bool _isOffline = false;
 
   // ── Error reporting ────────────────────────────────────────────────────
   // pdfrx calls errorBannerBuilder from build() on EVERY rebuild while it is
@@ -327,16 +319,11 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     // الحفظ المؤجّل لا يجوز أن يضيع عند مغادرة الشاشة.
     unawaited(_flushLastPage());
     _lastPageSaveTimer?.cancel();
-    if (_isOffline) {
-      _saveAnnotationsToHive();
-    } else {
-      _flushDirtyDrawings();
-    }
+    _saveAnnotationsToHive();
     _drawingSaveTimer?.cancel();
     _toolbarRevealTimer?.cancel();
     _toolbarHiddenByTouch.dispose();
     _documentEventsSubscription?.cancel();
-    _reader?.close();
     // Left the screen while the PDF was still downloading: stop the transfer
     // (no-op if it already finished).
     _pdfDownloadCancel?.cancel('screen closed');
@@ -383,26 +370,11 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     return base64Url.encode(values);
   }
 
-  Future<int> _customRead(Uint8List buffer, int position, int size) async {
-    try {
-      if (_sessionToken == null) throw Exception("Unauthorized access context");
-      final reader = _reader;
-      if (reader == null) throw Exception("File not initialized");
-
-      return await reader.read(buffer, position, size);
-    } catch (e) {
-      debugPrint("Secure Read Error: $e");
-      return 0;
-    }
-  }
-
   /// 💧 يحدد إعداد العلامة المائية (الممرّر ← كاش المادة ← الافتراضي) ونصها.
   Future<void> _initWatermarkText() async {
     final cfg = await WatermarkRepository.instance.resolve(
       passed: widget.watermark,
       subjectId: widget.subjectId,
-      downloadedItemId: widget.pdfId,
-      isPdf: true,
     );
     final text = await WatermarkRepository.instance.resolveText(cfg.pdf.content);
     if (!mounted) return;
@@ -522,7 +494,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
   /// عند كل إعادة بناء (كل إطار أثناء التكبير/التمرير) فيُعيد FutureBuilder
   /// الاشتراك ويبني مرتين في كل مرة.
   Future<void> _annotationsFutureFor(int pageNumber) {
-    if (!_isOffline) return _doneFuture;
     return _annotationFutures.putIfAbsent(pageNumber, () {
       final future = _loadAnnotationsForPage(pageNumber);
       future.catchError((Object _) {
@@ -552,8 +523,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     });
 
     try {
-      await FileCryptoService.init();
-
       // آخر صفحة محفوظة لهذا الملف (تفشل بأمان إلى الصفحة 1).
       try {
         _resumePage = await _store.loadLastPage();
@@ -563,56 +532,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
       _lastSavedPage = _resumePage;
       _trackLastPage = false;
 
-      final downloadsBox = await StorageService.openBox('downloads_box');
-      final downloadItem = downloadsBox.get('pdf_${widget.pdfId}');
-
-      if (downloadItem != null && downloadItem['path'] != null) {
-        final file = File(downloadItem['path']);
-        if (await file.exists()) {
-          final totalSize = await file.length();
-
-          int numChunks =
-              (totalSize / FileCryptoService.ENCRYPTED_CHUNK_SIZE).ceil();
-          // ── Fix: PDF crash on specific offline files (EXC_BREAKPOINT in
-          // PDFium RebuildCrossRef) ──
-          // Each chunk on disk has NONCE_LENGTH + MAC_LENGTH bytes of overhead,
-          // not just NONCE_LENGTH. Omitting MAC_LENGTH here made
-          // `originalSize` (the size we tell pdfrx/PDFium the decrypted PDF
-          // is) too large by (MAC_LENGTH * numChunks) bytes. For files where
-          // that drift pushed PDFium's reads past the real end of the
-          // decrypted stream, it read garbage/short data for the xref
-          // table/trailer, fell back to RebuildCrossRef, and crashed while
-          // parsing the corrupted object stream. This matches
-          // FileCryptoService.readAndDecryptRange's own chunk math and the
-          // (correct) equivalent calculation in local_proxy.dart.
-          int originalSize = totalSize -
-              (numChunks *
-                  (FileCryptoService.NONCE_LENGTH +
-                      FileCryptoService.MAC_LENGTH));
-
-          if (mounted) {
-            // ── Fix: force fresh PdfViewer to avoid first-open stuck loading ──
-            // Create the controller INSIDE setState so it is never attached to
-            // any widget until this exact rebuild — preventing a stale-controller
-            // race on the first open after app launch.
-            _reader?.close();
-            final reader = SecureChunkReader(file);
-            setState(() {
-              _isOffline = true;
-              _encryptedFile = file;
-              _reader = reader;
-              _originalFileSize = originalSize;
-              _pdfController = PdfViewerController();
-              _viewerKey = UniqueKey();
-              _loading = false;
-            });
-          }
-          return;
-        }
-      }
-
       setState(() {
-        _isOffline = false;
         _loadingMessage = "جار التحميل المباشر...";
       });
 
@@ -740,10 +660,10 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
   void _recordPdfFailure(
       Object error, StackTrace? stackTrace, PdfLoadFailure failure) {
     try {
-      final crashlytics = FirebaseCrashlytics.instance;
+      final crashlytics = CrashReporter.instance;
       unawaited(crashlytics.setCustomKey('pdf_id', widget.pdfId));
       unawaited(
-          crashlytics.setCustomKey('pdf_mode', _isOffline ? 'offline' : 'online'));
+          crashlytics.setCustomKey('pdf_mode', 'online'));
       unawaited(crashlytics.setCustomKey('pdf_failure_kind', failure.kind.name));
       unawaited(crashlytics.recordError(
         error,
@@ -765,7 +685,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     StackTrace? stackTrace,
     PdfDocumentRef documentRef,
   ) {
-    final failure = PdfLoadFailure.from(error, isOffline: _isOffline);
+    final failure = PdfLoadFailure.from(error, isOffline: false);
     if (!identical(_lastReportedViewerError, error)) {
       _lastReportedViewerError = error;
       _recordPdfFailure(error, stackTrace, failure);
@@ -813,21 +733,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
               isActive: () =>
                   _isDrawingMode && _penGuardTools.contains(_activeTool),
               onHaltPageMotion: _haltPdfMotion,
-              child: _isOffline &&
-                      _encryptedFile != null &&
-                      _originalFileSize != null
-                  ? PdfViewer.custom(
-                      key: _viewerKey,
-                      fileSize: _originalFileSize!,
-                      read: _customRead,
-                      sourceName: _encryptedFile!.path,
-                      controller: controller,
-                      params: _buildPdfParams(),
-                    )
-                  // Online: same in-memory mechanism as offline, different source.
-                  // (PdfViewer.uri is deliberately NOT used: it makes pdfrx write
-                  // the downloaded PDF to a plaintext cache file on disk.)
-                  : PdfViewer.custom(
+              child: PdfViewer.custom(
                       key: _viewerKey,
                       fileSize: _onlineBytes!.length,
                       read: _readOnlineBytes,
@@ -990,18 +896,15 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
                   style: TextStyle(fontSize: 14, color: AppColors.textPrimary),
                   overflow: TextOverflow.ellipsis)),
           const SizedBox(width: 8),
-          _buildBadge(),
-          if (_isOffline) ...[
-            const SizedBox(width: 12),
-            _buildPenIcon(),
-          ]
+          const SizedBox(width: 12),
+          _buildPenIcon(),
         ],
       ),
       backgroundColor: AppColors.backgroundSecondary,
       leading: BackButton(
           color: AppColors.accentYellow,
           onPressed: () async {
-            if (_isOffline) await _saveAnnotationsToHive();
+            await _saveAnnotationsToHive();
             if (context.mounted) Navigator.pop(context);
           }),
       actions: [
@@ -1010,32 +913,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
           onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
         ),
       ],
-    );
-  }
-
-  Widget _buildBadge() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: _isOffline
-            ? Colors.green.withOpacity(0.2)
-            : Colors.blue.withOpacity(0.2),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-            color: _isOffline ? Colors.green : Colors.blue, width: 1),
-      ),
-      child: Row(
-        children: [
-          Icon(_isOffline ? LucideIcons.hardDrive : LucideIcons.cloud,
-              size: 12, color: _isOffline ? Colors.green : Colors.blue),
-          const SizedBox(width: 4),
-          Text(_isOffline ? "Offline" : "Stream",
-              style: TextStyle(
-                  fontSize: 10,
-                  color: _isOffline ? Colors.green : Colors.blue,
-                  fontWeight: FontWeight.bold)),
-        ],
-      ),
     );
   }
 
@@ -1347,9 +1224,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
             child: FutureBuilder(
               future: _annotationsFutureFor(page.pageNumber),
               builder: (context, snapshot) {
-                final comments = _isOffline
-                    ? (_pageComments[page.pageNumber] ?? [])
-                    : <dynamic>[];
+                final comments = _pageComments[page.pageNumber] ?? [];
                 final shapes = _shapeController.shapesForPage(page.pageNumber);
                 final shapePreview =
                     _shapeController.drawingShapeForPage(page.pageNumber);

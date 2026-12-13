@@ -4,7 +4,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show MethodChannel, MethodCall;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'crash_reporter.dart'; // 🪟 بديل Crashlytics (يرسل للسيرفر)
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -432,7 +432,7 @@ class StorageService {
       // المفتاح الجديد — ستتعامل openBox() مع ذلك عبر مسارها المعتاد لتلف
       // البيانات (حذف الصندوق وإعادة إنشائه فارغاً) بدل تحطم التطبيق، وهذا
       // يعني عملياً تسجيل خروج المستخدم لمرة واحدة، وليس حبساً دائماً.
-      FirebaseCrashlytics.instance.recordError(
+      CrashReporter.instance.recordError(
         StorageKeyUnavailableException(
           'Forcing new hive_key as last-resort recovery after $streak consecutive failed app launches.',
         ),
@@ -451,7 +451,7 @@ class StorageService {
         // — نكمل بمفتاح في الذاكرة فقط لهذه الجلسة (التطبيق يعمل بشكل طبيعي
         // الآن) بدل تحويل هذا لكراش أو حذف صندوق. نترك عداد streak كما هو
         // فيُعاد تقييم الوضع من جديد في التشغيل القادم.
-        FirebaseCrashlytics.instance.recordError(
+        CrashReporter.instance.recordError(
           StorageKeyUnavailableException(
             'Failed to persist last-resort hive_key after retries — continuing with in-memory-only key for this session.',
           ),
@@ -477,7 +477,7 @@ class StorageService {
       // القادم كـ"أول تشغيل" من جديد حتى تنجح الكتابة فعلياً — بدل الدخول
       // في مسار "مفتاح مفقود"/streak دون داعٍ. نكمل هذه الجلسة بمفتاح في
       // الذاكرة فقط حتى لا ينهار التطبيق.
-      FirebaseCrashlytics.instance.recordError(
+      CrashReporter.instance.recordError(
         StorageKeyUnavailableException(
           'Failed to persist first-run hive_key after retries — continuing with in-memory-only key for this session.',
         ),
@@ -554,7 +554,7 @@ class StorageService {
         encryptionCipher: HiveAesCipher(key), // تفعيل التشفير هنا
       );
     } on StorageKeyUnavailableException catch (e, st) {
-      FirebaseCrashlytics.instance.recordError(
+      CrashReporter.instance.recordError(
         e,
         st,
         reason: 'Encryption key temporarily unavailable for box: $boxName (data preserved, not deleted)',
@@ -568,7 +568,7 @@ class StorageService {
       // هذا يعني أن المفتاح تم الحصول عليه فعلاً لكن Hive فشل في فتح/فك
       // تشفير الصندوق — هذه هي الحالة الحقيقية لتلف البيانات أو عدم
       // تطابق المفتاح، وهنا فقط يكون حذف الصندوق وإعادة إنشائه منطقياً.
-      FirebaseCrashlytics.instance.recordError(
+      CrashReporter.instance.recordError(
         e,
         st,
         reason: 'Hive failed to open/decrypt box (treated as corrupted): $boxName',
@@ -585,7 +585,7 @@ class StorageService {
         // ✅ [FIX] مسار الاستعادة نفسه محمي الآن. فشل هنا يُسجَّل ويُرفع
         // كخطأ عادي بدل الانفجار كاستثناء غير معالج في main() (وهو ما
         // كان يظهر كـ Fatal Exception في Crashlytics).
-        FirebaseCrashlytics.instance.recordError(
+        CrashReporter.instance.recordError(
           e2,
           st2,
           reason: 'Recovery attempt also failed for box: $boxName',

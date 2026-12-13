@@ -8,7 +8,6 @@ import '../widgets/survey_dialog.dart';
 import 'home_screen.dart';
 import 'my_courses_screen.dart';
 import 'profile_screen.dart';
-import 'downloaded_files_screen.dart'; 
 
 class MainWrapper extends StatefulWidget {
   const MainWrapper({super.key});
@@ -23,7 +22,6 @@ class _MainWrapperState extends State<MainWrapper> {
   final List<Widget> _pages = [
     const HomeScreen(),
     const MyCoursesScreen(),
-    const DownloadedFilesScreen(), 
     const ProfileScreen(),
   ];
 
@@ -81,8 +79,7 @@ class _MainWrapperState extends State<MainWrapper> {
             children: [
               _buildNavItem(0, LucideIcons.home, AppLocalizations.of(context)!.navHome),
               _buildNavItem(1, LucideIcons.bookOpen, AppLocalizations.of(context)!.navCourses),
-              _buildNavItem(2, LucideIcons.download, AppLocalizations.of(context)!.navDownloads),
-              _buildNavItem(3, LucideIcons.user, AppLocalizations.of(context)!.navProfile),
+              _buildNavItem(2, LucideIcons.user, AppLocalizations.of(context)!.navProfile),
             ],
           ),
         ),

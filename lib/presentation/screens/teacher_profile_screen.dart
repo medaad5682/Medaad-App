@@ -24,23 +24,11 @@ class TeacherProfileScreen extends StatefulWidget {
 class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
   Map<String, dynamic>? _teacher;
   bool _loading = true;
-  bool _isFreeMode = false; // ✅ متغير لحفظ حالة الوضع المجاني
 
   @override
   void initState() {
     super.initState();
-    _checkFreeMode(); // ✅ التحقق من الوضع
     _fetchTeacher();
-  }
-
-  // ✅ دالة التحقق من الوضع المجاني
-  Future<void> _checkFreeMode() async {
-    var box = await StorageService.openBox('auth_box');
-    if (mounted) {
-      setState(() {
-        _isFreeMode = box.get('free_mode', defaultValue: false);
-      });
-    }
   }
 
   Future<void> _fetchTeacher() async {
@@ -302,8 +290,8 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                                           fontWeight: FontWeight.bold,
                                           fontSize: 16)),
 
-                                  // ✅ التعديل: إخفاء السعر إذا كان الوضع المجاني مفعلاً
-                                  if (!_isFreeMode && kShowPaymentUI) ...[
+                                  // السعر يظهر فقط عند تفعيل واجهة الدفع
+                                  if (kShowPaymentUI) ...[
                                     const SizedBox(height: 4),
                                     Text(AppLocalizations.of(context)!.priceEgp(c['price'].toString()),
                                         style: TextStyle(

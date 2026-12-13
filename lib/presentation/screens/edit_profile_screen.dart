@@ -1,15 +1,12 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
-import '../../core/services/teacher_service.dart';
 import '../widgets/custom_text_field.dart';
 import '../../core/constants/api_constants.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -31,23 +28,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late TextEditingController _usernameController;
   late TextEditingController _emailController;
 
-  // حقول المدرس الإضافية
-  final TextEditingController _bioController = TextEditingController();
-  final TextEditingController _specialtyController = TextEditingController();
-  final TextEditingController _whatsappController = TextEditingController();
-
-  // قوائم التحكم لبيانات الدفع
-  List<TextEditingController> _cashNumberControllers = [];
-  List<TextEditingController> _instapayNumberControllers = [];
-  List<TextEditingController> _instapayLinkControllers = [];
-
-  File? _selectedImage;
-  String? _currentImageUrl;
-
   bool _isLoading = false;
-  bool _isTeacher = false;
 
-  final TeacherService _teacherService = TeacherService();
   final String _baseUrl = ApiConstants.baseUrl;
 
   @override
@@ -59,91 +41,19 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _usernameController = TextEditingController();
     _emailController = TextEditingController();
 
-    // 2. بدء عملية التحقق من الدور وتحميل البيانات
-    _checkRoleAndLoad();
+    // 2. تحميل بيانات الطالب (محلياً + AppState)
+    _loadUserData();
   }
 
-  // دالة لفحص الدور ثم استدعاء التحميل المناسب
-  Future<void> _checkRoleAndLoad() async {
-    var box = await StorageService.openBox('auth_box');
-    if (mounted) {
-      setState(() {
-        _isTeacher = box.get('role') == 'teacher';
-      });
-      _loadUserData();
-    }
-  }
-
-  // ✅ الدالة الأساسية لجلب البيانات (من السيرفر للمدرس، أو محلياً للطالب)
+  // ✅ تحميل بيانات الطالب: AppState أولاً ثم الكاش المحلي (لا يوجد استدعاء API)
   Future<void> _loadUserData() async {
     setState(() => _isLoading = true);
-
     try {
-      if (_isTeacher) {
-        // أ) محاولة جلب البيانات الأحدث من السيرفر
-        final data = await _teacherService.getTeacherProfile();
-
-        // ب) تحديث الحقول النصية
-        _nameController.text = data['name'] ?? "";
-        _phoneController.text = data['phone'] ?? "";
-        _usernameController.text = data['username'] ?? "";
-        _emailController.text = data['email'] ??
-            AppState().userData?['email'] ??
-            "";
-
-        _bioController.text = data['bio'] ?? "";
-        _specialtyController.text = data['specialty'] ?? "";
-        _whatsappController.text = data['whatsapp_number'] ?? "";
-
-        if (data['profile_image'] != null) {
-          _currentImageUrl = data['profile_image'];
-        }
-
-        // ج) تعبئة قوائم الدفع الديناميكية
-        final paymentDetails = data['payment_details'] ?? {};
-        _populateListControllers(
-            _cashNumberControllers, paymentDetails['cash_numbers']);
-        _populateListControllers(
-            _instapayNumberControllers, paymentDetails['instapay_numbers']);
-        _populateListControllers(
-            _instapayLinkControllers, paymentDetails['instapay_links']);
-      } else {
-        // للطالب: الاعتماد على البيانات المحلية + AppState
-        await _loadFromCacheFallback();
-      }
-    } catch (e) {
-      debugPrint("Error loading profile from API: $e");
-      // في حال الفشل (أوفلاين)، نلجأ للكاش
       await _loadFromCacheFallback();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content:
-                Text(AppLocalizations.of(context)!.couldNotFetchLatestData),
-            backgroundColor: Colors.orange));
-      }
+    } catch (e) {
+      debugPrint("Error loading profile: $e");
     } finally {
       if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  // ✅ دالة مساعدة لتحويل مصفوفة البيانات إلى TextControllers
-  void _populateListControllers(
-      List<TextEditingController> controllersList, dynamic dataList) {
-    // تنظيف القديم
-    for (var c in controllersList) c.dispose();
-    controllersList.clear();
-
-    if (dataList != null && dataList is List) {
-      for (var item in dataList) {
-        if (item.toString().trim().isNotEmpty) {
-          controllersList.add(TextEditingController(text: item.toString()));
-        }
-      }
-    }
-
-    // إضافة حقل فارغ افتراضي إذا كانت القائمة فارغة
-    if (controllersList.isEmpty) {
-      controllersList.add(TextEditingController());
     }
   }
 
@@ -168,41 +78,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
     _emailController.text = userData?['email'] ?? box.get('email') ?? "";
 
-    if (_isTeacher) {
-      // للمدرسين أيضاً نستخدم نفس المنطق للبيانات الإضافية
-      _bioController.text = userData?['bio'] ?? box.get('bio') ?? "";
-      _specialtyController.text =
-          userData?['specialty'] ?? box.get('specialty') ?? "";
-      _whatsappController.text =
-          userData?['whatsapp_number'] ?? box.get('whatsapp_number') ?? "";
-
-      _currentImageUrl = userData?['profile_image'] ?? box.get('profile_image');
-
-      _populateListControllers(
-          _cashNumberControllers, box.get('cash_numbers', defaultValue: []));
-      _populateListControllers(_instapayNumberControllers,
-          box.get('instapay_numbers', defaultValue: []));
-      _populateListControllers(_instapayLinkControllers,
-          box.get('instapay_links', defaultValue: []));
-    }
-  }
-
-  void _addController(List<TextEditingController> list) {
-    setState(() => list.add(TextEditingController()));
-  }
-
-  void _removeController(List<TextEditingController> list, int index) {
-    setState(() {
-      list[index].dispose();
-      list.removeAt(index);
-    });
-  }
-
-  Future<void> _pickImage() async {
-    if (!_isTeacher) return;
-    final ImagePicker picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
-    if (image != null) setState(() => _selectedImage = File(image.path));
   }
 
   @override
@@ -211,12 +86,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _phoneController.dispose();
     _usernameController.dispose();
     _emailController.dispose();
-    _bioController.dispose();
-    _specialtyController.dispose();
-    _whatsappController.dispose();
-    for (var c in _cashNumberControllers) c.dispose();
-    for (var c in _instapayNumberControllers) c.dispose();
-    for (var c in _instapayLinkControllers) c.dispose();
     super.dispose();
   }
 
@@ -227,44 +96,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     try {
       var box = await StorageService.openBox('auth_box');
 
-      List<String> cashList = _cashNumberControllers
-          .map((c) => c.text.trim())
-          .where((text) => text.isNotEmpty)
-          .toList();
-      List<String> instaNumList = _instapayNumberControllers
-          .map((c) => c.text.trim())
-          .where((text) => text.isNotEmpty)
-          .toList();
-      List<String> instaLinkList = _instapayLinkControllers
-          .map((c) => c.text.trim())
-          .where((text) => text.isNotEmpty)
-          .toList();
-
       Map<String, dynamic> dataToSend = {
         'firstName': _nameController.text,
         'phone': _phoneController.text,
         'username': _usernameController.text,
       };
 
-      if (_isTeacher) {
-        dataToSend['bio'] = _bioController.text;
-        dataToSend['specialty'] = _specialtyController.text;
-        dataToSend['whatsappNumber'] = _whatsappController.text;
-        dataToSend['cashNumbersList'] = cashList;
-        dataToSend['instapayNumbersList'] = instaNumList;
-        dataToSend['instapayLinksList'] = instaLinkList;
-
-        if (_selectedImage != null) {
-          String newImageUrl =
-              await _teacherService.uploadProfileImage(_selectedImage!);
-          dataToSend['profileImage'] = newImageUrl;
-          _currentImageUrl = newImageUrl;
-        }
-      }
-
-      String endpoint = _isTeacher
-          ? '$_baseUrl/api/teacher/update-profile'
-          : '$_baseUrl/api/student/update-profile';
+      const String endpoint = '${ApiConstants.baseUrl}/api/student/update-profile';
 
       // الاعتماد على ApiClient دون الحاجة لإرسال الهيدرز يدوياً
       final res = await ApiClient.instance.post(
@@ -277,28 +115,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           AppState().userData!['first_name'] = _nameController.text;
           AppState().userData!['username'] = _usernameController.text;
           AppState().userData!['phone'] = _phoneController.text;
-          if (_isTeacher && dataToSend.containsKey('profileImage')) {
-            AppState().userData!['profile_image'] = dataToSend['profileImage'];
-          }
         }
 
         // تحديث الكاش المحلي
         await box.put('first_name', _nameController.text);
         await box.put('username', _usernameController.text);
         await box.put('phone', _phoneController.text);
-
-        if (_isTeacher) {
-          await box.put('bio', _bioController.text);
-          await box.put('specialty', _specialtyController.text);
-          await box.put('whatsapp_number', _whatsappController.text);
-          // حفظ القوائم في Hive أيضاً لكي تظهر في ProfileScreen إذا كان يقرأ من Hive
-          await box.put('cash_numbers', cashList);
-          await box.put('instapay_numbers', instaNumList);
-          await box.put('instapay_links', instaLinkList);
-
-          if (dataToSend.containsKey('profileImage'))
-            await box.put('profile_image', dataToSend['profileImage']);
-        }
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -374,67 +196,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (_isTeacher) ...[
-                        Center(
-                          child: GestureDetector(
-                            onTap: _pickImage,
-                            child: Stack(
-                              children: [
-                                Container(
-                                  width: 100,
-                                  height: 100,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.backgroundSecondary,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                        color: AppColors.accentYellow,
-                                        width: 2),
-                                    image: _selectedImage != null
-                                        ? DecorationImage(
-                                            image: FileImage(_selectedImage!),
-                                            fit: BoxFit.cover)
-                                        : (_currentImageUrl != null &&
-                                                _currentImageUrl!.isNotEmpty
-                                            ? DecorationImage(
-                                                image: NetworkImage(
-                                                    _currentImageUrl!),
-                                                fit: BoxFit.cover,
-                                                // ✅ Fix: يمنع كراش عند فشل
-                                                // تحميل صورة الأفاتار (404).
-                                                onError: (exception,
-                                                        stackTrace) {})
-                                            : null),
-                                  ),
-                                  child: (_selectedImage == null &&
-                                          (_currentImageUrl == null ||
-                                              _currentImageUrl!.isEmpty))
-                                      ? const Icon(Icons.person,
-                                          size: 50, color: Colors.grey)
-                                      : null,
-                                ),
-                                Positioned(
-                                  bottom: 0,
-                                  right: 0,
-                                  child: Container(
-                                    padding: const EdgeInsets.all(6),
-                                    decoration: BoxDecoration(
-                                        color: AppColors.accentYellow,
-                                        shape: BoxShape.circle),
-                                    child: const Icon(Icons.camera_alt,
-                                        size: 16, color: Colors.black),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Center(
-                            child: Text(AppLocalizations.of(context)!.tapToChangePhoto,
-                                style: TextStyle(
-                                    color: Colors.grey, fontSize: 10))),
-                        const SizedBox(height: 20),
-                      ],
+
                       CustomTextField(
                         label: AppLocalizations.of(context)!.fullNameLabel,
                         controller: _nameController,
@@ -494,94 +256,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           return null;
                         },
                       ),
-                      if (_isTeacher) ...[
-                        const SizedBox(height: 20),
-                        const Divider(color: Colors.white10),
-                        const SizedBox(height: 10),
-                        Text(AppLocalizations.of(context)!.teacherInfoLabel,
-                            style: TextStyle(
-                                color: AppColors.textSecondary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 1.5)),
-                        const SizedBox(height: 15),
-                        CustomTextField(
-                          label: AppLocalizations.of(context)!.specialtyJobTitleLabel,
-                          controller: _specialtyController,
-                          hintText: AppLocalizations.of(context)!.specialtyHint,
-                          prefixIcon: LucideIcons.briefcase,
-                        ),
-                        const SizedBox(height: 20),
-                        CustomTextField(
-                          label: AppLocalizations.of(context)!.whatsappNumberLabel,
-                          controller: _whatsappController,
-                          hintText: AppLocalizations.of(context)!.whatsappNumberHint,
-                          prefixIcon: LucideIcons.messageCircle,
-                          keyboardType: TextInputType.phone,
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(
-                              top: 6, left: 8, bottom: 20),
-                          // ✅ تم التعديل هنا: استخدام AppColors.textSecondary بدلاً من Colors.white38
-                          child: Text(
-                              AppLocalizations.of(context)!.whatsappNumberNotice,
-                              style: TextStyle(
-                                  color: AppColors.textSecondary,
-                                  fontSize: 11)),
-                        ),
-                        CustomTextField(
-                          label: AppLocalizations.of(context)!.bioAboutMeLabel,
-                          controller: _bioController,
-                          hintText: AppLocalizations.of(context)!.bioHint,
-                          prefixIcon: LucideIcons.fileText,
-                          keyboardType: TextInputType.multiline,
-                          maxLines: 3,
-                        ),
-                        const SizedBox(height: 30),
-                        const Divider(color: Colors.white10),
-                        const SizedBox(height: 10),
-                        Text(AppLocalizations.of(context)!.paymentMethodsLabel,
-                            style: TextStyle(
-                                color: AppColors.accentYellow,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 1.5)),
-                        const SizedBox(height: 20),
-                        _buildDynamicList(
-                          title: AppLocalizations.of(context)!.cashWalletNumbersTitle,
-                          controllers: _cashNumberControllers,
-                          hint: AppLocalizations.of(context)!.enterWalletNumberHint,
-                          onAdd: () => _addController(_cashNumberControllers),
-                          onRemove: (idx) =>
-                              _removeController(_cashNumberControllers, idx),
-                          icon: Icons.account_balance_wallet,
-                          isNumeric: true,
-                        ),
-                        const SizedBox(height: 24),
-                        _buildDynamicList(
-                          title: AppLocalizations.of(context)!.instapayNumbersTitle,
-                          controllers: _instapayNumberControllers,
-                          hint: AppLocalizations.of(context)!.enterInstapayPhoneHint,
-                          onAdd: () =>
-                              _addController(_instapayNumberControllers),
-                          onRemove: (idx) => _removeController(
-                              _instapayNumberControllers, idx),
-                          icon: Icons.phone_iphone,
-                          isNumeric: true,
-                        ),
-                        const SizedBox(height: 24),
-                        _buildDynamicList(
-                          title: AppLocalizations.of(context)!.instapayLinksUsernamesTitle,
-                          controllers: _instapayLinkControllers,
-                          hint: AppLocalizations.of(context)!.instapayLinkHint,
-                          onAdd: () => _addController(_instapayLinkControllers),
-                          onRemove: (idx) =>
-                              _removeController(_instapayLinkControllers, idx),
-                          icon: LucideIcons.link,
-                          isNumeric: false,
-                        ),
-                        const SizedBox(height: 40),
-                      ],
+
                     ],
                   ),
                 ),

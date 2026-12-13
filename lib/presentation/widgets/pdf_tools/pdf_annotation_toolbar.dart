@@ -160,17 +160,10 @@ class PdfAnnotationToolbar extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          _toolIcon(Icons.edit, PdfTool.pen),
+          // 🪟 نسخة Windows: التظليل (تمييز النص) والممحاة فقط.
           _toolIcon(Icons.border_color, PdfTool.highlighter),
-          // هايلايتر حر (رسم يدوي)
-          _toolIcon(Icons.brush, PdfTool.freehandHighlighter),
-          _toolIcon(Icons.format_underlined, PdfTool.underline),
-          _toolIcon(Icons.text_fields, PdfTool.text),
-          _toolIcon(Icons.category_outlined, PdfTool.shape),
-          _toolIcon(Icons.image_outlined, PdfTool.image, onTapOverride: onPickImage),
           // أيقونة الممحاة الحقيقية
           _toolIcon(LucideIcons.eraser, PdfTool.eraser),
-          _toolIcon(Icons.comment_outlined, PdfTool.comment),
           const SizedBox(width: 6),
           Container(width: 1, height: 22, color: AppColors.toolIconInactive),
           const SizedBox(width: 6),

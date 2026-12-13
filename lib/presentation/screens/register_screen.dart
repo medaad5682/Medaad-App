@@ -3,7 +3,7 @@ import 'package:dio/dio.dart';
 import 'dart:math' show sin, pi;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 import '../../core/constants/app_colors.dart';
 import 'login_screen.dart';
 import '../../core/constants/api_constants.dart';
@@ -129,7 +129,7 @@ class _RegisterScreenState extends State<RegisterScreen>
       vsync: this,
       duration: const Duration(milliseconds: 700),
     );
-    FirebaseCrashlytics.instance.log("Entered Register Screen");
+    CrashReporter.instance.log("Entered Register Screen");
     // تحديث الواجهة عند تغيير التركيز
     for (var node in [
       _nameFocus,
@@ -255,7 +255,7 @@ class _RegisterScreenState extends State<RegisterScreen>
         _shakeSupportButton(); // السيرفر رجّع خطأ
       }
     } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack);
+      CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);
       _shakeSupportButton(); // فشل الاتصال أو خطأ 5xx من السيرفر
     } finally {

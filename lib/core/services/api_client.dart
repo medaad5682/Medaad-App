@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart'; // ✅ مكتبة محول Dio المطلوبة للـ Pinning
-import 'attestation_service.dart'; // 🆕 App Check (جوجل) / SysIntegrity (هواوي)
+import 'platform_headers.dart'; // 🪟 x-app-secret (خاص بـ Windows) + x-platform
 import 'storage_service.dart';
 
 // ✅ 1. الشهادات الجذرية (Self-signed Roots) طويلة الأمد
@@ -64,8 +64,6 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 const List<String> _trustedRootCerts = [gtsRootR4, isrgRootX1];
 
 class ApiClient {
-  static const String _appSecret = 'My_Sup3r_S3cr3t_K3y_For_Android_App_Only';
-
   // ✅ 2. حماية الـ TLS Certificate Pinning (منع هجمات MITM) — محوّل مشترك
   //    بين العميل الرئيسي و ApiClient.bare.
   static IOHttpClientAdapter _pinnedAdapter() => IOHttpClientAdapter(
@@ -85,15 +83,15 @@ class ApiClient {
         },
       );
 
-  // 🆕 عميل بنفس الـ Pinning ومع x-app-secret فقط، **بدون** إثبات ولا JWT.
-  // تستخدمه AttestationService لطلبات /api/attest/hms/* (لو مرّت من
-  // ApiClient.instance لاستدعت نفسها في حلقة).
+  // 🆕 عميل بنفس الـ Pinning ومع هيدرز المنصة فقط (x-app-secret + x-platform)،
+  // **بدون** JWT ولا x-device-id. يُستخدم للطلبات العامة قبل تسجيل الدخول
+  // (مثل ألوان التطبيق).
   static final Dio bare = Dio()
     ..httpClientAdapter = _pinnedAdapter()
     ..interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
-          options.headers['x-app-secret'] = _appSecret;
+          options.headers.addAll(PlatformHeaders.base);
           return handler.next(options);
         },
       ),
@@ -105,15 +103,11 @@ class ApiClient {
     ..interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          // 1. مفتاح التطبيق (يُرسل مع كل الطلبات)
-          options.headers['x-app-secret'] = _appSecret;
+          // 1. مفتاح التطبيق + المنصة (x-app-secret و x-platform: windows)
+          //    يُرسلان مع كل الطلبات. لا يوجد إثبات (Attestation) على Windows.
+          options.headers.addAll(PlatformHeaders.base);
 
-          // 2. إثبات أن الطلب من تطبيقنا الأصلي:
-          //    X-Firebase-AppCheck (جوجل) أو X-App-Attestation (هواوي HMS فقط).
-          //    لا ترمي أبداً؛ عند الفشل يُرسل الطلب بدون هيدر (والقائمة البيضاء كما هي).
-          options.headers.addAll(await AttestationService.instance.getHeaders());
-
-          // 3. توكن المستخدم (JWT) ومعرف الجهاز
+          // 2. توكن المستخدم (JWT) ومعرف الجهاز
           try {
             var box = await StorageService.openBox('auth_box');
             final token = box.get('jwt_token');

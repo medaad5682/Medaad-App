@@ -7,7 +7,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/constants/api_constants.dart';
 import '../../core/constants/app_colors.dart';
-import '../../core/services/attestation_service.dart';
 import '../../core/services/flashcard_leitner.dart';
 import '../../core/services/flashcard_progress_store.dart';
 import '../../core/services/storage_service.dart';
@@ -15,7 +14,7 @@ import '../../data/models/flashcard_model.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../widgets/flashcard_flip_card.dart';
 import 'flashcard_summary_screen.dart';
-import 'screen_protect_wrapper.dart';
+import '../../core/services/platform_headers.dart';
 
 /// 🃏 شاشة مذاكرة الفلاش كاردس (جلسة واحدة بوضع محدد).
 ///
@@ -39,7 +38,6 @@ import 'screen_protect_wrapper.dart';
 /// - تلميح السحب يظهر مرة واحدة فقط (يُحفظ محلياً) عند أول قلب لأول بطاقة.
 /// - الرأس: شريط تقدم وعداد، وزر خلط يعيد ترتيب البطاقات المتبقية فوراً عند كل ضغطة.
 /// - كل تقييم يُحفظ فوراً في Hive، فالخروج في منتصف الجلسة لا يضيّع شيئاً.
-/// - محمية بنفس طبقة الحماية المستخدمة في بقية الشاشات الحساسة ([ScreenProtectWrapper]).
 class FlashcardStudyScreen extends StatefulWidget {
   final FlashcardDeckModel deck;
   final FlashcardStudyMode mode;
@@ -53,7 +51,6 @@ class FlashcardStudyScreen extends StatefulWidget {
 class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   // نفس نمط شاشة الامتحان لجلب الصور المحمية
   final String _baseUrl = ApiConstants.baseUrl;
-  final String _appSecret = 'My_Sup3r_S3cr3t_K3y_For_Android_App_Only';
 
   bool _ready = false;
   Map<String, String> _imageHeaders = const {};
@@ -117,16 +114,13 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       final box = await StorageService.openBox('auth_box');
       final token = box.get('jwt_token');
       final deviceId = box.get('device_id');
-      // getHeaders() لا ترمي أبداً (تعود بخريطة فارغة عند الفشل)
-      final attestation = await AttestationService.instance.getHeaders();
       _imageHeaders = {
         'Authorization': 'Bearer $token',
         'x-device-id': (deviceId ?? '').toString(),
-        'x-app-secret': _appSecret,
-        ...attestation,
+        ...PlatformHeaders.base,
       };
     } catch (_) {
-      _imageHeaders = {'x-app-secret': _appSecret};
+      _imageHeaders = {...PlatformHeaders.base};
     }
 
     try {
@@ -403,8 +397,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ScreenProtectWrapper(
-      child: PopScope(
+    return PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, result) async {
           if (didPop) return;
@@ -423,8 +416,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
                         : _buildStudy(),
           ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _buildEmpty() {

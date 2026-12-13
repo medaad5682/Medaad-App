@@ -1,9 +1,7 @@
-import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../constants/api_constants.dart'; // ✅ استيراد الثوابت
 import 'api_client.dart';
-import 'attestation_service.dart';
 
 enum UpdateStatus { none, optional, force }
 
@@ -60,7 +58,9 @@ class UpdateService {
       final bool forceUpdate = data['force_update'] ?? false;
       final String message =
           data['message'] ?? "يوجد تحديث جديد يتضمن تحسينات.";
-      final String storeUrl = data['store_url'] ?? "";
+      // رابط تحميل النسخة الجديدة (store_url كما في الموبايل، أو download_url)
+      final String storeUrl =
+          (data['store_url'] ?? data['download_url'] ?? "").toString();
 
       /// ⛔ تحديث إجباري (لو أقل من min_version)
       if (_compareVersions(currentVersion, minVersion) < 0 ||
@@ -88,22 +88,9 @@ class UpdateService {
     }
   }
 
-  /// 🆕 خطوة 20: المنصة المرسلة للسيرفر لتحديد صف الإصدار ورابط المتجر.
-  ///   iOS                          -> 'ios'     (App Store)
-  ///   Android + HMS فقط (بدون GMS) -> 'huawei'  (AppGallery)
-  ///   غير ذلك                      -> 'android' (Google Play، كما كان)
-  /// نعتمد على نفس كشف البيئة الذي يستخدمه AttestationService (مخزّن مؤقتاً ولا
-  /// يرمي استثناءً)، فأجهزة HMS فقط هي نفسها التي لا تملك Google Play أصلاً.
-  Future<String> _resolvePlatform() async {
-    if (!Platform.isAndroid) return 'ios';
-    try {
-      final method = await AttestationService.instance.method;
-      if (method == AttestationMethod.hms) return 'huawei';
-    } catch (_) {
-      // أي فشل في الكشف: نبقى على android (السلوك السابق)
-    }
-    return 'android';
-  }
+  /// 🪟 المنصة المرسلة للسيرفر لتحديد صف الإصدار ورابط التحميل.
+  /// نسخة Windows ترسل دائماً 'windows'.
+  Future<String> _resolvePlatform() async => 'windows';
 
   /// 🔢 مقارنة الإصدارات بشكل آمن
   int _compareVersions(String v1, String v2) {
