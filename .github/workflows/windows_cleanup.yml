@@ -1,0 +1,46 @@
+name: Windows Cleanup (delete unused files)
+
+# شغّله مرة واحدة بعد رفع webapp.zip وفكّه (Unzip WebApp).
+# بيحذف الملفات المذكورة في windows_delete_list.txt (شاشات المدرس، التحميلات، الأمان...)
+# ثم يحذف القائمة نفسها.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Delete files listed in windows_delete_list.txt
+        run: |
+          if [ ! -f windows_delete_list.txt ]; then
+            echo "windows_delete_list.txt not found (already cleaned?)"; exit 1
+          fi
+          while IFS= read -r f || [ -n "$f" ]; do
+            f="$(printf '%s' "$f" | tr -d '\r')"
+            [ -z "$f" ] && continue
+            case "$f" in \#*) continue;; esac
+            if [ -e "$f" ]; then
+              git rm -q -- "$f" && echo "deleted: $f"
+            else
+              echo "skip (not found): $f"
+            fi
+          done < windows_delete_list.txt
+          git rm -q -- windows_delete_list.txt || true
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "Windows: remove files not used by the Windows version"
+            git push
+          fi
