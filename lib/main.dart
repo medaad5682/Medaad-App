@@ -75,6 +75,11 @@ Future<void> _initStorageAfterAppReady() async {
 }
 
 // 🔧 DIAGNOSTIC: startup checkpoints written to %LOCALAPPDATA%/Medaad/startup.log
+String _trim(Object? stack, [int max = 3000]) {
+  final text = stack?.toString() ?? '(no stack)';
+  return text.length <= max ? text : '${text.substring(0, max)}\n...(truncated)';
+}
+
 void _startupLog(String msg) {
   try {
     final base = Platform.environment['LOCALAPPDATA'];
@@ -93,6 +98,14 @@ void _startupLog(String msg) {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   _startupLog('dart main entered');
+  // 🔧 DIAGNOSTIC: mirror every debugPrint in the app into the log file.
+  final DebugPrintCallback originalDebugPrint = debugPrint;
+  debugPrint = (String? message, {int? wrapWidth}) {
+    originalDebugPrint(message, wrapWidth: wrapWidth);
+    if (message != null && message.isNotEmpty) {
+      _startupLog('print: $message');
+    }
+  };
 
   // 🪟 أول حاجة بتحصل: فحص إصدار Windows (فحص صادق وواضح، مش جزء من طبقة
   // "الفشل الهادئ" الخاصة بـ VM/debugger/Frida — ده مجرد متطلب توافق عادي).
@@ -109,6 +122,11 @@ void main() async {
     // 🪟 الـ secret بيتفك ويترجع من كود native (app_secret_channel.cpp)،
     // مش من Dart. لازم تنتهي قبل أي طلب API (قبل runApp بالظبط لضمان كده).
     _startupLog('zone entered');
+    WidgetsBinding.instance.platformDispatcher.onError = (e, st) {
+      _startupLog('PLATFORM ERROR: ${e.runtimeType}: $e');
+      _startupLog('PLATFORM STACK:\n${_trim(st)}');
+      return false;
+    };
     await PlatformHeaders.initFromNative();
     _startupLog('native secret length=${PlatformHeaders.appSecret.length}');
     if (PlatformHeaders.appSecret.isEmpty) {
@@ -117,24 +135,34 @@ void main() async {
     }
 
     FlutterError.onError = _handleFlutterFatalError;
+    _startupLog('flutter error handler set');
 
     // مشغل الفيديو (media_kit / libmpv)
     MediaKit.ensureInitialized();
+    _startupLog('MediaKit initialized');
 
     // ✅ [FIX] اللغة/الثيم: قراءة سريعة غير مشفّرة (SharedPreferences) قبل
     // runApp() حتى يُرسم أول إطار باللغة والثيم الصحيحين دون وميض. لا نستدعي
     // initTheme()/initLocale() الكاملتين هنا لأنهما تفتحان settings_box عبر
     // StorageService (ينتظر أول إطار) — تُستدعيان بعد runApp() أدناه.
     await AppState().initLocaleFast();
+    _startupLog('locale fast done');
     await AppState().initThemeFast();
+    _startupLog('theme fast done');
     // 🎨 ألوان التطبيق المخصصة من لوحة الأدمن: قراءة سريعة من الكاش المحلي.
     await AppThemeConfig.loadFast();
+    _startupLog('app theme config loaded');
 
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _startupLog('FIRST FRAME rendered');
+    });
+    _startupLog('calling runApp');
     runApp(
       const RestartWidget(
         child: EduVantageApp(),
       ),
     );
+    _startupLog('runApp returned');
 
     // المصدر الرسمي للتفضيل (من Hive) بعد runApp() — fire-and-forget.
     unawaited(AppState().initTheme());
@@ -144,6 +172,8 @@ void main() async {
     // 🪟 فحص VM/debugger/Frida: فورًا ثم كل 5 ثواني طول عمر التطبيق.
     SecurityMonitor.instance.start();
   }, (error, stack) async {
+    _startupLog('ZONE ERROR: ${error.runtimeType}: $error');
+    _startupLog('ZONE STACK:\n${_trim(stack)}');
     // أخطاء Dart غير الملتقطة (خارج إطار Flutter)
     if (_isBenignVideoPlayerError(error)) {
       debugPrint(
@@ -162,6 +192,10 @@ bool _isBenignVideoPlayerError(Object error) {
 }
 
 Future<void> _handleFlutterFatalError(FlutterErrorDetails details) async {
+  _startupLog('FLUTTER ERROR: ${details.exception.runtimeType}: ${details.exception}');
+  _startupLog('FLUTTER LIBRARY: ${details.library}');
+  _startupLog('FLUTTER CONTEXT: ${details.context}');
+  _startupLog('FLUTTER STACK:\n${_trim(details.stack)}');
   FlutterError.presentError(details);
   if (_isBenignVideoPlayerError(details.exception)) {
     await CrashReporter.instance
