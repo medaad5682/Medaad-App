@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:Medaad/app.dart';
 import 'package:Medaad/core/services/widgets/restart_widget.dart';
 import 'package:flutter/material.dart';
@@ -73,23 +74,43 @@ Future<void> _initStorageAfterAppReady() async {
   }
 }
 
+// 🔧 DIAGNOSTIC: startup checkpoints written to %LOCALAPPDATA%/Medaad/startup.log
+void _startupLog(String msg) {
+  try {
+    final base = Platform.environment['LOCALAPPDATA'];
+    if (base == null || base.isEmpty) return;
+    final sep = Platform.pathSeparator;
+    final dir = Directory('$base${sep}Medaad');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    File('$base${sep}Medaad${sep}startup.log').writeAsStringSync(
+      '${DateTime.now().toIso8601String()}  [dart] $msg\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  } catch (_) {}
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _startupLog('dart main entered');
 
   // 🪟 أول حاجة بتحصل: فحص إصدار Windows (فحص صادق وواضح، مش جزء من طبقة
   // "الفشل الهادئ" الخاصة بـ VM/debugger/Frida — ده مجرد متطلب توافق عادي).
   final buildNumber = Win32Bindings.getWindowsBuildNumber();
+  _startupLog('windows build=$buildNumber');
   if (buildNumber == null || buildNumber < _minimumWindowsBuild) {
     runApp(const _UnsupportedWindowsApp());
     return;
   }
 
-  
+  // TEST: capture protection disabled to isolate the transparent-window crash.
 
   runZonedGuarded<Future<void>>(() async {
     // 🪟 الـ secret بيتفك ويترجع من كود native (app_secret_channel.cpp)،
     // مش من Dart. لازم تنتهي قبل أي طلب API (قبل runApp بالظبط لضمان كده).
+    _startupLog('zone entered');
     await PlatformHeaders.initFromNative();
+    _startupLog('native secret length=${PlatformHeaders.appSecret.length}');
     if (PlatformHeaders.appSecret.isEmpty) {
       debugPrint('⚠️ APP_SECRET is empty (native channel returned nothing) '
           '— the server will reject every request.');
