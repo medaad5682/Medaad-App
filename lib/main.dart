@@ -116,7 +116,14 @@ void main() async {
     return;
   }
 
-  // TEST: capture protection disabled to isolate the transparent-window crash.
+  // 🪟 حماية استبعاد الشاشة من أي تسجيل (OBS / Game Bar / مشاركة شاشة Zoom
+  // أو Teams...) — تُطبَّق مرة واحدة على عمر التطبيق كله طالما الجهاز بيدعمها
+  // (وهو مؤكد بيدعمها بما إننا عدّينا فحص الإصدار فوق).
+  if (!Win32Bindings.applyScreenCaptureProtection()) {
+    debugPrint('⚠️ applyScreenCaptureProtection() failed despite passing the '
+        'Windows version check — continuing without screen-capture '
+        'protection rather than blocking the app.');
+  }
 
   runZonedGuarded<Future<void>>(() async {
     // 🪟 الـ secret بيتفك ويترجع من كود native (app_secret_channel.cpp)،
