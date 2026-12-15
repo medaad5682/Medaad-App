@@ -1,0 +1,109 @@
+name: Flutter Empty Windows Test
+
+# Builds a minimal Flutter Windows app (no media_kit, no custom runner, no plugins)
+# with the SAME Flutter version as the real app and with the LATEST stable Flutter.
+# Used to find out whether the transparent-window problem is in the Flutter engine
+# or in the Medaad app itself.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['3.47.9', 'latest']
+
+    steps:
+      - name: Set up Flutter (pinned, same as the real app)
+        if: matrix.version != 'latest'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ matrix.version }}
+
+      - name: Set up Flutter (latest stable)
+        if: matrix.version == 'latest'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Show Flutter version
+        shell: bash
+        run: flutter --version
+
+      - name: Create empty Windows app
+        shell: bash
+        run: flutter create --platforms=windows --project-name render_test render_test
+
+      - name: Write test UI (solid red screen, white text, spinning indicator)
+        shell: bash
+        working-directory: render_test
+        run: |
+          cat > lib/main.dart <<'EOF'
+          import 'package:flutter/material.dart';
+
+          const String kLabel =
+              String.fromEnvironment('BUILD_LABEL', defaultValue: 'unknown');
+
+          void main() => runApp(const TestApp());
+
+          class TestApp extends StatelessWidget {
+            const TestApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                debugShowCheckedModeBanner: false,
+                home: Scaffold(
+                  backgroundColor: const Color(0xFFD32F2F),
+                  body: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'FLUTTER RENDER TEST',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 40,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Build label: $kLabel',
+                          style: const TextStyle(color: Colors.white, fontSize: 22),
+                        ),
+                        const SizedBox(height: 24),
+                        const CircularProgressIndicator(color: Colors.white),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+
+      - name: Build Windows (Release)
+        shell: bash
+        working-directory: render_test
+        run: flutter build windows --release --dart-define=BUILD_LABEL=${{ matrix.version }}
+
+      - name: Add VC++ runtime DLLs and version info
+        shell: bash
+        working-directory: render_test
+        run: |
+          OUT=build/windows/x64/runner/Release
+          for f in vcruntime140.dll vcruntime140_1.dll msvcp140.dll; do
+            cp "/c/Windows/System32/$f" "$OUT/" || echo "WARNING: could not copy $f"
+          done
+          flutter --version > "$OUT/FLUTTER_VERSION.txt"
+          ls -la "$OUT"
+
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-test-${{ matrix.version }}
+          path: render_test/build/windows/x64/runner/Release
