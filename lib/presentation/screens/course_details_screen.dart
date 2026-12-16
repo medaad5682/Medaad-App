@@ -55,7 +55,7 @@ class _CourseDetailsScreenState extends State<CourseDetailsScreen> {
   Future<void> _fetchDetails() async {
     try {
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/public/get-course-sales-details',
+        '$_baseUrl/api/windows/public/get-course-sales-details',
         queryParameters: {'courseCode': widget.courseCode},
       );
 

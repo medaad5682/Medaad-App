@@ -62,7 +62,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
     if (showLoader) setState(() => _isLoading = true);
     try {
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/secure/get-subject-content',
+        '$_baseUrl/api/windows/secure/get-subject-content',
         queryParameters: {'subjectId': widget.subjectId},
       );
 
@@ -207,7 +207,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
 
     try {
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/secure/get-video-id',
+        '$_baseUrl/api/windows/secure/get-video-id',
         queryParameters: {'lessonId': video['id'].toString()},
         options: Options(
           receiveTimeout: const Duration(minutes: 3),
@@ -277,7 +277,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
 
     try {
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/secure/get-stream-proxy',
+        '$_baseUrl/api/windows/secure/get-stream-proxy',
         queryParameters: {'lessonId': video['id'].toString()},
         options: Options(
           receiveTimeout: const Duration(minutes: 3),

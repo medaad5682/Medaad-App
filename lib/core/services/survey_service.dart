@@ -34,7 +34,7 @@ class SurveyService {
 
     try {
       final response = await ApiClient.instance.get(
-        '${ApiConstants.baseUrl}/api/student/surveys/pending',
+        '${ApiConstants.baseUrl}/api/windows/student/surveys/pending',
       );
 
       if (response.statusCode == 200 &&
@@ -65,7 +65,7 @@ class SurveyService {
     required List<SurveyAnswerDraft> answers,
   }) async {
     final response = await ApiClient.instance.post(
-      '${ApiConstants.baseUrl}/api/student/surveys/submit',
+      '${ApiConstants.baseUrl}/api/windows/student/surveys/submit',
       data: {
         'survey_id': surveyId,
         'answers': answers.map((a) => a.toJson()).toList(),

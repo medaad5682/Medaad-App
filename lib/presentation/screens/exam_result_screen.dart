@@ -72,7 +72,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
   Future<void> _fetchResults() async {
     try {
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/exams/get-results',
+        '$_baseUrl/api/windows/exams/get-results',
         queryParameters: {'attemptId': widget.attemptId},
       );
 
@@ -117,7 +117,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                 maxScale: 4.0,
                 child: CachedNetworkImage(
                   imageUrl:
-                      '$_baseUrl/api/exams/get-image?file_id=$imageFileId',
+                      '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                   httpHeaders: {
                     'Authorization': 'Bearer $_token',
                     'x-device-id': _deviceId ?? '',
@@ -264,7 +264,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                   borderRadius: BorderRadius.circular(12),
                   child: CachedNetworkImage(
                     imageUrl:
-                        '$_baseUrl/api/exams/get-image?file_id=$imageFileId',
+                        '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                     httpHeaders: {
                       'Authorization': 'Bearer $_token',
                       'x-device-id': _deviceId ?? '',
@@ -745,7 +745,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                               borderRadius: BorderRadius.circular(12),
                               child: CachedNetworkImage(
                                 imageUrl:
-                                    '$_baseUrl/api/exams/get-image?file_id=$imageFileId',
+                                    '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                                 httpHeaders: {
                                   'Authorization': 'Bearer $_token',
                                   'x-device-id': _deviceId ?? '',

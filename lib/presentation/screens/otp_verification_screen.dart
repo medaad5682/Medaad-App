@@ -79,7 +79,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
     try {
       final response = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/send-otp',
+        '$_baseUrl/api/windows/auth/send-otp',
         data: {
           'email': widget.email,
           'purpose': 'signup',
@@ -127,7 +127,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     try {
       // Step 1: confirm the OTP code and obtain a one-time verifyToken
       final verifyResponse = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/verify-otp',
+        '$_baseUrl/api/windows/auth/verify-otp',
         data: {'email': widget.email, 'code': code, 'purpose': 'signup'},
         options: Options(validateStatus: (status) => status! < 500),
       );
@@ -144,7 +144,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
       // Step 2: finish creating the account now that the email is confirmed
       final signupResponse = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/signup',
+        '$_baseUrl/api/windows/auth/signup',
         data: {
           ...widget.registrationData,
           'email': widget.email,

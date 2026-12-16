@@ -329,7 +329,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   // ───────────────────────── الصور ─────────────────────────
 
   String _imageUrl(String fileId) =>
-      '$_baseUrl/api/exams/get-image?file_id=${Uri.encodeQueryComponent(fileId)}';
+      '$_baseUrl/api/windows/exams/get-image?file_id=${Uri.encodeQueryComponent(fileId)}';
 
   /// يحمّل مسبقاً صور البطاقتين التاليتين لتظهر فوراً.
   void _prefetchUpcoming() {

@@ -212,7 +212,7 @@ class _RegisterScreenState extends State<RegisterScreen>
 
     try {
       final response = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/send-otp',
+        '$_baseUrl/api/windows/auth/send-otp',
         data: {
           'email': email,
           'purpose': 'signup',

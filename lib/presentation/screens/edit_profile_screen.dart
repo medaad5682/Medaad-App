@@ -102,7 +102,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         'username': _usernameController.text,
       };
 
-      const String endpoint = '${ApiConstants.baseUrl}/api/student/update-profile';
+      const String endpoint = '${ApiConstants.baseUrl}/api/windows/student/update-profile';
 
       // الاعتماد على ApiClient دون الحاجة لإرسال الهيدرز يدوياً
       final res = await ApiClient.instance.post(

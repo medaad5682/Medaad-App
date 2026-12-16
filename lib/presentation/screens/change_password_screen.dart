@@ -53,7 +53,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
 
       // 3. إرسال الطلب مع الاعتماد على ApiClient لحقن الـ Headers
       final res = await ApiClient.instance.post(
-        '$_baseUrl/api/student/change-password',
+        '$_baseUrl/api/windows/student/change-password',
         data: {
           'oldPassword': _oldPassController.text,
           'newPassword': _newPassController.text,

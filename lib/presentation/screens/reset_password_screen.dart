@@ -97,7 +97,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       // time (single field: username, phone, or email) — we reuse the
       // same identifier the user typed on the previous screen.
       final response = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/send-otp',
+        '$_baseUrl/api/windows/auth/send-otp',
         data: {
           'purpose': 'reset_password',
           'identifier': widget.identifier,
@@ -156,7 +156,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     try {
       // Step 1: confirm the OTP code and obtain a one-time verifyToken
       final verifyResponse = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/verify-otp',
+        '$_baseUrl/api/windows/auth/verify-otp',
         data: {
           'email': widget.email,
           'code': code,
@@ -177,7 +177,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
       // Step 2: finish resetting the password now that the code is confirmed
       final resetResponse = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/reset-password',
+        '$_baseUrl/api/windows/auth/reset-password',
         data: {
           'email': widget.email,
           'verifyToken': verifyToken,

@@ -170,7 +170,7 @@ class _LoginScreenState extends State<LoginScreen>
 
       // 2. إرسال الطلب للباك اند بالاعتماد كلياً على ApiClient (بدون هيدرز يدوية)
       final response = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/login',
+        '$_baseUrl/api/windows/auth/login',
         data: {
           'identifier': identifier,
           'password': password,
@@ -256,7 +256,7 @@ class _LoginScreenState extends State<LoginScreen>
       
       // الاعتماد على ApiClient مع تمرير x-user-id للضيف
       final response = await ApiClient.instance.get(
-        '$_baseUrl/api/public/get-app-init-data',
+        '$_baseUrl/api/windows/public/get-app-init-data',
         options: Options(headers: {
           'x-user-id': '0', // ✅ تمت إضافته لتوحيد منطق الزائر
         }),
@@ -298,7 +298,7 @@ class _LoginScreenState extends State<LoginScreen>
 
       // الاعتماد الكامل على ApiClient لحقن الهيدرز
       final response = await ApiClient.instance.get(
-        '$_baseUrl/api/public/get-app-init-data',
+        '$_baseUrl/api/windows/public/get-app-init-data',
       );
 
       if (response.statusCode == 200 && response.data['success'] == true) {

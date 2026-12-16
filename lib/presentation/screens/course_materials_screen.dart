@@ -55,7 +55,7 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
     try {
       // الاعتماد الكامل على ApiClient لحقن التوكن وباقي الهيدرز
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/public/get-course-sales-details',
+        '$_baseUrl/api/windows/public/get-course-sales-details',
         queryParameters: {'courseCode': widget.courseCode},
       );
 

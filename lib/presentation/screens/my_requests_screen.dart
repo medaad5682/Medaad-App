@@ -31,7 +31,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
     try {
       // ✅ تم الاعتماد على ApiClient دون الحاجة لجلب التوكن أو تمرير الهيدرز يدوياً
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/student/my-requests',
+        '$_baseUrl/api/windows/student/my-requests',
       );
 
       if (mounted) {

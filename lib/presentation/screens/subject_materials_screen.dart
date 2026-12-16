@@ -88,7 +88,7 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
   Future<void> _fetchContent() async {
     try {
       final res = await ApiClient.instance.get(
-        '$_baseUrl/api/secure/get-subject-content',
+        '$_baseUrl/api/windows/secure/get-subject-content',
         queryParameters: {'subjectId': widget.subjectId},
       );
 
@@ -252,7 +252,7 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
 
                         try {
                           final res = await ApiClient.instance.post(
-                            '$_baseUrl/api/student/submit-feedback',
+                            '$_baseUrl/api/windows/student/submit-feedback',
                             data: {
                               'chapter_id': chapterId,
                               'content': feedbackController.text.trim(),

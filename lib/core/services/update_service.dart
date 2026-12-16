@@ -30,7 +30,7 @@ class UpdateService {
 
   /// 🔗 رابط التحقق من التحديث (يتم سحبه الآن من الملف الموحد)
   final String _checkVersionUrl =
-      "${ApiConstants.baseUrl}/api/public/check-version";
+      "${ApiConstants.baseUrl}/api/windows/public/check-version";
 
   /// 🚀 فحص التحديث
   Future<UpdateResult> checkUpdate() async {

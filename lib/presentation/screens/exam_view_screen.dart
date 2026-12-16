@@ -116,7 +116,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
 
 
       final res = await ApiClient.instance.post(
-        '$_baseUrl/api/exams/start-attempt',
+        '$_baseUrl/api/windows/exams/start-attempt',
         data: {'examId': widget.examId, 'studentName': name},
       );
 
@@ -247,7 +247,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
       });
 
       final res = await ApiClient.instance.post(
-        '$_baseUrl/api/exams/submit-attempt',
+        '$_baseUrl/api/windows/exams/submit-attempt',
         data: {
           'attemptId': _attemptId,
           'answers': combinedAnswers,
@@ -689,7 +689,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                         GestureDetector(
                           onTap: () {
                             final imageUrl =
-                                '$_baseUrl/api/exams/get-image?file_id=$imageFileId';
+                                '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId';
                             _showZoomableImage(imageUrl);
                           },
                           child: Container(
@@ -707,7 +707,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                                   borderRadius: BorderRadius.circular(16),
                                   child: CachedNetworkImage(
                                     imageUrl:
-                                        '$_baseUrl/api/exams/get-image?file_id=$imageFileId',
+                                        '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                                     httpHeaders: {
                                       'Authorization': 'Bearer $_token',
                                       'x-device-id': _deviceId ?? '',

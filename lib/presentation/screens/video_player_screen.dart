@@ -723,7 +723,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     try {
       final res = await ApiClient.instance.get(
-        '${ApiConstants.baseUrl}/api/secure/get-video-id',
+        '${ApiConstants.baseUrl}/api/windows/secure/get-video-id',
         queryParameters: {'lessonId': lessonId},
         options: Options(
           receiveTimeout: const Duration(seconds: 20),

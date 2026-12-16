@@ -59,7 +59,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
     try {
       final response = await ApiClient.instance.post(
-        '$_baseUrl/api/auth/send-otp',
+        '$_baseUrl/api/windows/auth/send-otp',
         data: {
           'purpose': 'reset_password',
           'identifier': identifier,

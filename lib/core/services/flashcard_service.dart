@@ -115,7 +115,7 @@ class FlashcardService {
 
     try {
       final res = await ApiClient.instance.get(
-        '${ApiConstants.baseUrl}/api/flashcards/get-deck',
+        '${ApiConstants.baseUrl}/api/windows/flashcards/get-deck',
         queryParameters: {'deckId': deckId},
       );
       final data = res.data;

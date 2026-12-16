@@ -346,7 +346,7 @@ class _SplashScreenState extends State<SplashScreen>
     try {
       // الاعتماد على ApiClient دون حقن الهيدرز يدوياً باستثناء الهيدرز الخاصة بهذه العملية
       final response = await ApiClient.instance.get(
-        '$_baseUrl/api/public/get-app-init-data',
+        '$_baseUrl/api/windows/public/get-app-init-data',
         options: Options(
           headers: {
             'x-user-id': '0', // للزائر (Guest)
@@ -421,7 +421,7 @@ class _SplashScreenState extends State<SplashScreen>
     try {
       // الاعتماد الكامل على ApiClient لحقن الهيدرز والتوكنز بشكل مركزي
       final response = await ApiClient.instance.get(
-        '$_baseUrl/api/public/get-app-init-data',
+        '$_baseUrl/api/windows/public/get-app-init-data',
         options: Options(
           receiveTimeout: const Duration(seconds: 10),
         ),

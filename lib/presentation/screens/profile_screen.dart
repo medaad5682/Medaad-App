@@ -105,7 +105,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (token != null) {
         // استدعاء API الحذف بالاعتماد على ApiClient
         await ApiClient.instance.delete(
-          '$_baseUrl/api/student/delete-account',
+          '$_baseUrl/api/windows/student/delete-account',
           options: Options(
             validateStatus: (status) => status! < 500,
           ),
@@ -156,7 +156,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         try {
           // استدعاء API تسجيل الخروج بالاعتماد على ApiClient
           await ApiClient.instance.post(
-            '$_baseUrl/api/auth/logout',
+            '$_baseUrl/api/windows/auth/logout',
             options: Options(
               validateStatus: (status) => status! < 500,
               sendTimeout: const Duration(seconds: 3),
