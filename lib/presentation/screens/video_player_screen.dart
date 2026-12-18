@@ -1349,7 +1349,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                       // exactly when controlsTheme is non-null.
                       normal: controlsTheme!,
                       fullscreen: controlsTheme,
-                      child: Video(controller: _controller, fit: BoxFit.contain),
+                      child: Video(
+  controller: _controller,
+  fit: BoxFit.contain,
+  controls: MaterialVideoControls,
+),
                     ),
                   ),
                 ),
