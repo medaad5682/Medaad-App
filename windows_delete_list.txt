@@ -1,0 +1,10 @@
+# ملفات Dart غير مستخدمة (لا يستوردها أي ملف)
+lib/presentation/widgets/chapter_accordion.dart
+lib/data/mock_data.dart
+lib/data/models/app_version_model.dart
+# ملفات إعداد/بناء خاصة بالموبايل فقط
+firebase.json
+flutter_launcher_icons.yaml
+.github/workflows/Android_OBB.yml
+.github/workflows/android_build.yml
+.github/workflows/build-ios-app.yml
