@@ -1,8 +1,4 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
-import 'package:flutter/widgets.dart';
-import 'package:flutter/services.dart' show MethodChannel, MethodCall;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'crash_reporter.dart'; // 🪟 بديل Crashlytics (يرسل للسيرفر)
 import 'package:hive_flutter/hive_flutter.dart';
@@ -20,219 +16,9 @@ class StorageKeyUnavailableException implements Exception {
   String toString() => 'StorageKeyUnavailableException: $message';
 }
 
-/// ✅ [FIX] بوابة تمنع أي محاولة لمس Keychain/Keystore قبل أن يكون
-/// التطبيق مؤكداً "نشطاً" فعلياً: الإطار الأول رُسم بالفعل *و* حالة دورة
-/// الحياة resumed. هذان الشرطان معاً هما بالضبط ما تحتاجه iOS لضمان أن
-/// طبقة حماية البيانات (Data Protection) انتهت من فك قفل الـ Keychain —
-/// معالجة الأعراض بإعادة المحاولة (كما في `_readKeyWithRetry`) كانت تقلل
-/// الاحتمال فقط، بينما هذه البوابة تمنع السباق الزمني من الأساس بدل
-/// إعادة محاولة تلو الأخرى أثناء حدوثه.
-///
-/// أي مسار لا يمر إطلاقاً بواجهة مستخدم (مثال: معالج إشعارات الخلفية
-/// المعزول `_firebaseMessagingBackgroundHandler`) لن يصل أبداً لحالة
-/// resumed — لذا هناك مهلة زمنية قصوى (5 ثوانٍ) نتجاوزها بعدها ونكمل
-/// عبر منطق إعادة المحاولة الحالي بدل تعليق الـ isolate للأبد.
-class _AppReadyGate with WidgetsBindingObserver {
-  _AppReadyGate._();
-  static final _AppReadyGate instance = _AppReadyGate._();
-
-  // ✅ [FIX -25308] القناة الأصلية المقابلة لـ setupDataProtectionChannel()
-  // في ios/Runner/AppDelegate.swift. تعكس الإشارة الحقيقية من iOS —
-  // UIApplication.isProtectedDataAvailable /
-  // protectedDataDidBecomeAvailableNotification — بدل الاعتماد فقط على
-  // AppLifecycleState.resumed كتقريب لها. resumed يعني "الواجهة نشطة من
-  // منظور UIKit"، وهو ليس نفس لحظة "iOS انتهى فعلاً من فك قفل طبقة حماية
-  // البيانات التي يعتمد عليها Keychain" — وهذا الفارق الزمني الدقيق هو ما
-  // كان لا يزال ينتج -25308 حتى بعد شرط resumed + firstFrameRasterized.
-  static const MethodChannel _dataProtectionChannel =
-      MethodChannel('medaad.app.com/data_protection');
-
-  bool _ready = false;
-  bool _observing = false;
-  Completer<void> _completer = Completer<void>();
-
-  // null = لم تصل نتيجة الاستعلام الأصلي بعد. على أندرويد لا ينطبق هذا
-  // المفهوم إطلاقاً (Keystore لا يعرف -25308)، فتُضبط true فوراً بلا أي
-  // استدعاء عبر القناة.
-  bool? _protectedDataAvailable;
-
-  Future<void> waitUntilReady() {
-    if (_ready) return Future.value();
-    _ensureObserving();
-    // ✅ [FIX -25308] رُفعت من 5 إلى 10 ثوانٍ. الرقم القديم (5s) كان
-    // معايَراً فقط على "متى يصل Flutter لحالة resumed"، وليس له أي علاقة
-    // بزمن فك قفل Data Protection الفعلي. بعد إضافة الإشارة الحقيقية من
-    // iOS (isProtectedDataAvailable/onProtectedDataAvailable)، الشرط الآن
-    // ينتظر تلك الإشارة الفعلية أيضاً — فمهلة أطول قليلاً تقلل احتمال
-    // انتهاء الوقت قبل وصولها على الأجهزة الأبطأ، مع بقاء حد أقصى معقول
-    // لمسار الـ isolate المعزول (معالج إشعارات الخلفية) الذي لن يصل أبداً
-    // لحالة resumed.
-    return _completer.future.timeout(
-      const Duration(seconds: 10),
-      onTimeout: () {},
-    );
-  }
-
-  void _ensureObserving() {
-    if (_observing) return;
-    _observing = true;
-    WidgetsBinding.instance.addObserver(this);
-
-    if (Platform.isIOS) {
-      // ✅ نستمع لإشعار "أصبحت البيانات المحمية متاحة" القادم من
-      // AppDelegate.swift — هذا يغطي حالة أن يكون الفحص المتزامن أدناه
-      // قد أعاد false مبكراً، فتصل الإشارة الصحيحة لاحقاً بلا أي polling.
-      _dataProtectionChannel.setMethodCallHandler(_onNativeCall);
-      // فحص متزامن فوري: قد تكون البيانات المحمية متاحة بالفعل بحلول أول
-      // استدعاء لهذه الدالة (مثال: التطبيق يعمل فعلاً ثم تُستدعى
-      // openBox() لاحقاً من شاشة أخرى).
-      _dataProtectionChannel
-          .invokeMethod<bool>('isProtectedDataAvailable')
-          .then((available) {
-        _protectedDataAvailable = available ?? false;
-        _checkAndSignal();
-      }).catchError((_) {
-        // فشل الاستعلام نفسه (نادر جداً، مثال: القناة غير جاهزة بعد) —
-        // لا نحجب الجاهزية بسببه؛ يبقى null ونعتمد على الإشعار القادم أو
-        // انتهاء مهلة الـ 5 ثوانٍ أدناه كما كان الحال سابقاً.
-      });
-    } else {
-      _protectedDataAvailable = true;
-    }
-
-    // قد يكون الإطار الأول قد رُسم بالفعل وحالة دورة الحياة resumed
-    // فعلاً بحلول أول استدعاء لهذه الدالة (مثال: مستخدم فتح شاشة تستدعي
-    // openBox() بعد أن كان التطبيق يعمل بالفعل) — نتحقق فوراً بدل انتظار
-    // إطار جديد لن يأتي.
-    _checkAndSignal();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkAndSignal());
-  }
-
-  Future<void> _onNativeCall(MethodCall call) async {
-    if (call.method == 'onProtectedDataAvailable') {
-      _protectedDataAvailable = true;
-      _checkAndSignal();
-    }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) => _checkAndSignal();
-
-  void _checkAndSignal() {
-    if (_ready) return;
-    // ✅ [FIX -25308] الاعتماد الآن فقط على _protectedDataAvailable == true
-    // (الإشارة الحقيقية من iOS نفسه عبر isProtectedDataAvailable /
-    // onProtectedDataAvailable). أُسقطت شرطا resumed و firstFrameRasterized
-    // لأنهما مجرد تقريب من Flutter لحالة الواجهة، وليسا مؤشراً موثوقاً على
-    // اكتمال فك قفل Data Protection فعلياً على iOS — وقد يتأخران عن أو
-    // يسبقان الإشارة الحقيقية دون داعٍ.
-    if (_protectedDataAvailable == true) {
-      _ready = true;
-      if (!_completer.isCompleted) _completer.complete();
-      WidgetsBinding.instance.removeObserver(this);
-      if (Platform.isIOS) {
-        _dataProtectionChannel.setMethodCallHandler(null);
-      }
-    }
-  }
-}
-
 class StorageService {
-  // ✅ [FIX] واجهة عامة تسمح لأي خدمة أخرى تلمس Keychain/Keystore
-  // (EncryptionHelper لمفتاح app_master_key، FileCryptoService لمفتاح
-  // docs_chacha_key...) بإعادة استخدام نفس حماية "-25308" المطبّقة هنا على
-  // hive_key، بدل أن يقرأ كل مفتاح Keychain مباشرة وبإعدادات افتراضية
-  // متسرّعة (accessibility الافتراضي whenUnlocked + بلا انتظار _AppReadyGate
-  // + بلا إعادة محاولة) — وهو تحديداً نمط الاستدعاء الذي كان لا يزال ينتج
-  // كراش "Fatal Exception" حقيقي عبر EncryptionHelper.init() حتى بعد أن
-  // أُصلحت هذه المشكلة لمفتاح hive_key فقط.
-  static Future<void> waitUntilAppReady() =>
-      _AppReadyGate.instance.waitUntilReady();
-
-  /// قراءة آمنة عامة لأي مفتاح Keychain/Keystore (وليس hive_key فقط):
-  /// تنتظر جهوزية التطبيق فعلياً ثم تعيد المحاولة 3 مرات بنفس نمط
-  /// `_readKeyWithRetry` أعلاه. تستخدم افتراضياً نفس صنف الحماية الآمن
-  /// (first_unlock_this_device) عبر [storage]، أو مثيلاً مخصصاً إن مُرِّر.
-  static Future<String?> readSecureValueSafely(
-    String key, {
-    FlutterSecureStorage? storage,
-  }) async {
-    await waitUntilAppReady();
-    final s = storage ?? _secureStorage;
-    const attempts = 3;
-    for (var i = 0; i < attempts; i++) {
-      try {
-        final value = await s.read(key: key);
-        if (value != null) return value;
-        return null;
-      } catch (_) {
-        if (i < attempts - 1) {
-          await Future.delayed(Duration(milliseconds: 300 * (i + 1)));
-        }
-      }
-    }
-    return null;
-  }
-
-  /// كتابة آمنة عامة، بنفس فلسفة `_writeKeyWithRetry` أعلاه.
-  static Future<bool> writeSecureValueSafely(
-    String key,
-    String value, {
-    FlutterSecureStorage? storage,
-  }) async {
-    await waitUntilAppReady();
-    final s = storage ?? _secureStorage;
-    const attempts = 3;
-    for (var i = 0; i < attempts; i++) {
-      try {
-        await s.write(key: key, value: value);
-        return true;
-      } catch (_) {
-        if (i < attempts - 1) {
-          await Future.delayed(Duration(milliseconds: 300 * (i + 1)));
-        }
-      }
-    }
-    return false;
-  }
-
-  // ✅ [FIX - جذر مشكلة "شاشة تسجيل الدخول تظهر بدون سبب على iOS"]
-  // النسخة القديمة كانت بلا iOptions صريحة، أي أنها تستخدم افتراضياً على
-  // iOS صنف الحماية kSecAttrAccessibleWhenUnlocked: "مقروء فقط إن كان
-  // الجهاز مفتوحاً الآن هذه اللحظة بالذات". هذا الصنف معروف بأنه يفشل
-  // بشكل متقطع (errSecInteractionNotAllowed / OSStatus -25308) في لحظات
-  // طبيعية جداً: إطلاق بارد فور فتح القفل، عودة من الخلفية أثناء استكمال
-  // iOS لتفعيل الـ scene، أو تشغيل الكود مبكراً جداً في main() قبل أن
-  // يُعلن التطبيق نشطاً بالكامل. هذا سباق زمني بين "الجهاز يبدو مفتوحاً
-  // للمستخدم" و"طبقة حماية البيانات انتهت فعلياً من تحديث حالتها" — وهو
-  // السبب الجذري وراء وصول بعض مستخدمي iOS لشاشة تسجيل الدخول رغم كونهم
-  // مسجّلين دخول فعلياً، بينما هذا لا يحدث إطلاقاً إن أعادوا فتح التطبيق
-  // بعد إغلاقه مباشرة (لا سباق زمني في تلك الحالة).
-  //
-  // الحل: first_unlock_this_device يجعل العنصر قابلاً للقراءة بمجرد فتح
-  // قفل الجهاز مرة واحدة منذ الإقلاع، ويبقى كذلك لبقية دورة الإقلاع تلك —
-  // بلا تقيّد بلحظة "مفتوح الآن بالضبط". يبقى مقصوراً على هذا الجهاز فقط
-  // (ThisDeviceOnly)، فلا يُستعاد عبر نسخة iCloud احتياطية على جهاز آخر —
-  // نفس مستوى الحماية الحالي فعلياً، لكن بدون السباق الزمني.
-  static const _secureStorage = FlutterSecureStorage(
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock_this_device,
-    ),
-  );
-
-  // ✅ [FIX] مثيل "قديم" بإعدادات افتراضية بلا iOptions صريحة — تطابق
-  // تماماً الإعدادات التي كُتب بها عنصر hive_key لدى كل قاعدة المستخدمين
-  // الحالية قبل هذا التحديث. تغيير iOptions على مثيل FlutterSecureStorage
-  // لا يُرحّل تلقائياً عنصراً مكتوباً مسبقاً بصنف حماية مختلف؛ والقراءة
-  // بالمثيل الجديد قد تُرجع null لعنصر موجود فعلياً بصنف قديم (حالة
-  // موثّقة في مكتبة flutter_secure_storage عند تغيير accessibility لقاعدة
-  // مستخدمين قائمة بالفعل). هذا المثيل يُستخدم فقط كمسار احتياطي أثناء
-  // الترحيل، وليس للاستخدام العادي.
-  static const _secureStorageLegacy = FlutterSecureStorage();
-
-  // ✅ [FIX] علم دائم يمنع إعادة محاولة الترحيل في كل قراءة بعد نجاحه مرة.
-  static const String _kAccessibilityMigratedFlag =
-      'storage_service_keychain_migrated_v1';
+  // مخزن المفاتيح الآمن (على Windows: Credential Locker / DPAPI).
+  static const _secureStorage = FlutterSecureStorage();
 
   static List<int>? _encryptionKey;
 
@@ -286,20 +72,8 @@ class StorageService {
     const attempts = 3;
     for (var i = 0; i < attempts; i++) {
       try {
-        // نحاول أولاً بالمثيل الجديد (first_unlock_this_device). ينجح
-        // مباشرة للتثبيتات الجديدة، ولأي مستخدم سبق ترحيله بنجاح.
         final value = await _secureStorage.read(key: 'hive_key');
         if (value != null) return value;
-
-        // ✅ [FIX] لم نجد شيئاً بالمثيل الجديد — هذا لا يعني بالضرورة "لا
-        // يوجد مفتاح إطلاقاً"، فقد يكون العنصر لا يزال مكتوباً بصنف
-        // الحماية القديم لمستخدم حالي لم يُرحَّل بعد. نتحقق صراحة بالمثيل
-        // القديم قبل أن نستنتج غياب المفتاح.
-        final legacyValue = await _secureStorageLegacy.read(key: 'hive_key');
-        if (legacyValue != null) {
-          await _migrateAccessibilityIfNeeded(legacyValue);
-          return legacyValue;
-        }
       } catch (_) {
         // نتجاهل ونعيد المحاولة أدناه؛ الفشل الأخير فقط هو ما سيُعتمد عليه
       }
@@ -308,35 +82,6 @@ class StorageService {
       }
     }
     return null;
-  }
-
-  /// ✅ [FIX] يُرحّل عنصر hive_key من صنف الحماية القديم (WhenUnlocked
-  /// الافتراضي) إلى first_unlock_this_device، مرة واحدة فقط لكل جهاز.
-  ///
-  /// بالترتيب: (1) يكتب القيمة عبر المثيل الجديد، (2) يتحقق بإعادة قراءتها
-  /// فعلياً من نفس المثيل الجديد قبل تصديق نجاح الكتابة، (3) لا يحذف
-  /// العنصر القديم ولا يضبط علم "تم الترحيل" إلا بعد نجاح ذلك التحقق.
-  /// هذا الترتيب مقصود: إن فشلت الكتابة أو التحقق لأي سبب، يبقى العنصر
-  /// القديم سليماً كما هو ونعيد محاولة الترحيل تلقائياً في القراءة
-  /// الناجحة التالية — لا يوجد أي احتمال لفقدان المفتاح أثناء الترحيل.
-  static Future<void> _migrateAccessibilityIfNeeded(String value) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(_kAccessibilityMigratedFlag) ?? false) return;
-
-    try {
-      await _secureStorage.write(key: 'hive_key', value: value);
-      final verify = await _secureStorage.read(key: 'hive_key');
-      if (verify == value) {
-        // نجحت الكتابة والتحقق تحت صنف الحماية الجديد — الآن فقط يمكن
-        // حذف النسخة القديمة بأمان.
-        await _secureStorageLegacy.delete(key: 'hive_key');
-        await prefs.setBool(_kAccessibilityMigratedFlag, true);
-      }
-      // إن لم يتطابق التحقق (نادر جداً)، لا نغيّر شيئاً — العنصر القديم
-      // ما زال موجوداً وسيُعتمد عليه حتى تنجح محاولة ترحيل لاحقة.
-    } catch (_) {
-      // فشل الكتابة/التحقق غير مؤذٍ هنا: العنصر القديم لم يُمس بعد.
-    }
   }
 
   /// ✅ [FIX] نفس فلسفة `_readKeyWithRetry` تماماً، لكن للكتابة. كتابة أول
@@ -375,11 +120,6 @@ class StorageService {
   /// قراءته الآن" عبر علم دائم في shared_preferences، ولا نقوم أبداً
   /// بالكتابة فوق مفتاح موجود مسبقاً.
   static Future<List<int>> _resolveKey() async {
-    // ✅ [FIX] لا نلمس Keychain/Keystore إطلاقاً قبل أن يكون التطبيق نشطاً
-    // فعلاً — هذا هو الإصلاح الجذري لسباق -25308، وليس مجرد إعادة محاولة
-    // خلاله. راجع توثيق _AppReadyGate أعلاه.
-    await _AppReadyGate.instance.waitUntilReady();
-
     final prefs = await SharedPreferences.getInstance();
     final bool keyProvisionedBefore = prefs.getBool(_kKeyProvisionedFlag) ?? false;
 
