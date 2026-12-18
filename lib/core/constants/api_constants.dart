@@ -1,5 +1,5 @@
 class ApiConstants {
-  static const String baseUrl = "https://medaad.online";
+  static const String baseUrl = "https://courses.medaad.online";
 
   /// 🪟 نسخة Windows بتنادي فقط على /api/windows/... — endpoints منفصلة
   /// تمامًا عن endpoints الموبايل، وبـ authHelperWindows منفصل في الباك إند
