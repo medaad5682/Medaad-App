@@ -33,11 +33,7 @@ class SurveyQuestionModel {
       isRequired: json['is_required'] ?? true,
     );
   }
-
-  bool get isMcqSingle => questionType == 'mcq_single';
-  bool get isMcqMultiple => questionType == 'mcq_multiple';
   bool get isWritten => questionType == 'written';
-  bool get isRating => questionType == 'rating';
 }
 
 class SurveyModel {

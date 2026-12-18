@@ -52,9 +52,6 @@ class FlashcardModel {
         'back_image_file_id': backImageFileId,
         'sort_order': sortOrder,
       };
-
-  bool get hasFrontImage => frontImageFileId != null;
-  bool get hasBackImage => backImageFileId != null;
 }
 
 class FlashcardDeckModel {
