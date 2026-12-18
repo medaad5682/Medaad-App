@@ -47,9 +47,6 @@ class VideoProgressService {
   ///   native: NativeVideoPlayerScreen + النافذة العائمة (تابعة له)
   ///   yt:     YoutubePlayerScreen
   static String mediaKitKey(String lessonId) => 'mk:$lessonId';
-  static String nativeKey(String lessonId) => 'native:$lessonId';
-  static String youtubeKey(String videoId) => 'yt:$videoId';
-
   Box? _box;
   final Map<String, _ProgressEntry> _memory = {};
   final Map<String, DateTime> _lastWrite = {};

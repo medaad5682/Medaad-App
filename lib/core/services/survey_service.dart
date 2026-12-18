@@ -24,8 +24,6 @@ class SurveyService {
   /// إعادة عرضها فوراً، مع السماح بإعادة عرضها بعد إعادة فتح التطبيق.
   static final Set<int> _skippedThisSession = {};
 
-  static bool get alreadyCheckedThisSession => _checkedThisSession;
-
   /// يُستدعى مرة واحدة تقريباً عند دخول المستخدم للشاشة الرئيسية.
   /// يرجّع null لو مفيش استبيان مناسب للعرض الآن.
   static Future<SurveyModel?> fetchPendingSurveyIfNeeded() async {
@@ -52,12 +50,6 @@ class SurveyService {
 
   static void markSkippedThisSession(int surveyId) {
     _skippedThisSession.add(surveyId);
-  }
-
-  /// يُستدعى عند تسجيل الخروج حتى تُعاد كل الفحوصات عند الدخول مرة أخرى.
-  static void resetSession() {
-    _checkedThisSession = false;
-    _skippedThisSession.clear();
   }
 
   static Future<bool> submitSurvey({

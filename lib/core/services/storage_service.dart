@@ -346,11 +346,6 @@ class StorageService {
     await box.put('user_phone_watermark', phone);
   }
 
-  static Future<String?> getUserPhone() async {
-    final box = await openBox('auth_box');
-    return box.get('user_phone_watermark');
-  }
-
   // 2. حفظ واسترجاع معلومات التواصل (واتساب / تليجرام - وصول سريع)
   static Future<void> saveContactInfo({required String whatsapp, required String telegram}) async {
     final box = await openBox('settings_box');
@@ -364,19 +359,5 @@ class StorageService {
       'whatsapp': box.get('contact_whatsapp'),
       'telegram': box.get('contact_telegram'),
     };
-  }
-
-  // 3. حفظ واسترجاع كامل بيانات التطبيق (Init Data)
-  static const String _keyFullAppInitData = 'full_app_init_data';
-
-  static Future<void> saveFullAppInitData(Map<String, dynamic> data) async {
-    final box = await openBox('app_cache');
-    await box.put(_keyFullAppInitData, data);
-  }
-
-  // ✅ التعديل هنا: إرجاع dynamic لتجنب مشاكل Casting مع Hive
-  static Future<dynamic> getFullAppInitData() async {
-    final box = await openBox('app_cache');
-    return box.get(_keyFullAppInitData);
   }
 }

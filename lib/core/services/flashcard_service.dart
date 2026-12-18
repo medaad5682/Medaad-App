@@ -88,12 +88,6 @@ class FlashcardService {
     } catch (_) {}
   }
 
-  /// هل المجموعة مخزّنة ومحدّثة (تطابق updated_at)؟ مفيد لإظهار علامة «متاحة بدون إنترنت».
-  static Future<bool> isCachedAndFresh(int deckId, String? serverUpdatedAt) async {
-    final cached = await getCachedDeck(deckId);
-    return cached != null && serverUpdatedAt != null && cached.updatedAt == serverUpdatedAt;
-  }
-
   // ───────────────────────── التحميل ─────────────────────────
 
   /// [serverUpdatedAt]: قيمة updated_at من قائمة المادة (FlashcardDeckSummary.updatedAt) إن توفرت.

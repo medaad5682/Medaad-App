@@ -26,13 +26,6 @@ class WatermarkRepository {
   final Map<String, WatermarkConfig> _memory = {};
   final Map<String, String> _lastWritten = {};
 
-  /// يمسح نسخة الذاكرة فقط (الكاش المحفوظ في Hive يبقى) — يحاكي إعادة تشغيل
-  /// التطبيق في الاختبارات، ويصلح للاستدعاء عند تسجيل الخروج.
-  void resetMemoryCache() {
-    _memory.clear();
-    _lastWritten.clear();
-  }
-
   String? _key(dynamic subjectId) {
     final s = subjectId?.toString().trim();
     if (s == null || s.isEmpty || s == 'null') return null;

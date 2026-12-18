@@ -272,12 +272,6 @@ class AppState {
   // 🟢 Getters مساعدة للتحقق من الصلاحيات بسرعة
   // ============================================================
 
-  // هل المستخدم معلم؟
-  bool get isTeacher => userData?['role'] == 'teacher';
-
-  // هل المستخدم طالب؟
-  bool get isStudent => userData?['role'] == 'student';
-
   // هل المستخدم مسجل دخول (سواء كعضو أو ضيف)؟
   bool get isLoggedIn => userData != null || isGuest;
 
@@ -322,19 +316,6 @@ class AppState {
     isGuest = false; // تأكيد أنه ليس ضيفاً
   }
 
-  // ✅ ضبط حالة الضيف (تستخدم عند الدخول كزائر)
-  void setGuest(bool value) {
-    isGuest = value;
-    if (value) {
-      userData = null;
-      myLibrary = [];
-      myCourseIds = [];
-      mySubjectIds = [];
-      courseAccessExpiry = {}; // ⏳ [Feature B]
-      subjectAccessExpiry = {}; // ⏳ [Feature B]
-    }
-  }
-
   // 🔥 دالة مساعدة سحرية لتحويل البيانات القادمة من Hive بأمان
   // تحول أي Map<dynamic, dynamic> إلى Map<String, dynamic> لتجنب أخطاء النوع
   Map<String, dynamic> _makeSafeMap(dynamic data) {
@@ -349,37 +330,6 @@ class AppState {
     } catch (_) {
       return {};
     }
-  }
-
-  // ============================================================
-  // 🔍 دالة مساعدة لاستخراج جميع المواد التي يمتلكها الطالب 
-  // (سواء كان يمتلك الكورس كاملاً أو المادة منفردة)
-  // ============================================================
-  List<String> _getAllAuthorizedSubjectIds() {
-    Set<String> authorizedSubjects = {};
-
-    void collectFrom(Map item) {
-      if (item['owned_subjects'] != null) {
-        for (var sub in item['owned_subjects']) {
-          if (sub['id'] != null) {
-            authorizedSubjects.add(sub['id'].toString());
-          }
-        }
-      }
-    }
-
-    for (var item in myLibrary) {
-      // 📦 مجلد الباقة لا يحمل owned_subjects على مستواه هو، بل داخل كل
-      // كورس مُجمّع تحته - يجب النزول لمستوى الكورسات لجمعها كلها.
-      if (item['type'] == 'package' && item['courses'] is List) {
-        for (var course in item['courses']) {
-          if (course is Map) collectFrom(course);
-        }
-      } else {
-        collectFrom(item);
-      }
-    }
-    return authorizedSubjects.toList();
   }
 
   // تحديث البيانات القادمة من الـ API (Init Data) أو الذاكرة المحلية
