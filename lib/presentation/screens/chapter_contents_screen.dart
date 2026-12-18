@@ -102,100 +102,33 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
   // 1. منطق المشاهدة (Watch Logic) واختيار المشغل
   // ===========================================================================
 
-  void _showPlayerSelectionDialog(Map<String, dynamic> video) {
-    final bool hasYoutubeId = video['hasId'] == true || 
-        (video['youtube_video_id'] != null && video['youtube_video_id'].toString().isNotEmpty);
-    
+  // ▶️ تشغيل مباشر: مشغل واحد فقط بدون قائمة اختيار.
+  // يُستخدم أول مشغل مفعّل (حسب الترتيب في لوحة التحكم)، ويُستبعد مشغل YouTube
+  // لأنه غير متاح على Windows.
+  void _playVideoDirectly(Map<String, dynamic> video) {
+    final bool hasYoutubeId = video['hasId'] == true ||
+        (video['youtube_video_id'] != null &&
+            video['youtube_video_id'].toString().isNotEmpty);
+
     final settings = PlayerSettings.fromJson(widget.playerSettings);
-    final players = settings.getSortedEnabledPlayers(hasYoutubeId);
+    final players = settings
+        .getSortedEnabledPlayers(hasYoutubeId)
+        .where((p) => p.engine != PlayerEngine.youtube)
+        .toList();
 
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.backgroundSecondary,
-      // ✅ isScrollControlled: true يتيح للـ bottom sheet أن يشغل حتى 80%
-      // من الشاشة بدلاً من النصف الافتراضي، مما يمنع الـ overflow عند 3+ مشغلات.
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) {
-        return Container(
-          // ✅ تحديد ارتفاع أقصى لمنع تجاوز حدود الشاشة
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.80,
-          ),
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            // ✅ padding إضافي أسفل الـ sheet لتجنب تداخل لوحة المفاتيح
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                AppLocalizations.of(context)!.selectPlayerTitle,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.0,
-                ),
-              ),
-              const SizedBox(height: 24),
-              if (players.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Text(AppLocalizations.of(context)!.noActivePlayersAvailable, style: const TextStyle(color: Colors.white54)),
-                )
-              else
-                // ✅ Flexible + SingleChildScrollView: يمنع الـ overflow ويتيح
-                // التمرير عند وجود أكثر من 3 مشغلات في القائمة.
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: players.map((player) {
-                        IconData icon = LucideIcons.playCircle;
-                        if (player.engine == PlayerEngine.explodeDirect) icon = LucideIcons.rocket;
-                        if (player.engine == PlayerEngine.bunnyHls) icon = LucideIcons.server;
-                        if (player.engine == PlayerEngine.bunnyNative) icon = LucideIcons.shieldCheck;
-                        if (player.engine == PlayerEngine.youtube) icon = LucideIcons.playSquare;
+    if (players.isEmpty) {
+      _showErrorSnackBar(AppLocalizations.of(context)!.noActivePlayersAvailable);
+      return;
+    }
 
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 16.0),
-                          child: _buildOptionTile(
-                            icon: icon,
-                            title: player.name,
-                            subtitle: player.description,
-                            onTap: () {
-                              Navigator.pop(context);
-                              if (player.engine == PlayerEngine.youtube) {
-                                // 🪟 مشغل YouTube (WebView) غير متاح على Windows
-                                _showErrorSnackBar(
-                                    WindowsTexts.youtubeUnavailable(this.context));
-                              } else if (player.engine ==
-                                  PlayerEngine.explodeDirect) {
-                                _fetchAndPlayWithExplode(video);
-                              } else {
-                                // bunny_hls / bunny_native: نفس نقطة get-video-id،
-                                // ويُعرضان عبر media_kit (VideoPlayerScreen).
-                                _fetchAndPlayVideo(video,
-                                    engine: PlayerEngine.bunnyHls);
-                              }
-                            },
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
+    final player = players.first;
+    if (player.engine == PlayerEngine.explodeDirect) {
+      _fetchAndPlayWithExplode(video);
+    } else {
+      // bunny_hls / bunny_native: نفس نقطة get-video-id،
+      // ويُعرضان عبر media_kit (VideoPlayerScreen).
+      _fetchAndPlayVideo(video, engine: PlayerEngine.bunnyHls);
+    }
   }
 
   Future<void> _fetchAndPlayVideo(Map<String, dynamic> video, {required String engine}) async {
@@ -626,7 +559,7 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
                       child: _buildActionButton(
                         AppLocalizations.of(context)!.watchNowButton,
                         AppColors.accentYellow,
-                        () => _showPlayerSelectionDialog(video),
+                        () => _playVideoDirectly(video),
                       ),
                     ),
 
@@ -735,49 +668,6 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
   }
 
   // --- Widgets مساعدة ---
-
-  Widget _buildOptionTile(
-      {required IconData icon,
-      required String title,
-      required String subtitle,
-      required VoidCallback onTap}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppColors.backgroundPrimary,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.textSecondary.withOpacity(0.1)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: AppColors.accentYellow, size: 32),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title,
-                      style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 4),
-                  Text(subtitle,
-                      style: TextStyle(
-                          color: AppColors.textSecondary.withOpacity(0.5),
-                          fontSize: 10)),
-                ],
-              ),
-            ),
-            DirectionalFlip(child: Icon(LucideIcons.chevronRight,
-                color: AppColors.textSecondary.withOpacity(0.6), size: 18)),
-          ],
-        ),
-      ),
-    );
-  }
 
   Widget _buildActionButton(String label, Color color, VoidCallback onTap) {
     return Material(
