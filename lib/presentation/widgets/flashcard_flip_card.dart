@@ -60,8 +60,6 @@ class FlashcardFlipCardState extends State<FlashcardFlipCard> with TickerProvide
   double _moveTo = 0;
   VoidCallback? _moveDone;
 
-  bool get isFlipped => _flipped;
-
   @override
   void initState() {
     super.initState();
