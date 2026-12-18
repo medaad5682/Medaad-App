@@ -747,35 +747,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
             ),
           ),
           _buildWatermark(),
-          if (_isDrawingMode)
-            Positioned(
-              // ارفع الشريط فوق أزرار/شريط تنقّل النظام (رجوع/هوم/التطبيقات)
-              // على الهواتف التي يرسم فيها التطبيق خلف شريط النظام (edge-to-edge).
-              bottom: 12 + MediaQuery.paddingOf(context).bottom,
-              left: MediaQuery.paddingOf(context).left,
-              right: MediaQuery.paddingOf(context).right,
-              // يختفي الشريط (انزلاق للأسفل + تلاشٍ) أثناء لمس الشاشة، ولا يلتقط
-              // أي لمسة وهو مخفي فتمرّ للعارض كالمعتاد.
-              child: ValueListenableBuilder<bool>(
-                valueListenable: _toolbarHiddenByTouch,
-                child: _buildToolbarSlot(),
-                builder: (context, hidden, toolbar) {
-                  return IgnorePointer(
-                    ignoring: hidden,
-                    child: AnimatedSlide(
-                      offset: hidden ? const Offset(0, 1.4) : Offset.zero,
-                      duration: Duration(milliseconds: hidden ? 90 : 220),
-                      curve: hidden ? Curves.easeIn : Curves.easeOutCubic,
-                      child: AnimatedOpacity(
-                        opacity: hidden ? 0.0 : 1.0,
-                        duration: Duration(milliseconds: hidden ? 90 : 180),
-                        child: toolbar,
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
           // Stylus simulator (test only). One-line switch:
           // kEnableStylusSimulator in debug_stylus_simulator.dart.
           // The const flag removes it completely from the build when false.
@@ -895,9 +866,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
               child: Text(widget.title,
                   style: TextStyle(fontSize: 14, color: AppColors.textPrimary),
                   overflow: TextOverflow.ellipsis)),
-          const SizedBox(width: 8),
-          const SizedBox(width: 12),
-          _buildPenIcon(),
         ],
       ),
       backgroundColor: AppColors.backgroundSecondary,
@@ -909,6 +877,16 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
           }),
       actions: [
         IconButton(
+          tooltip: 'تصغير',
+          icon: Icon(LucideIcons.zoomOut, color: AppColors.accentYellow),
+          onPressed: () => _zoomBy(1 / _zoomStep),
+        ),
+        IconButton(
+          tooltip: 'تكبير',
+          icon: Icon(LucideIcons.zoomIn, color: AppColors.accentYellow),
+          onPressed: () => _zoomBy(_zoomStep),
+        ),
+        IconButton(
           icon: Icon(LucideIcons.list, color: AppColors.accentYellow),
           onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
         ),
@@ -916,43 +894,25 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     );
   }
 
-  Widget _buildPenIcon() {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        setState(() {
-          _isDrawingMode = !_isDrawingMode;
-          _controlsOpen = false;
-          _resetToolbarTouchState();
-          if (!_isDrawingMode) {
-            _activeTool = PdfTool.none;
-            _highlightController.activeTool = TextMarkupTool.none;
-          }
-        });
-        // كل عيّنات اللمس أثناء الرسم فقط (خطوط أنعم عند الحركة السريعة).
-        _setUnbufferedInput(_isDrawingMode);
-      },
-      // منطقة لمس 40×40 بدل ~28 ليسهل الضغط بالقلم والإصبع.
-      child: SizedBox(
-        width: 40,
-        height: 40,
-        child: Center(
-          child: Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-                color: _isDrawingMode
-                    ? AppColors.accentYellow
-                    : Colors.transparent,
-                shape: BoxShape.circle,
-                border: Border.all(
-                    color: AppColors.accentYellow.withOpacity(0.5))),
-            child: Icon(LucideIcons.penTool,
-                color: _isDrawingMode ? Colors.black : AppColors.accentYellow,
-                size: 16),
-          ),
-        ),
-      ),
-    );
+  // ───────────────────────── التكبير / التصغير ─────────────────────────
+
+  /// معامل الضرب لكل ضغطة على زر التكبير/التصغير.
+  static const double _zoomStep = 1.25;
+
+  /// يكبّر/يصغّر حول مركز الشاشة، مع الالتزام بحدّي minScale/maxScale الخاصين
+  /// بالملف (انظر pdf_zoom_policy.dart).
+  void _zoomBy(double factor) {
+    final c = _pdfController;
+    if (c == null || !c.isReady) return;
+    try {
+      final target =
+          math.min(math.max(c.currentZoom * factor, c.minScale), c.maxScale);
+      c.setZoom(c.centerPosition, target,
+              duration: const Duration(milliseconds: 150))
+          .ignore();
+    } catch (_) {
+      // العارض لم يكتمل تخطيطه بعد.
+    }
   }
 
   /// 💧 العلامة المائية للـ PDF — الودجت المشتركة، وتتحكم فيها إعدادات المدرس
@@ -2660,138 +2620,6 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
     } else {
       setState(() => _controlsOpen = !_controlsOpen);
     }
-  }
-
-
-  /// موضع الشريط: متمركز بعرض أقصى معقول (بدل التمدد على كامل العرض).
-  Widget _buildToolbarSlot() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: _buildToolbar(),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildToolbar() {
-    return PdfAnnotationToolbar(
-      activeTool: _activeTool,
-      onToolTap: _selectTool,
-      controlsOpen: _controlsOpen,
-      onToggleControls: _toggleToolControls,
-      penColor: Color(_settings.penColor),
-      penThickness: _settings.penThickness,
-      penOpacity: _settings.penOpacity,
-      onPenColorChanged: (c) {
-        setState(() => _settings.penColor = c.value);
-        _persistToolSettings();
-      },
-      onPenThicknessChanged: (v) {
-        setState(() => _settings.penThickness = v);
-        _persistToolSettings();
-      },
-      onPenOpacityChanged: (v) {
-        setState(() => _settings.penOpacity = v);
-        _persistToolSettings();
-      },
-      highlighterColor: Color(_settings.highlighterColor),
-      highlighterOpacity: _settings.highlighterOpacity,
-      freehandHighlighterThickness: _settings.freehandHighlighterThickness,
-      onFreehandHighlighterThicknessChanged: (v) {
-        setState(() => _settings.freehandHighlighterThickness = v);
-        _persistToolSettings();
-      },
-      onHighlighterColorChanged: (c) {
-        setState(() {
-          _settings.highlighterColor = c.value;
-          _highlightController.highlightColor = c.value;
-        });
-        _persistToolSettings();
-      },
-      onHighlighterOpacityChanged: (v) {
-        setState(() {
-          _settings.highlighterOpacity = v;
-          _highlightController.highlightOpacity = v;
-        });
-        _persistToolSettings();
-      },
-      underlineColor: Color(_settings.underlineColor),
-      onUnderlineColorChanged: (c) {
-        setState(() {
-          _settings.underlineColor = c.value;
-          _highlightController.underlineColor = c.value;
-        });
-        _persistToolSettings();
-      },
-      eraserSize: _eraserSize,
-      onEraserSizeChanged: (v) => setState(() => _eraserSize = v),
-      textColor: Color(_settings.textColor),
-      onTextColorChanged: (c) {
-        setState(() {
-          _settings.textColor = c.value;
-          _textNoteController.defaultColor = c.value;
-        });
-        _persistToolSettings();
-      },
-      textFontSize: _settings.textFontSize,
-      onTextFontSizeChanged: (v) {
-        setState(() {
-          _settings.textFontSize = v;
-          _textNoteController.defaultFontSize = v;
-        });
-        _persistToolSettings();
-      },
-      textBold: _textNoteController.defaultBold,
-      onTextBoldChanged: (v) {
-        setState(() => _textNoteController.defaultBold = v);
-      },
-      textUnderline: _textNoteController.defaultUnderline,
-      onTextUnderlineChanged: (v) {
-        setState(() => _textNoteController.defaultUnderline = v);
-      },
-      shapeType: _shapeController.activeType,
-      onShapeTypeChanged: (t) =>
-          setState(() => _shapeController.activeType = t),
-      shapeBorderColor: Color(_settings.shapeBorderColor),
-      onShapeBorderColorChanged: (c) {
-        setState(() {
-          _settings.shapeBorderColor = c.value;
-          _shapeController.borderColor = c.value;
-        });
-        _persistToolSettings();
-      },
-      shapeFillColor: _settings.shapeFillColor != null
-          ? Color(_settings.shapeFillColor!)
-          : null,
-      onShapeFillColorChanged: (c) {
-        setState(() {
-          _settings.shapeFillColor = c?.value;
-          _shapeController.fillColor = c?.value;
-        });
-        _persistToolSettings();
-      },
-      shapeBorderWidth: _settings.shapeBorderWidth,
-      onShapeBorderWidthChanged: (v) {
-        setState(() {
-          _settings.shapeBorderWidth = v;
-          _shapeController.borderWidth = v;
-        });
-        _persistToolSettings();
-      },
-      onUndo: _handleUndo,
-      onPickImage: _pickImageWithUndo,
-      palmRejectionEnabled: _settings.palmRejectionEnabled,
-      onPalmRejectionChanged: (enabled) {
-        setState(() {
-          _settings.palmRejectionEnabled = enabled;
-          _palmFilter.enabled = enabled;
-        });
-        _persistToolSettings();
-      },
-    );
   }
 
 }
