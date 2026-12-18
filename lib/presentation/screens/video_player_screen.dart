@@ -1,13 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:dio/dio.dart';
 // ✅ مكتبات الحماية
 import 'package:Medaad/l10n/generated/app_localizations.dart';
@@ -136,8 +133,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     return VideoProgressService.mediaKitKey(id);
   }
 
-  bool _isWeakDevice = false;
-
   int _stabilizingCountdown = 0;
   Timer? _countdownTimer;
 
@@ -227,51 +222,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         .setCustomKey('video_title', widget.title);
 
     try {
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      await PlayerOrientations.applyInitial();
-
       await WakelockPlus.enable();
-
-      bool forceSoftwareDecoding = false;
-      if (Platform.isAndroid) {
-        try {
-          final androidInfo = await DeviceInfoPlugin().androidInfo;
-          if (androidInfo.version.sdkInt <= 28) {
-            _isWeakDevice = true;
-            forceSoftwareDecoding = true;
-          }
-        } catch (_) {
-          _isWeakDevice = true;
-          forceSoftwareDecoding = true;
-        }
-      }
 
       _player = Player(
         configuration: PlayerConfiguration(
-          bufferSize: _isWeakDevice ? 8 * 1024 * 1024 : 16 * 1024 * 1024,
+          bufferSize: 16 * 1024 * 1024,
           vo: 'gpu',
         ),
       );
 
-      if (forceSoftwareDecoding) {
-        await (_player.platform as dynamic).setProperty('hwdec', 'no');
-        await (_player.platform as dynamic).setProperty('vd-lavc-threads', '4');
-        await (_player.platform as dynamic)
-            .setProperty('sws-scaler', 'fast-bilinear');
-        // ✅ [ROOT-FIX] For weak/offline devices: pre-buffer enough frames
-        // before the first decode so the video decoder never falls behind
-        // the audio track during the critical first ~60 seconds.
-        await (_player.platform as dynamic).setProperty('cache-secs', '8');
-        await (_player.platform as dynamic).setProperty('demuxer-readahead-secs', '8');
-        // Keep video/audio tightly coupled; if video lags mpv drops frames
-        // rather than letting the position pointer jump backward.
-        await (_player.platform as dynamic).setProperty('video-sync', 'audio');
-        await (_player.platform as dynamic).setProperty('framedrop', 'vo');
-      } else {
-        await (_player.platform as dynamic).setProperty('hwdec', 'auto');
-        await (_player.platform as dynamic).setProperty('video-sync', 'audio');
-        await (_player.platform as dynamic).setProperty('framedrop', 'vo');
-      }
+      await (_player.platform as dynamic).setProperty('hwdec', 'auto');
+      await (_player.platform as dynamic).setProperty('video-sync', 'audio');
+      await (_player.platform as dynamic).setProperty('framedrop', 'vo');
 
       await (_player.platform as dynamic)
           .setProperty('cache-pause-wait', '3');
@@ -280,10 +242,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       _controller = VideoController(
         _player,
-        configuration: VideoControllerConfiguration(
-          enableHardwareAcceleration: !forceSoftwareDecoding,
-          androidAttachSurfaceAfterVideoParameters: !_isWeakDevice,
-        ),
       );
 
       _playerErrorSubscription = _player.stream.error.listen((error) {
@@ -621,23 +579,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         // delay was not enough when the CPU was under load; we now wait for
         // the first buffering=false event (i.e. the player has received enough
         // data) instead, with a generous timeout fallback.
-        if (_isWeakDevice) {
-          final readyCompleter = Completer<void>();
-          StreamSubscription? sub;
-          final timeout = Timer(const Duration(seconds: 6), () {
-            if (!readyCompleter.isCompleted) readyCompleter.complete();
-          });
-          sub = _player.stream.buffering.listen((buffering) {
-            if (!buffering && !readyCompleter.isCompleted) {
-              readyCompleter.complete();
-            }
-          });
-          await readyCompleter.future;
-          timeout.cancel();
-          await sub.cancel();
-        } else {
-          await Future.delayed(const Duration(milliseconds: 500));
-        }
+        await Future.delayed(const Duration(milliseconds: 500));
 
         try {
           await _player.setAudioTrack(
@@ -1014,20 +956,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
-  Future<void> _resetSystemChrome() async {
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-        overlays: SystemUiOverlay.values);
-    // ✅ استعادة كل الاتجاهات (رأسي وأفقي) بدلاً من تثبيت الشاشة على
-    // الوضع الرأسي فقط عند الخروج من مشغل الفيديو.
-    await SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-    await Future.delayed(const Duration(milliseconds: 250));
-  }
-
   Future<void> _safeExit() async {
     if (_isDisposing) return;
 
@@ -1055,7 +983,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       await _player.stop();
       await _player.dispose();
       await WakelockPlus.disable();
-      await _resetSystemChrome();
     } catch (e) {
       debugPrint("⚠️ SafeExit Error: $e");
     } finally {
@@ -1270,10 +1197,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                   color: Colors.white,
                   fontSize: 16,
                   fontWeight: FontWeight.bold)),
-        ),
-        MaterialCustomButton(
-          onPressed: () => PlayerOrientations.toggle(context),
-          icon: const Icon(Icons.screen_rotation, color: Colors.white),
         ),
       ],
       // ── Only play/pause remains in the centre — no seek buttons ──────
