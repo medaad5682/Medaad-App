@@ -68,7 +68,6 @@ class AppColors {
 
   // ألوان ثابتة لا تتغير (إلا إذا أردت تغييرها أيضاً)
   static const Color accentOrange = Color(0xFFb45309);
-  static const Color accentBlue = Color(0xFF3B82F6);
   static const Color success = Color(0xFF22C55E);
   static const Color error = Color(0xFFEF4444);
 }
