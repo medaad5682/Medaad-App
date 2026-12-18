@@ -1,9 +1,5 @@
 {
   "@@locale": "en",
-  "appTitle": "Medaad",
-  "@appTitle": {
-    "description": "The application name shown in the title bar / task switcher"
-  },
   "cancel": "Cancel",
   "@cancel": {
     "description": "Generic Cancel button label"
@@ -16,25 +12,9 @@
   "@delete": {
     "description": "Generic Delete button label"
   },
-  "confirm": "Confirm",
-  "@confirm": {
-    "description": "Generic Confirm button label"
-  },
-  "confirmDelete": "Confirm Delete",
-  "@confirmDelete": {
-    "description": "Title shown on delete-confirmation dialogs"
-  },
   "ok": "OK",
   "@ok": {
     "description": "Generic OK button label"
-  },
-  "yes": "Yes",
-  "@yes": {
-    "description": "Generic affirmative button label"
-  },
-  "no": "No",
-  "@no": {
-    "description": "Generic negative button label"
   },
   "close": "Close",
   "@close": {
@@ -44,10 +24,6 @@
   "@retry": {
     "description": "Generic Retry button label"
   },
-  "loading": "Loading...",
-  "@loading": {
-    "description": "Generic loading indicator label"
-  },
   "error": "Error",
   "@error": {
     "description": "Generic error dialog/title label"
@@ -55,22 +31,6 @@
   "success": "Success",
   "@success": {
     "description": "Generic success dialog/title label"
-  },
-  "language": "Language",
-  "@language": {
-    "description": "Label for the language setting / switcher"
-  },
-  "languageEnglish": "English",
-  "@languageEnglish": {
-    "description": "Name of the English language option in the language switcher"
-  },
-  "languageArabic": "Arabic",
-  "@languageArabic": {
-    "description": "Name of the Arabic language option in the language switcher"
-  },
-  "languageChangeRestartNotice": "The app will restart to apply the new language.",
-  "@languageChangeRestartNotice": {
-    "description": "Notice shown to the user when changing language, explaining the app will restart"
   },
   "splashTagline": "EMPOWERING YOUR GROWTH",
   "@splashTagline": {
@@ -115,14 +75,6 @@
   "updateNow": "Update Now",
   "@updateNow": {
     "description": "Button label to open the store and update the app"
-  },
-  "offlineModeEnteredMessage": "No Internet. Entering Offline Mode.",
-  "@offlineModeEnteredMessage": {
-    "description": "Snackbar message shown when the app falls back to offline mode with cached data"
-  },
-  "offlineModeLimitedMessage": "Offline Mode (Limited Access)",
-  "@offlineModeLimitedMessage": {
-    "description": "Snackbar message shown when the app falls back to offline mode with no cached data"
   },
   "connectionError": "Connection Error",
   "@connectionError": {
@@ -224,10 +176,6 @@
   "@otpSubtitle": {
     "description": "Subtitle explaining that a code was sent to the given email"
   },
-  "otpCodeHint": "6-digit code",
-  "@otpCodeHint": {
-    "description": "Hint/placeholder for the OTP code input"
-  },
   "otpVerifyButton": "Verify Code",
   "@otpVerifyButton": {
     "description": "Label of the button that confirms the entered OTP code"
@@ -256,10 +204,6 @@
   "otpSentMessage": "Verification code sent to your email",
   "@otpSentMessage": {
     "description": "Snackbar message shown after the code is emailed successfully"
-  },
-  "otpVerifiedMessage": "Email verified successfully",
-  "@otpVerifiedMessage": {
-    "description": "Snackbar message shown after the email is verified successfully"
   },
   "otpSendFailedDefault": "Failed to send verification code",
   "@otpSendFailedDefault": {
@@ -373,10 +317,6 @@
   "@navCourses": {
     "description": "Bottom navigation bar label for the My Courses tab"
   },
-  "navDownloads": "Downloads",
-  "@navDownloads": {
-    "description": "Bottom navigation bar label for the Downloads tab"
-  },
   "navProfile": "Profile",
   "@navProfile": {
     "description": "Bottom navigation bar label for the Profile tab"
@@ -465,14 +405,6 @@
   "@noDescriptionAvailable": {
     "description": "Fallback text on the Course Details screen when a course has no description"
   },
-  "teacherAccountLabel": "TEACHER ACCOUNT",
-  "@teacherAccountLabel": {
-    "description": "Heading shown to teacher accounts on the Course Details screen, replacing the purchase section"
-  },
-  "teachersCannotPurchaseMessage": "Teachers cannot purchase courses.",
-  "@teachersCannotPurchaseMessage": {
-    "description": "Explanatory message shown to teacher accounts in place of the purchase options"
-  },
   "courseContentLabel": "COURSE CONTENT",
   "@courseContentLabel": {
     "description": "Section title on the Course Details screen when in free-activation mode"
@@ -480,10 +412,6 @@
   "purchaseOptionsLabel": "PURCHASE OPTIONS",
   "@purchaseOptionsLabel": {
     "description": "Section title on the Course Details screen when not in free-activation mode"
-  },
-  "fullCourseLabel": "FULL COURSE",
-  "@fullCourseLabel": {
-    "description": "Label for the full-course option card in free-activation mode"
   },
   "fullCourseAccessLabel": "FULL COURSE ACCESS",
   "@fullCourseAccessLabel": {
@@ -514,34 +442,6 @@
         "example": "250"
       }
     }
-  },
-  "totalPayableLabel": "TOTAL PAYABLE",
-  "@totalPayableLabel": {
-    "description": "Label above the total price in the bottom checkout bar"
-  },
-  "freeActivationLabel": "Free Activation",
-  "@freeActivationLabel": {
-    "description": "Label shown in the bottom bar instead of a price when in free-activation mode"
-  },
-  "activateButton": "ACTIVATE",
-  "@activateButton": {
-    "description": "Button label to activate a free course/subject"
-  },
-  "checkoutButton": "CHECKOUT",
-  "@checkoutButton": {
-    "description": "Button label to proceed to checkout for a paid course/subject"
-  },
-  "selectItemsFirstError": "Please select items first",
-  "@selectItemsFirstError": {
-    "description": "Snackbar error when trying to activate without selecting any items"
-  },
-  "activationSuccessMessage": "Activation Successful! ✅",
-  "@activationSuccessMessage": {
-    "description": "Snackbar shown after a successful free activation"
-  },
-  "activationFailedMessage": "Failed to activate. Try again.",
-  "@activationFailedMessage": {
-    "description": "Snackbar shown when a free activation request fails"
   },
   "instructorFallback": "Instructor",
   "@instructorFallback": {
@@ -578,18 +478,6 @@
   "submitLabel": "Submit",
   "@submitLabel": {
     "description": "Generic Submit button label"
-  },
-  "teacherFeedbackFetchFailed": "Failed to load feedback",
-  "@teacherFeedbackFetchFailed": {
-    "description": "Snackbar shown when a teacher fails to load anonymous student feedback for a chapter"
-  },
-  "teacherFeedbackDialogTitle": "Anonymous Student Feedback",
-  "@teacherFeedbackDialogTitle": {
-    "description": "Title of the dialog where a teacher reviews anonymous feedback submitted by students for a chapter"
-  },
-  "teacherFeedbackEmptyState": "No feedback submitted yet",
-  "@teacherFeedbackEmptyState": {
-    "description": "Empty state message in the teacher's anonymous feedback dialog when no feedback exists"
   },
   "subjectContentsLabel": "SUBJECT CONTENTS",
   "@subjectContentsLabel": {
@@ -640,14 +528,6 @@
         "example": "30"
       }
     }
-  },
-  "editExamTooltip": "Edit Exam",
-  "@editExamTooltip": {
-    "description": "Tooltip on the teacher's edit-exam icon button"
-  },
-  "statisticsTooltip": "Statistics",
-  "@statisticsTooltip": {
-    "description": "Tooltip on the teacher's exam statistics icon button"
   },
   "examFallbackTitle": "Exam",
   "@examFallbackTitle": {
@@ -731,14 +611,6 @@
   "@noActiveCourses": {
     "description": "Empty state message when the student's library has no enrolled courses"
   },
-  "marketTitle": "MARKET",
-  "@marketTitle": {
-    "description": "Header title on the course market/store screen"
-  },
-  "searchCourseMarketHint": "Find excellence...",
-  "@searchCourseMarketHint": {
-    "description": "Hint text for the search field on the course market screen"
-  },
   "appInformation": "App Information",
   "@appInformation": {
     "description": "Auto-added key for appInformation"
@@ -762,148 +634,6 @@
   "developedBy": "Developed By",
   "@developedBy": {
     "description": "Auto-added key for developedBy"
-  },
-  "downloadedSubjectsLabel": "DOWNLOADED SUBJECTS",
-  "@downloadedSubjectsLabel": {
-    "description": "Auto-added key for downloadedSubjectsLabel"
-  },
-  "downloadedChaptersLabel": "DOWNLOADED CHAPTERS",
-  "@downloadedChaptersLabel": {
-    "description": "Auto-added key for downloadedChaptersLabel"
-  },
-  "downloadsTitle": "DOWNLOADS",
-  "@downloadsTitle": {
-    "description": "Auto-added key for downloadsTitle"
-  },
-  "localCoursesLabel": "LOCAL COURSES",
-  "@localCoursesLabel": {
-    "description": "Auto-added key for localCoursesLabel"
-  },
-  "noStoredFiles": "NO STORED FILES",
-  "@noStoredFiles": {
-    "description": "Auto-added key for noStoredFiles"
-  },
-  "activeDownloadsLabel": "ACTIVE DOWNLOADS",
-  "@activeDownloadsLabel": {
-    "description": "Auto-added key for activeDownloadsLabel"
-  },
-  "downloadingItemPlaceholder": "Downloading Item...",
-  "@downloadingItemPlaceholder": {
-    "description": "Auto-added key for downloadingItemPlaceholder"
-  },
-  "errorPreparingVideoPlayback": "Error preparing video playback",
-  "@errorPreparingVideoPlayback": {
-    "description": "Auto-added key for errorPreparingVideoPlayback"
-  },
-  "errorOpeningPdf": "Error opening PDF",
-  "@errorOpeningPdf": {
-    "description": "Auto-added key for errorOpeningPdf"
-  },
-  "fileRemoved": "File removed",
-  "@fileRemoved": {
-    "description": "Auto-added key for fileRemoved"
-  },
-  "failedToDeleteFile": "Failed to delete file",
-  "@failedToDeleteFile": {
-    "description": "Auto-added key for failedToDeleteFile"
-  },
-  "offlineVideoFallbackTitle": "Offline Video",
-  "@offlineVideoFallbackTitle": {
-    "description": "Auto-added key for offlineVideoFallbackTitle"
-  },
-  "documentFallbackTitle": "Document",
-  "@documentFallbackTitle": {
-    "description": "Auto-added key for documentFallbackTitle"
-  },
-  "noVideosDownloaded": "NO VIDEOS DOWNLOADED",
-  "@noVideosDownloaded": {
-    "description": "Auto-added key for noVideosDownloaded"
-  },
-  "noPdfsDownloaded": "NO PDFS DOWNLOADED",
-  "@noPdfsDownloaded": {
-    "description": "Auto-added key for noPdfsDownloaded"
-  },
-  "filesCountLabel": "{count} FILES",
-  "@filesCountLabel": {
-    "description": "Auto-added placeholder key for filesCountLabel",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "5"
-      }
-    }
-  },
-  "activeCountLabel": "{count} ACTIVE",
-  "@activeCountLabel": {
-    "description": "Auto-added placeholder key for activeCountLabel",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "2"
-      }
-    }
-  },
-  "keepAppOpenDuringDownloadWarning": "Don't close the app or send it to the background while downloading, or the download maybe stop",
-  "@keepAppOpenDuringDownloadWarning": {
-    "description": "Warning shown on the downloads screen while a download is active"
-  },
-  "filesDownloadedCountLabel": "{count} FILES DOWNLOADED",
-  "@filesDownloadedCountLabel": {
-    "description": "Auto-added placeholder key for filesDownloadedCountLabel",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "5"
-      }
-    }
-  },
-  "videosTabWithCount": "Videos ({count})",
-  "@videosTabWithCount": {
-    "description": "Auto-added placeholder key for videosTabWithCount",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "3"
-      }
-    }
-  },
-  "pdfsTabWithCount": "PDFs ({count})",
-  "@pdfsTabWithCount": {
-    "description": "Auto-added placeholder key for pdfsTabWithCount",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "3"
-      }
-    }
-  },
-  "sizeInMb": "{size} MB",
-  "@sizeInMb": {
-    "description": "Auto-added placeholder key for sizeInMb",
-    "placeholders": {
-      "size": {
-        "type": "String",
-        "example": "12.4"
-      }
-    }
-  },
-  "downloadPercentLabel": "{percent}%",
-  "@downloadPercentLabel": {
-    "description": "Auto-added placeholder key for downloadPercentLabel",
-    "placeholders": {
-      "percent": {
-        "type": "int",
-        "example": "45"
-      }
-    }
-  },
-  "unknownSubjectFallback": "Unknown Subject",
-  "@unknownSubjectFallback": {
-    "description": "fallback label"
-  },
-  "unknownChapterFallback": "Unknown Chapter",
-  "@unknownChapterFallback": {
-    "description": "fallback label"
   },
   "pleaseFillAllFields": "Please fill all fields",
   "@pleaseFillAllFields": {
@@ -993,41 +723,9 @@
       }
     }
   },
-  "selectPlayerTitle": "SELECT PLAYER",
-  "@selectPlayerTitle": {
-    "description": "Title of the bottom sheet where the student picks which video player to use"
-  },
   "noActivePlayersAvailable": "No active players available.",
   "@noActivePlayersAvailable": {
     "description": "Message shown when no video players are enabled for a course"
-  },
-  "selectDownloadQualityTitle": "SELECT DOWNLOAD QUALITY",
-  "@selectDownloadQualityTitle": {
-    "description": "Title of the bottom sheet where the student picks a video quality to download"
-  },
-  "downloadStartedMessage": "Download Started...",
-  "@downloadStartedMessage": {
-    "description": "Snackbar shown when a video or PDF download begins"
-  },
-  "downloadCompletedMessage": "Download Completed!",
-  "@downloadCompletedMessage": {
-    "description": "Snackbar shown when a video or PDF download finishes successfully"
-  },
-  "downloadFailedMessage": "Download Failed",
-  "@downloadFailedMessage": {
-    "description": "Snackbar shown when a video or PDF download fails"
-  },
-  "resumeDownloadAction": "Resume",
-  "@resumeDownloadAction": {
-    "description": "Snackbar action button label to resume a failed/interrupted download from where it left off"
-  },
-  "pdfDownloadStartedMessage": "PDF Download Started...",
-  "@pdfDownloadStartedMessage": {
-    "description": "Snackbar shown when a PDF download begins"
-  },
-  "pdfDownloadCompletedMessage": "PDF Download Completed!",
-  "@pdfDownloadCompletedMessage": {
-    "description": "Snackbar shown when a PDF download finishes successfully"
   },
   "videosTabLabel": "Videos",
   "@videosTabLabel": {
@@ -1053,10 +751,6 @@
   "@studyMaterialLabel": {
     "description": "Small label tag shown under a PDF document's title"
   },
-  "videoProcessingNotice": "Playback and download will be available once video processing is complete",
-  "@videoProcessingNotice": {
-    "description": "Notice shown to a teacher when a video is still being encoded and cannot be watched or downloaded yet"
-  },
   "watchNowButton": "Watch Now",
   "@watchNowButton": {
     "description": "Button label to start watching a video lesson"
@@ -1064,166 +758,6 @@
   "openFileButton": "Open File",
   "@openFileButton": {
     "description": "Button label to open a PDF document"
-  },
-  "downloadButton": "Download",
-  "@downloadButton": {
-    "description": "Button label to download a video or PDF"
-  },
-  "savedLabel": "SAVED",
-  "@savedLabel": {
-    "description": "Status label shown when a video or PDF has already been downloaded"
-  },
-  "processingLabel": "PROCESSING...",
-  "downloadPausedStatusLabel": "PAUSED",
-  "@downloadPausedStatusLabel": {
-    "description": "Status shown on the lesson row when its download is paused/interrupted; tap Resume in the Downloads screen to continue"
-  },
-  "resumeInDownloadsHint": "Go to Downloads to resume",
-  "@resumeInDownloadsHint": {
-    "description": "Snackbar/hint shown when tapping a paused status pointing user to the Downloads screen"
-  },
-  "pausedDownloadsLabel": "PAUSED DOWNLOADS",
-  "@pausedDownloadsLabel": {
-    "description": "Section header in the Downloads screen listing interrupted downloads that can be resumed"
-  },
-  "@processingLabel": {
-    "description": "Status label shown while a download is in progress"
-  },
-  "downloadDisabledLabel": "DOWNLOAD DISABLED",
-  "@downloadDisabledLabel": {
-    "description": "Status label shown when downloading has been disabled for this content"
-  },
-  "videoStatusRefreshFailed": "Failed to refresh video status",
-  "@videoStatusRefreshFailed": {
-    "description": "Error snackbar shown when refreshing a video's encoding status fails"
-  },
-  "encodingStatusEncoding": "Encoding",
-  "@encodingStatusEncoding": {
-    "description": "Badge label for a video that is currently being encoded on the streaming backend"
-  },
-  "encodingStatusReady": "Ready",
-  "@encodingStatusReady": {
-    "description": "Badge label for a video that has finished encoding and is ready to watch"
-  },
-  "encodingStatusWaiting": "Waiting to process",
-  "@encodingStatusWaiting": {
-    "description": "Badge label for a video that is queued and waiting to be encoded"
-  },
-  "updatingLabel": "Updating",
-  "@updatingLabel": {
-    "description": "Label shown on the encoding-status badge while it is being manually refreshed"
-  },
-  "couldNotLaunchLink": "Could not launch link",
-  "@couldNotLaunchLink": {
-    "description": "Error snackbar shown when a link fails to open in the browser/app"
-  },
-  "copiedToClipboard": "Copied to clipboard",
-  "@copiedToClipboard": {
-    "description": "Snackbar shown after copying a value (wallet number, link) to the clipboard"
-  },
-  "pleaseUploadReceiptImage": "Please upload the payment receipt image",
-  "@pleaseUploadReceiptImage": {
-    "description": "Validation error shown when the student tries to submit checkout without a receipt screenshot"
-  },
-  "requestSentTitle": "REQUEST SENT",
-  "@requestSentTitle": {
-    "description": "Title of the confirmation dialog shown after a purchase request is submitted"
-  },
-  "requestReceivedMessage": "We have received your request.\nYou will be notified once approved.",
-  "@requestReceivedMessage": {
-    "description": "Body text of the confirmation dialog shown after a purchase request is submitted"
-  },
-  "failedToSendRequest": "Failed to send request",
-  "@failedToSendRequest": {
-    "description": "Fallback error message shown when submitting a purchase request fails"
-  },
-  "checkoutTitle": "CHECKOUT",
-  "@checkoutTitle": {
-    "description": "Title of the checkout screen"
-  },
-  "totalAmountLabel": "TOTAL AMOUNT",
-  "@totalAmountLabel": {
-    "description": "Label above the total payable amount on the checkout screen"
-  },
-  "discountCodeAppliedSuccess": "Discount code applied successfully!",
-  "@discountCodeAppliedSuccess": {
-    "description": "Snackbar shown when a discount code is applied successfully"
-  },
-  "discountCodeInvalid": "Invalid or already-used discount code.",
-  "@discountCodeInvalid": {
-    "description": "Fallback error message shown when a discount code fails validation"
-  },
-  "discountCodeLabel": "DISCOUNT CODE",
-  "@discountCodeLabel": {
-    "description": "Label above the discount code input field on checkout"
-  },
-  "enterCodeHint": "Enter code here",
-  "@enterCodeHint": {
-    "description": "Hint text inside the discount code input field"
-  },
-  "applyButton": "APPLY",
-  "@applyButton": {
-    "description": "Button label to apply a discount code"
-  },
-  "cashWalletsLabel": "CASH WALLETS",
-  "@cashWalletsLabel": {
-    "description": "Section header listing cash wallet payment numbers on checkout"
-  },
-  "walletNumberLabel": "WALLET NUMBER",
-  "@walletNumberLabel": {
-    "description": "Label on a card showing a cash wallet number"
-  },
-  "instapayNumbersLabel": "INSTAPAY NUMBERS",
-  "@instapayNumbersLabel": {
-    "description": "Section header listing InstaPay phone numbers on checkout"
-  },
-  "instapayPhoneLabel": "INSTAPAY PHONE",
-  "@instapayPhoneLabel": {
-    "description": "Label on a card showing an InstaPay phone number"
-  },
-  "instapayLinksLabel": "INSTAPAY LINKS / USERNAME",
-  "@instapayLinksLabel": {
-    "description": "Section header listing InstaPay payment links on checkout"
-  },
-  "paymentMethodsUnavailable": "Payment methods unavailable",
-  "@paymentMethodsUnavailable": {
-    "description": "Message shown when no payment methods are configured for checkout"
-  },
-  "contactSupportOrRetryLater": "Please contact support or try again later.",
-  "@contactSupportOrRetryLater": {
-    "description": "Secondary message shown alongside the payment-methods-unavailable notice"
-  },
-  "uploadReceiptLabel": "UPLOAD RECEIPT",
-  "@uploadReceiptLabel": {
-    "description": "Label above the receipt screenshot upload box on checkout"
-  },
-  "tapToUploadScreenshot": "Tap to upload screenshot",
-  "@tapToUploadScreenshot": {
-    "description": "Placeholder text inside the empty receipt upload box"
-  },
-  "notesOptionalLabel": "NOTES (OPTIONAL)",
-  "@notesOptionalLabel": {
-    "description": "Label above the optional notes field on checkout"
-  },
-  "addNotesHint": "Add any notes...",
-  "@addNotesHint": {
-    "description": "Hint text inside the optional checkout notes field"
-  },
-  "confirmPaymentButton": "CONFIRM PAYMENT",
-  "@confirmPaymentButton": {
-    "description": "Button label to submit the checkout/payment request"
-  },
-  "copyTooltip": "Copy",
-  "@copyTooltip": {
-    "description": "Tooltip on a button that copies a value to the clipboard"
-  },
-  "openLinkInstapayButton": "Open Link / InstaPay",
-  "@openLinkInstapayButton": {
-    "description": "Button label to open an InstaPay payment link"
-  },
-  "couldNotFetchLatestData": "Could not fetch latest data, showing cached version.",
-  "@couldNotFetchLatestData": {
-    "description": "Notice shown when profile data couldn't be refreshed from the server and a cached copy is shown instead"
   },
   "profileUpdatedSuccess": "Profile Updated Successfully",
   "@profileUpdatedSuccess": {
@@ -1236,10 +770,6 @@
   "editProfileTitle": "EDIT PROFILE",
   "@editProfileTitle": {
     "description": "Title of the edit profile screen"
-  },
-  "tapToChangePhoto": "Tap to change photo",
-  "@tapToChangePhoto": {
-    "description": "Hint under the profile photo on the edit profile screen"
   },
   "editFullNameHint": "Enter your full name",
   "@editFullNameHint": {
@@ -1280,66 +810,6 @@
   "usernameInvalidCharsValidation": "Only English letters & numbers allowed (No spaces)",
   "@usernameInvalidCharsValidation": {
     "description": "Validation error when the username contains invalid characters"
-  },
-  "teacherInfoLabel": "TEACHER INFO",
-  "@teacherInfoLabel": {
-    "description": "Section header for teacher-specific fields on the edit profile screen"
-  },
-  "specialtyJobTitleLabel": "Specialty / Job Title",
-  "@specialtyJobTitleLabel": {
-    "description": "Label for the teacher's specialty/job title field"
-  },
-  "specialtyHint": "e.g. Physics Teacher",
-  "@specialtyHint": {
-    "description": "Hint text for the teacher's specialty/job title field"
-  },
-  "whatsappNumberLabel": "WhatsApp Number (For Students)",
-  "@whatsappNumberLabel": {
-    "description": "Label for the teacher's WhatsApp number field"
-  },
-  "whatsappNumberHint": "201xxxxxxxxx",
-  "@whatsappNumberHint": {
-    "description": "Hint text for the teacher's WhatsApp number field"
-  },
-  "whatsappNumberNotice": "Enter number with country code without '+' (e.g. 201xxxxxxxxx)",
-  "@whatsappNumberNotice": {
-    "description": "Helper text explaining the expected WhatsApp number format"
-  },
-  "bioAboutMeLabel": "Bio / About Me",
-  "@bioAboutMeLabel": {
-    "description": "Label for the teacher's bio field"
-  },
-  "bioHint": "Tell students about yourself...",
-  "@bioHint": {
-    "description": "Hint text for the teacher's bio field"
-  },
-  "paymentMethodsLabel": "PAYMENT METHODS",
-  "@paymentMethodsLabel": {
-    "description": "Section header for payment method fields on the edit profile screen"
-  },
-  "cashWalletNumbersTitle": "Cash Wallet Numbers",
-  "@cashWalletNumbersTitle": {
-    "description": "Title above the dynamic list of cash wallet numbers"
-  },
-  "enterWalletNumberHint": "Enter Wallet Number",
-  "@enterWalletNumberHint": {
-    "description": "Hint text for a cash wallet number input field"
-  },
-  "instapayNumbersTitle": "InstaPay Numbers",
-  "@instapayNumbersTitle": {
-    "description": "Title above the dynamic list of InstaPay phone numbers"
-  },
-  "enterInstapayPhoneHint": "Enter InstaPay Phone Number",
-  "@enterInstapayPhoneHint": {
-    "description": "Hint text for an InstaPay phone number input field"
-  },
-  "instapayLinksUsernamesTitle": "InstaPay Links / Usernames",
-  "@instapayLinksUsernamesTitle": {
-    "description": "Title above the dynamic list of InstaPay links/usernames"
-  },
-  "instapayLinkHint": "username@instapay or Link",
-  "@instapayLinkHint": {
-    "description": "Hint text for an InstaPay link/username input field"
   },
   "saveChangesButton": "SAVE CHANGES",
   "@saveChangesButton": {
@@ -1581,10 +1051,6 @@
   "@untitledFallback": {
     "description": "Generic fallback title when an item has no title"
   },
-  "closePlayer": "CLOSE PLAYER",
-  "@closePlayer": {
-    "description": "Button to close the video player after a security violation"
-  },
   "deleteAccountTitle": "Delete Account",
   "@deleteAccountTitle": {
     "description": "Dialog title for the delete-account confirmation"
@@ -1641,308 +1107,6 @@
   "@videoReadyStabilizing": {
     "description": "Status text shown while the video stream is stabilizing before playback"
   },
-  "securityAlertTitle": "SECURITY ALERT",
-  "@securityAlertTitle": {
-    "description": "Heading shown on the full-screen security alert overlay during video playback"
-  },
-  "screenRecordingDetectedMessage": "Screen Recording Detected.\nPlayback has been disabled.",
-  "@screenRecordingDetectedMessage": {
-    "description": "Message shown when screen recording is detected during video playback"
-  },
-  "finalWarningTitle": "⚠️ Final Warning",
-  "@finalWarningTitle": {
-    "description": "Heading for the final warning shown after a recording violation"
-  },
-  "contentRecordingViolationMessage": "Recording content violates the terms of use.\nRepeating this will permanently ban your account and delete all your data.",
-  "@contentRecordingViolationMessage": {
-    "description": "Detailed warning message shown after a recording violation"
-  },
-  "pdfToolPen": "Pen",
-  "@pdfToolPen": {
-    "description": "PDF annotation tool: pen"
-  },
-  "pdfToolHighlightText": "Highlight Text",
-  "@pdfToolHighlightText": {
-    "description": "PDF annotation tool: text highlighter"
-  },
-  "pdfToolFreehandHighlight": "Freehand Highlight",
-  "@pdfToolFreehandHighlight": {
-    "description": "PDF annotation tool: freehand highlighter"
-  },
-  "pdfToolEraser": "Eraser",
-  "@pdfToolEraser": {
-    "description": "PDF annotation tool: eraser"
-  },
-  "pdfToolComment": "Comment",
-  "@pdfToolComment": {
-    "description": "PDF annotation tool: comment"
-  },
-  "pdfToolUnderline": "Underline",
-  "@pdfToolUnderline": {
-    "description": "PDF annotation tool: underline"
-  },
-  "pdfToolText": "Text",
-  "@pdfToolText": {
-    "description": "PDF annotation tool: text"
-  },
-  "pdfToolShapes": "Shapes",
-  "@pdfToolShapes": {
-    "description": "PDF annotation tool: shapes"
-  },
-  "pdfToolImage": "Image",
-  "@pdfToolImage": {
-    "description": "PDF annotation tool: image"
-  },
-  "undoTooltip": "Undo",
-  "@undoTooltip": {
-    "description": "Tooltip for the undo button in the PDF annotation toolbar"
-  },
-  "palmRejectionOn": "Palm Rejection: On",
-  "@palmRejectionOn": {
-    "description": "Tooltip when palm rejection is enabled"
-  },
-  "palmRejectionOff": "Palm Rejection: Off",
-  "@palmRejectionOff": {
-    "description": "Tooltip when palm rejection is disabled"
-  },
-  "palmRejectionNoStylusHint": "Palm Rejection is on: only a stylus can draw and edit now. Use a stylus, or turn it off to use your finger.",
-  "@palmRejectionNoStylusHint": {
-    "description": "Snackbar shown when palm rejection is turned on but no stylus has been detected yet"
-  },
-  "boldLabel": "Bold",
-  "@boldLabel": {
-    "description": "Label for the bold text toggle in PDF text annotation panel"
-  },
-  "underlineLabel": "Underline",
-  "@underlineLabel": {
-    "description": "Label for the underline text toggle in PDF text annotation panel"
-  },
-  "borderLabel": "Border: ",
-  "@borderLabel": {
-    "description": "Label for the shape border color picker"
-  },
-  "fillLabel": "Fill: ",
-  "@fillLabel": {
-    "description": "Label for the shape fill color picker"
-  },
-  "chooseColorTitle": "Choose a Color",
-  "@chooseColorTitle": {
-    "description": "Title of the custom color picker dialog"
-  },
-  "saturationLabel": "Saturation",
-  "@saturationLabel": {
-    "description": "Label for the saturation slider in the color picker"
-  },
-  "brightnessLabel": "Brightness",
-  "@brightnessLabel": {
-    "description": "Label for the brightness slider in the color picker"
-  },
-  "selectAction": "Select",
-  "@selectAction": {
-    "description": "Confirm button in the custom color picker dialog"
-  },
-  "protectionFeaturesWarning": "Warning: Some protection features may not work",
-  "@protectionFeaturesWarning": {
-    "description": "Snackbar shown when video protection setup fails"
-  },
-  "securityWarningTitle": "⚠️ Security Warning",
-  "@securityWarningTitle": {
-    "description": "Title of the recording-detected security warning dialog"
-  },
-  "audioRecordingDetectedMessage": "An audio recording attempt was detected!",
-  "@audioRecordingDetectedMessage": {
-    "description": "Main message of the recording-detected security warning dialog"
-  },
-  "recordingConsequencesMessage": "• Playback has been stopped automatically\n• Recording violates intellectual property rights\n• Your account may be suspended",
-  "@recordingConsequencesMessage": {
-    "description": "Bulleted consequences list in the recording-detected security warning dialog"
-  },
-  "exitAction": "Exit",
-  "@exitAction": {
-    "description": "Button to exit the video player after a recording warning"
-  },
-  "protectedBadge": "Protected",
-  "@protectedBadge": {
-    "description": "Small badge label shown when video protection is active"
-  },
-  "recordingDetectedTitle": "Recording Detected!",
-  "@recordingDetectedTitle": {
-    "description": "Title shown on the full-screen overlay when screen recording is detected"
-  },
-  "playbackStoppedMessage": "Playback has been stopped",
-  "@playbackStoppedMessage": {
-    "description": "Message shown on the full-screen overlay when screen recording is detected"
-  },
-  "verifyingFileMessage": "Verifying file...",
-  "@verifyingFileMessage": {
-    "description": "Loading message while verifying a PDF file"
-  },
-  "initializingProtectionMessage": "Initializing protection...",
-  "@initializingProtectionMessage": {
-    "description": "Loading message while initializing PDF protection"
-  },
-  "directDownloadMessage": "Downloading directly...",
-  "@directDownloadMessage": {
-    "description": "Loading message while downloading a PDF directly"
-  },
-  "failedOpenProtectedFile": "Failed to open the protected file.",
-  "@failedOpenProtectedFile": {
-    "description": "Error message when a protected PDF fails to open"
-  },
-  "pageIndexTitle": "Page Index",
-  "@pageIndexTitle": {
-    "description": "Title of the PDF page index drawer"
-  },
-  "pageNumberLabel": "Page {number}",
-  "@pageNumberLabel": {
-    "description": "Label for a page entry in the PDF page index drawer",
-    "placeholders": {
-      "number": {
-        "type": "String"
-      }
-    }
-  },
-  "highlightLabel": "Highlight",
-  "@highlightLabel": {
-    "description": "Context-menu button label to highlight selected PDF text"
-  },
-  "underlineActionLabel": "Underline",
-  "@underlineActionLabel": {
-    "description": "Context-menu button label to underline selected PDF text"
-  },
-  "editAction": "Edit",
-  "@editAction": {
-    "description": "Generic edit button label in the PDF viewer context menu"
-  },
-  "noMarkupInSelectionMessage": "No highlight or underline in this selection",
-  "@noMarkupInSelectionMessage": {
-    "description": "Snackbar shown when no markup is found in the current text selection"
-  },
-  "editHighlightTitle": "Edit Highlight",
-  "@editHighlightTitle": {
-    "description": "Title of the edit sheet for an existing highlight"
-  },
-  "editUnderlineTitle": "Edit Underline",
-  "@editUnderlineTitle": {
-    "description": "Title of the edit sheet for an existing underline"
-  },
-  "deleteHighlightLabel": "Delete Highlight",
-  "@deleteHighlightLabel": {
-    "description": "Button to delete an existing highlight"
-  },
-  "deleteUnderlineLabel": "Delete Underline",
-  "@deleteUnderlineLabel": {
-    "description": "Button to delete an existing underline"
-  },
-  "editShapeTitle": "Edit Shape",
-  "@editShapeTitle": {
-    "description": "Title of the edit sheet for an existing shape annotation"
-  },
-  "deleteShapeLabel": "Delete Shape",
-  "@deleteShapeLabel": {
-    "description": "Button to delete an existing shape annotation"
-  },
-  "addCommentTitle": "Add Comment",
-  "@addCommentTitle": {
-    "description": "Title of the dialog when adding a new comment annotation"
-  },
-  "commentTitle": "Comment",
-  "@commentTitle": {
-    "description": "Title of the dialog when viewing/editing an existing comment annotation"
-  },
-  "writeNotesHint": "Write your notes here...",
-  "@writeNotesHint": {
-    "description": "Hint text for the comment text field when editing is enabled"
-  },
-  "noTextHint": "No text...",
-  "@noTextHint": {
-    "description": "Hint text for the comment text field when editing is disabled"
-  },
-  "iconSizeLabel": "Icon Size: {size}",
-  "@iconSizeLabel": {
-    "description": "Label showing the current comment icon scale",
-    "placeholders": {
-      "size": {
-        "type": "String"
-      }
-    }
-  },
-  "opacityLabel": "Opacity: {percent}%",
-  "@opacityLabel": {
-    "description": "Label showing the current comment opacity percentage",
-    "placeholders": {
-      "percent": {
-        "type": "String"
-      }
-    }
-  },
-  "defaultSettingsSaved": "Default settings saved",
-  "@defaultSettingsSaved": {
-    "description": "Snackbar confirming comment defaults were saved"
-  },
-  "saveAsDefaultLabel": "Save as Default",
-  "@saveAsDefaultLabel": {
-    "description": "Button to save current comment style as the default"
-  },
-  "textPreviewPlaceholder": "Text preview...",
-  "@textPreviewPlaceholder": {
-    "description": "Placeholder text shown in the live text-annotation preview before typing"
-  },
-  "writeTextHint": "Write text here...",
-  "@writeTextHint": {
-    "description": "Hint text for the text-annotation input field"
-  },
-  "failedFetchStats": "Failed to fetch statistics: {error}",
-  "@failedFetchStats": {
-    "description": "Snackbar shown when fetching exam statistics fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "statisticsForTitle": "Statistics: {examTitle}",
-  "@statisticsForTitle": {
-    "description": "AppBar title showing statistics for a specific exam",
-    "placeholders": {
-      "examTitle": {
-        "type": "String"
-      }
-    }
-  },
-  "numberOfAttemptsLabel": "Number of Attempts",
-  "@numberOfAttemptsLabel": {
-    "description": "Stat card label for total exam attempt count"
-  },
-  "averagePercentageLabel": "Average Percentage",
-  "@averagePercentageLabel": {
-    "description": "Stat card label for average exam percentage"
-  },
-  "honorRollTitle": "Honor Roll (Top 10)",
-  "@honorRollTitle": {
-    "description": "Section heading for the top-10 students leaderboard"
-  },
-  "noCompletedAttemptsYet": "No completed attempts yet",
-  "@noCompletedAttemptsYet": {
-    "description": "Empty state message when no students have completed the exam"
-  },
-  "unknownStudentFallback": "Unknown Student",
-  "@unknownStudentFallback": {
-    "description": "Fallback name when a student's name is missing"
-  },
-  "notAvailable": "Not available",
-  "@notAvailable": {
-    "description": "Generic fallback when a value is not available"
-  },
-  "pointsSuffix": "{score} pts",
-  "@pointsSuffix": {
-    "description": "Score shown with a points suffix",
-    "placeholders": {
-      "score": {
-        "type": "String"
-      }
-    }
-  },
   "networkConnectionProblemMessage": "A network connection problem occurred.\nPlease check your internet connection and try again.",
   "@networkConnectionProblemMessage": {
     "description": "Video player error message shown on a network/streaming failure"
@@ -1972,502 +1136,7 @@
   "@lightModeLabel": {
     "description": "Label for the light mode toggle menu item"
   },
-  "failedLoadExamDetails": "Failed to load exam data: {error}",
-  "@failedLoadExamDetails": {
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "startDateAfterEndError": "The start date cannot be after the end date!",
-  "endDateBeforeStartError": "The end date cannot be before the start date!",
-  "deleteExamTitle": "Delete Exam",
-  "deleteExamConfirmMessage": "Are you sure you want to delete this exam?\n\n⚠️ Warning: All questions and all student results linked to this exam will be permanently deleted.",
-  "permanentDeleteAction": "Delete Permanently",
-  "examDeletedSuccessfully": "Exam deleted successfully",
-  "deleteFailedMessage": "Delete failed: {error}",
-  "@deleteFailedMessage": {
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "atLeastOneQuestionRequired": "You must add at least one question",
-  "selectExamStartEndTime": "Please set the exam start and end time",
-  "startTimeAfterEndError": "Error: start time is after end time!",
-  "examUpdatedSuccessfully": "Exam updated successfully",
-  "examCreatedSuccessfully": "Exam created successfully",
-  "genericErrorOccurred": "An error occurred: {error}",
-  "@genericErrorOccurred": {
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "editExamTitle": "Edit Exam",
-  "createNewExamTitle": "Create New Exam",
-  "processingMessage": "Processing...",
-  "examTitleLabel": "Exam Title",
-  "examTitleHint": "Example: First-term comprehensive exam",
-  "requiredField": "Required",
-  "durationMinutesLabel": "Duration (minutes)",
-  "durationHint": "Enter the exam duration",
-  "randomizeQuestionsTitle": "Randomize Question Order",
-  "randomizeQuestionsSubtitle": "Each student sees a different question order",
-  "randomizeOptionsTitle": "Randomize Option Order",
-  "randomizeOptionsSubtitle": "Shuffle answer positions within each question",
-  "allowRetakeTitle": "Allow Retake (Practice)",
-  "allowRetakeSubtitle": "Student can retake the exam without affecting their first score",
-  "essayAutoRevealTitle": "Auto-show model answer",
-  "essayAutoRevealSubtitle": "For essay questions, without manual grading",
-  "essayAutoRevealWarning": "Essay marks will not count; students compare their answer with the model right after submitting",
-  "notifyStudentsTitle": "Notify Students",
-  "notifyStudentsSubtitle": "Send a notification to enrolled students when the exam starts",
-  "activationDateTimeLabel": "Activation Date & Time (Start)",
-  "startsAtLabel": "Starts: {date}",
-  "@startsAtLabel": {
-    "placeholders": {
-      "date": {
-        "type": "String"
-      }
-    }
-  },
-  "tapToSetStart": "Tap to set the start",
-  "closingDateTimeLabel": "Closing Date & Time (End)",
-  "endsAtLabel": "Ends: {date}",
-  "@endsAtLabel": {
-    "placeholders": {
-      "date": {
-        "type": "String"
-      }
-    }
-  },
-  "tapToSetEnd": "Tap to set the end",
-  "questionsCountLabel": "Questions ({count})",
-  "@questionsCountLabel": {
-    "placeholders": {
-      "count": {
-        "type": "String"
-      }
-    }
-  },
-  "addQuestionAction": "Add Question",
-  "noQuestionsAddedYet": "No questions added yet",
-  "essayBadge": "Essay",
-  "essayQuestionSubtitle": "Manual grading • Max score {score} • {imageStatus}",
-  "@essayQuestionSubtitle": {
-    "placeholders": {
-      "score": {
-        "type": "String"
-      },
-      "imageStatus": {
-        "type": "String"
-      }
-    }
-  },
-  "mcqQuestionSubtitle": "{count} options • {imageStatus}",
-  "@mcqQuestionSubtitle": {
-    "placeholders": {
-      "count": {
-        "type": "String"
-      },
-      "imageStatus": {
-        "type": "String"
-      }
-    }
-  },
-  "newImageStatus": "New image",
-  "savedImageStatus": "Saved image",
-  "textOnlyStatus": "Text only",
-  "saveChangesAction": "Save Changes",
-  "saveAndPublishExamAction": "Save & Publish Exam",
-  "newQuestionTitle": "New Question",
-  "editQuestionTitle": "Edit Question",
-  "questionTextLabel": "Question Text",
-  "questionTypeLabel": "Question Type",
-  "mcqTypeOption": "Multiple Choice",
-  "essayTypeOption": "Essay (Manual Grading)",
-  "newImageSelectedStatus": "New image selected",
-  "imageSavedPreviouslyStatus": "Image saved previously",
-  "noImageStatus": "No image",
-  "uploadChangeImageTooltip": "Upload/change image",
-  "deleteImageTooltip": "Delete image",
-  "maxScoreForQuestionLabel": "Max score for this question:",
-  "scoreLabel": "Score",
-  "essayInfoMessage": "The student will write their answer in a text box, which you'll need to grade manually after submission.",
-  "modelAnswerOptionalLabel": "Model Answer (optional):",
-  "modelAnswerHint": "Write the model answer here for the student to see after the result is shown...",
-  "modelAnswerInfoMessage": "This answer will be shown to the student on the result/review screen after grading, as a reference to compare with their own answer.",
-  "explanationOptionalLabel": "Answer explanation (optional):",
-  "explanationHint": "Write an explanation of the correct answer for the student to see after the exam ends...",
-  "explanationInfoMessage": "This explanation will be shown to the student on the result screen and in the model answer after the exam ends. It is not shown during the exam.",
   "explanationLabel": "EXPLANATION",
-  "grantNoteLabel": "Teacher note (optional)",
-  "grantNoteHint": "e.g. paid cash to the teacher",
-  "optionsSelectCorrectLabel": "Options (select the correct one):",
-  "addOptionAction": "Add Option",
-  "optionNumberLabel": "Option {number}",
-  "@optionNumberLabel": {
-    "placeholders": {
-      "number": {
-        "type": "String"
-      }
-    }
-  },
-  "deleteOptionTooltip": "Delete option",
-  "saveQuestionAction": "Save Question",
-  "minTwoOptionsRequired": "The question must have at least two options",
-  "maxScoreRequiredForEssay": "You must set a max score for the essay question",
-  "fillAllOptionsOrDelete": "Please fill in all option fields or delete the empty ones",
-  "errorFetchingFinancialStats": "Error: {error}",
-  "@errorFetchingFinancialStats": {
-    "description": "Snackbar shown when fetching the teacher's financial statistics fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "financialStatsTitle": "Statistics & Earnings",
-  "@financialStatsTitle": {
-    "description": "AppBar title of the teacher's financial statistics screen"
-  },
-  "totalStudentsLabel": "Total Students",
-  "@totalStudentsLabel": {
-    "description": "Summary card label for total unique students count"
-  },
-  "totalEarningsLabel": "Total Earnings",
-  "@totalEarningsLabel": {
-    "description": "Summary card label for total earnings"
-  },
-  "earningsEgpAmount": "{amount} EGP",
-  "@earningsEgpAmount": {
-    "description": "Total earnings value formatted with the EGP currency suffix",
-    "placeholders": {
-      "amount": {
-        "type": "String"
-      }
-    }
-  },
-  "coursesStatsSectionTitle": "📊 Course Statistics",
-  "@coursesStatsSectionTitle": {
-    "description": "Section title above the per-course student count list on the financial stats screen"
-  },
-  "subjectsStatsSectionTitle": "📚 Subject Statistics (Individual)",
-  "@subjectsStatsSectionTitle": {
-    "description": "Section title above the per-subject student count list on the financial stats screen"
-  },
-  "studentCountLabel": "{count} students",
-  "@studentCountLabel": {
-    "description": "Number of students badge shown next to a course/subject stat tile",
-    "placeholders": {
-      "count": {
-        "type": "String"
-      }
-    }
-  },
-  "searchMinCharsWarning": "Please enter at least 3 characters to search",
-  "@searchMinCharsWarning": {
-    "description": "Snackbar warning shown when the team-member search query is too short"
-  },
-  "promoteStudentDialogTitle": "Promote Student",
-  "@promoteStudentDialogTitle": {
-    "description": "Title of the confirmation dialog when promoting a student to supervisor"
-  },
-  "removeSupervisorDialogTitle": "Remove Supervisor",
-  "@removeSupervisorDialogTitle": {
-    "description": "Title of the confirmation dialog when removing a supervisor"
-  },
-  "promoteSuccessMessage": "Student promoted and permissions granted successfully",
-  "@promoteSuccessMessage": {
-    "description": "Snackbar shown after successfully promoting a student to supervisor"
-  },
-  "demoteSuccessMessage": "Supervisor removed successfully",
-  "@demoteSuccessMessage": {
-    "description": "Snackbar shown after successfully removing a supervisor"
-  },
-  "errorOccurredWithDetails": "An error occurred: {error}",
-  "@errorOccurredWithDetails": {
-    "description": "Generic error snackbar with the error details appended",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "manageTeamTitle": "Manage Team",
-  "@manageTeamTitle": {
-    "description": "AppBar title of the manage team (supervisors) screen"
-  },
-  "addNewSupervisorTitle": "Add New Supervisor",
-  "@addNewSupervisorTitle": {
-    "description": "Heading of the search section used to add a new supervisor"
-  },
-  "addSupervisorSubtitle": "Search for a student to promote and automatically grant them full permissions",
-  "@addSupervisorSubtitle": {
-    "description": "Subtitle explaining the add-supervisor search section"
-  },
-  "searchByNameOrUsernameHint": "Search by username...",
-  "@searchByNameOrUsernameHint": {
-    "description": "Hint text for the supervisor search field"
-  },
-  "searchResultsLabel": "Search results:",
-  "@searchResultsLabel": {
-    "description": "Label above the list of student search results"
-  },
-  "noNameFallback": "No Name",
-  "@noNameFallback": {
-    "description": "Fallback text shown when a student's name is missing"
-  },
-  "promoteConfirmMessage": "Student '{name}' will be promoted to supervisor and granted access to all of your current courses.\n\nAre you sure?",
-  "@promoteConfirmMessage": {
-    "description": "Confirmation dialog body when promoting a student to supervisor",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "promoteAction": "Promote",
-  "@promoteAction": {
-    "description": "Button label to promote a student to supervisor"
-  },
-  "currentSupervisorsCountLabel": "Current Supervisors ({count})",
-  "@currentSupervisorsCountLabel": {
-    "description": "Heading showing the number of current team supervisors",
-    "placeholders": {
-      "count": {
-        "type": "String"
-      }
-    }
-  },
-  "noSupervisorsCurrently": "No supervisors currently",
-  "@noSupervisorsCurrently": {
-    "description": "Empty state message when there are no team supervisors yet"
-  },
-  "unknownFallback": "Unknown",
-  "@unknownFallback": {
-    "description": "Generic fallback text for an unknown name"
-  },
-  "removeSupervisorTooltip": "Remove supervision",
-  "@removeSupervisorTooltip": {
-    "description": "Tooltip on the icon button that removes a supervisor"
-  },
-  "demoteConfirmMessage": "Supervisor permissions will be revoked from '{name}' and they will return to being a regular student.\n\nThey will no longer be able to manage content.",
-  "@demoteConfirmMessage": {
-    "description": "Confirmation dialog body when demoting a supervisor back to a regular student",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "searchMinDigitsLettersWarning": "Enter at least 3 digits/letters",
-  "@searchMinDigitsLettersWarning": {
-    "description": "Snackbar warning shown when the student search query is too short"
-  },
-  "studentNotFoundOrError": "Student not found or an error occurred: {error}",
-  "@studentNotFoundOrError": {
-    "description": "Snackbar shown when a student search fails or returns no result",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "revokeAccessDialogTitle": "Revoke Access",
-  "@revokeAccessDialogTitle": {
-    "description": "Title of the confirmation dialog and tooltip for revoking a student's access to content"
-  },
-  "revokeAccessConfirmMessage": "Are you sure you want to remove this permission? The student will be prevented from accessing this content.",
-  "@revokeAccessConfirmMessage": {
-    "description": "Body of the confirmation dialog for revoking a student's access"
-  },
-  "confirmRevokeAction": "Confirm Revoke",
-  "@confirmRevokeAction": {
-    "description": "Button label confirming the revoke-access action"
-  },
-  "accessGrantedSuccessMessage": "Access granted successfully",
-  "@accessGrantedSuccessMessage": {
-    "description": "Snackbar shown after successfully granting a student access to content"
-  },
-  "accessRevokedSuccessMessage": "Access revoked successfully",
-  "@accessRevokedSuccessMessage": {
-    "description": "Snackbar shown after successfully revoking a student's access to content"
-  },
-  "operationFailedWithDetails": "Operation failed: {error}",
-  "@operationFailedWithDetails": {
-    "description": "Generic operation-failed snackbar with error details appended",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "bulkGrantSuccessMessage": "{count} permissions granted successfully",
-  "@bulkGrantSuccessMessage": {
-    "description": "Snackbar shown after successfully granting multiple permissions at once",
-    "placeholders": {
-      "count": {
-        "type": "String"
-      }
-    }
-  },
-  "bulkGrantErrorWithDetails": "An error occurred while granting access: {error}",
-  "@bulkGrantErrorWithDetails": {
-    "description": "Snackbar shown when bulk-granting access fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "loadingCoursesRetryMessage": "Loading course data... please try again shortly.",
-  "@loadingCoursesRetryMessage": {
-    "description": "Snackbar shown when the add-access dialog is opened before course data has finished loading"
-  },
-  "choosePermissionsToGrantTitle": "Choose permissions to grant",
-  "@choosePermissionsToGrantTitle": {
-    "description": "Title of the dialog where a teacher selects courses/subjects to grant a student access to"
-  },
-  "grantWithCountAction": "Grant ({count})",
-  "@grantWithCountAction": {
-    "description": "Button label to grant the selected number of permissions",
-    "placeholders": {
-      "count": {
-        "type": "String"
-      }
-    }
-  },
-  "manageStudentsTitle": "Manage Students (My Students)",
-  "@manageStudentsTitle": {
-    "description": "AppBar title of the manage students (access control) screen"
-  },
-  "phoneOrUsernameHint": "Phone number or username",
-  "@phoneOrUsernameHint": {
-    "description": "Hint text for the student search field on the manage students screen"
-  },
-  "searchAction": "Search",
-  "@searchAction": {
-    "description": "Generic Search button label"
-  },
-  "currentPermissionsLabel": "Current Permissions:",
-  "@currentPermissionsLabel": {
-    "description": "Heading above a student's current list of granted permissions"
-  },
-  "managePermissionsAction": "Manage Permissions",
-  "@managePermissionsAction": {
-    "description": "Button label that opens the dialog to manage a student's permissions"
-  },
-  "noAccessCurrentlyMessage": "This student doesn't have any permissions currently",
-  "@noAccessCurrentlyMessage": {
-    "description": "Empty state message when a student has no granted permissions"
-  },
-  "undefinedFallback": "Undefined",
-  "@undefinedFallback": {
-    "description": "Fallback text shown when an item's title is missing"
-  },
-  "fullCourseBadgeLabel": "Full course",
-  "@fullCourseBadgeLabel": {
-    "description": "Small subtitle badge indicating a permission grants the full course"
-  },
-  "individualSubjectBadgeLabel": "Individual subject",
-  "@individualSubjectBadgeLabel": {
-    "description": "Small subtitle badge indicating a permission grants a single subject only"
-  },
-  "searchForStudentPrompt": "Search for a student to manage their permissions",
-  "@searchForStudentPrompt": {
-    "description": "Empty state prompt shown before any student search has been performed"
-  },
-  "phoneEmojiLabel": "📞 {phone}",
-  "@phoneEmojiLabel": {
-    "description": "Student phone number shown with a phone emoji prefix",
-    "placeholders": {
-      "phone": {
-        "type": "String"
-      }
-    }
-  },
-  "usernameEmojiLabel": "👤 {username}",
-  "@usernameEmojiLabel": {
-    "description": "Student username shown with a person emoji prefix",
-    "placeholders": {
-      "username": {
-        "type": "String"
-      }
-    }
-  },
-  "rejectionReasonDialogTitle": "Rejection Reason",
-  "@rejectionReasonDialogTitle": {
-    "description": "Title of the dialog where a teacher enters a reason for rejecting a subscription request"
-  },
-  "rejectionReasonHint": "Write the rejection reason here...",
-  "@rejectionReasonHint": {
-    "description": "Hint text for the rejection reason text field"
-  },
-  "confirmRejectionAction": "Confirm Rejection",
-  "@confirmRejectionAction": {
-    "description": "Button label confirming the rejection of a subscription request"
-  },
-  "processingActionMessage": "Processing...",
-  "@processingActionMessage": {
-    "description": "Transient snackbar shown while a request decision is being submitted"
-  },
-  "studentApprovedSuccessMessage": "Student approved successfully",
-  "@studentApprovedSuccessMessage": {
-    "description": "Snackbar shown after successfully approving a student's subscription request"
-  },
-  "requestRejectedMessage": "Request rejected",
-  "@requestRejectedMessage": {
-    "description": "Snackbar shown after rejecting a student's subscription request"
-  },
-  "authDataNotReadyError": "Error: authentication data isn't ready",
-  "@authDataNotReadyError": {
-    "description": "Snackbar shown when trying to view a receipt image before auth data has loaded"
-  },
-  "imageLoadFailedCheckConnection": "Failed to load the image - check your connection",
-  "@imageLoadFailedCheckConnection": {
-    "description": "Error message shown when a receipt image fails to load"
-  },
-  "subscriptionRequestsTitle": "Subscription Requests",
-  "@subscriptionRequestsTitle": {
-    "description": "AppBar title of the student subscription requests screen"
-  },
-  "tabPending": "Pending",
-  "@tabPending": {
-    "description": "Tab label for pending subscription requests"
-  },
-  "tabApproved": "Approved",
-  "@tabApproved": {
-    "description": "Tab label for approved subscription requests"
-  },
-  "tabRejected": "Rejected",
-  "@tabRejected": {
-    "description": "Tab label for rejected subscription requests"
-  },
-  "noRequestsInListMessage": "No requests in this list",
-  "@noRequestsInListMessage": {
-    "description": "Empty state message shown when a subscription requests tab has no items"
-  },
-  "unknownNameFallback": "Unknown Name",
-  "@unknownNameFallback": {
-    "description": "Fallback text shown when a requester's name is missing"
-  },
-  "requestedContentLabel": "Requested Content:",
-  "@requestedContentLabel": {
-    "description": "Label above the course/subject title in a subscription request card"
-  },
-  "notSpecifiedFallback": "Not specified",
-  "@notSpecifiedFallback": {
-    "description": "Fallback text shown when the requested course title is missing"
-  },
-  "studentNoteLabel": "Student's note:",
-  "@studentNoteLabel": {
-    "description": "Label above a student's note in a subscription request card"
-  },
   "rejectionReasonLabel": "Rejection reason:",
   "@rejectionReasonLabel": {
     "description": "Label above the rejection reason shown in a rejected request card"
@@ -2504,314 +1173,9 @@
   "@yourNoteLabel": {
     "description": "Label above the student's own note in a request card"
   },
-  "totalLabel": "Total",
-  "@totalLabel": {
-    "description": "Label above the price in a subscription request card"
-  },
-  "egpCurrencyLabel": "EGP",
-  "@egpCurrencyLabel": {
-    "description": "Standalone currency label shown under a price amount"
-  },
-  "rejectRequestAction": "Reject Request",
-  "@rejectRequestAction": {
-    "description": "Button label to reject a pending subscription request"
-  },
-  "acceptAndActivateAction": "Accept & Activate",
-  "@acceptAndActivateAction": {
-    "description": "Button label to accept and activate a pending subscription request"
-  },
-  "errorLoadingDataWithDetails": "An error occurred while loading: {error}",
-  "@errorLoadingDataWithDetails": {
-    "description": "Snackbar shown when the initial load of subscription requests fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "failedToFetchDataWithDetails": "Failed to fetch data: {error}",
-  "@failedToFetchDataWithDetails": {
-    "description": "Snackbar shown when fetching a page of subscription requests fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "videoDurationRequiredWarning": "⚠️ Please enter the actual video duration (it can't be left at zero)",
-  "@videoDurationRequiredWarning": {
-    "description": "Validation warning shown when saving a video with a zero duration"
-  },
-  "minutesSecondsMaxWarning": "⚠️ Minutes and seconds must not exceed 59",
-  "@minutesSecondsMaxWarning": {
-    "description": "Validation warning shown when the minutes/seconds duration fields exceed 59"
-  },
-  "pleaseSelectPdfFileWarning": "Please select a PDF file",
-  "@pleaseSelectPdfFileWarning": {
-    "description": "Validation warning shown when creating a PDF item without selecting a file"
-  },
-  "invalidVideoUrlError": "Invalid video URL",
-  "@invalidVideoUrlError": {
-    "description": "Error thrown when a YouTube URL can't be parsed into a valid video ID"
-  },
-  "updatedSuccessfullyMessage": "Updated Successfully",
-  "@updatedSuccessfullyMessage": {
-    "description": "Snackbar shown after successfully updating a content item"
-  },
-  "createdSuccessfullyMessage": "Created Successfully",
-  "@createdSuccessfullyMessage": {
-    "description": "Snackbar shown after successfully creating a content item"
-  },
-  "contentSaveErrorWithDetails": "Error: {error}",
-  "@contentSaveErrorWithDetails": {
-    "description": "Snackbar shown when saving a content item fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "pleaseSelectVideoFileFirstWarning": "⚠️ Please select a video file first",
-  "@pleaseSelectVideoFileFirstWarning": {
-    "description": "Validation warning shown when trying to upload a video without selecting a file"
-  },
-  "videoUploadedDurationPendingMessage": "✅ Video uploaded successfully; its duration will be extracted automatically once processing completes",
-  "@videoUploadedDurationPendingMessage": {
-    "description": "Snackbar shown after a video upload completes but duration extraction is still pending"
-  },
-  "videoUploadedSuccessMessage": "✅ Video uploaded successfully and will be available once processing completes",
-  "@videoUploadedSuccessMessage": {
-    "description": "Snackbar shown after a video upload completes successfully"
-  },
-  "confirmDeleteItemMessage": "Are you sure you want to delete this item? This cannot be undone.",
-  "@confirmDeleteItemMessage": {
-    "description": "Body of the confirmation dialog shown before deleting a content item"
-  },
-  "deletedSuccessfullyMessage": "Deleted Successfully",
-  "@deletedSuccessfullyMessage": {
-    "description": "Snackbar shown after successfully deleting a content item"
-  },
-  "deleteFailedWithDetails": "Delete Failed: {error}",
-  "@deleteFailedWithDetails": {
-    "description": "Snackbar shown when deleting a content item fails",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "preparingUploadSessionStatus": "Preparing upload session...",
-  "@preparingUploadSessionStatus": {
-    "description": "Status text shown while a resumable video upload session is being prepared"
-  },
-  "uploadingVideoProgressStatus": "Uploading video... {percent}%",
-  "@uploadingVideoProgressStatus": {
-    "description": "Status text showing the percentage progress of a video upload",
-    "placeholders": {
-      "percent": {
-        "type": "String"
-      }
-    }
-  },
-  "connectionLostWaitingStatus": "⏸️ Connection lost — waiting for the connection to return to continue automatically",
-  "@connectionLostWaitingStatus": {
-    "description": "Status text shown when a resumable video upload is paused due to lost connectivity"
-  },
-  "savingVideoDataStatus": "Saving video data...",
-  "@savingVideoDataStatus": {
-    "description": "Status text shown while a completed video upload is being confirmed/saved"
-  },
-  "editCourseTitle": "Edit Course",
-  "@editCourseTitle": {
-    "description": "AppBar title when editing an existing course"
-  },
-  "newCourseTitle": "New Course",
-  "@newCourseTitle": {
-    "description": "AppBar title when creating a new course"
-  },
-  "editSubjectTitle": "Edit Subject",
-  "@editSubjectTitle": {
-    "description": "AppBar title when editing an existing subject"
-  },
-  "newSubjectTitle": "New Subject",
-  "@newSubjectTitle": {
-    "description": "AppBar title when creating a new subject"
-  },
-  "editChapterTitle": "Edit Chapter",
-  "@editChapterTitle": {
-    "description": "AppBar title when editing an existing chapter"
-  },
-  "newChapterTitle": "New Chapter",
-  "@newChapterTitle": {
-    "description": "AppBar title when creating a new chapter"
-  },
-  "editVideoTitle": "Edit Video",
-  "@editVideoTitle": {
-    "description": "AppBar title when editing an existing video"
-  },
-  "newVideoTitle": "New Video",
-  "@newVideoTitle": {
-    "description": "AppBar title when creating a new video"
-  },
-  "editPdfTitle": "Edit PDF",
-  "@editPdfTitle": {
-    "description": "AppBar title when editing an existing PDF"
-  },
-  "newPdfTitle": "New PDF",
-  "@newPdfTitle": {
-    "description": "AppBar title when creating a new PDF"
-  },
-  "cancelUploadAction": "Cancel Upload",
-  "@cancelUploadAction": {
-    "description": "Button label to cancel an in-progress resumable video upload"
-  },
-  "uploadingFileStatus": "Uploading File...",
-  "@uploadingFileStatus": {
-    "description": "Status text shown while a PDF file is being uploaded"
-  },
-  "savingDataStatus": "Saving Data...",
-  "@savingDataStatus": {
-    "description": "Status text shown while content data is being saved to the server"
-  },
-  "chapterFolderLabel": "Folder (optional)",
-  "@chapterFolderLabel": {
-    "description": "Label for the optional folder/group name field when creating or editing a chapter"
-  },
-  "chapterFolderHint": "e.g. Term 1, Unit 2 (leave empty for no folder)",
-  "@chapterFolderHint": {
-    "description": "Hint text for the optional chapter folder field"
-  },
-  "titleNameLabel": "Title / Name",
-  "@titleNameLabel": {
-    "description": "Label for the title/name text field on the content form"
-  },
-  "enterTitleHereHint": "Enter title here",
-  "@enterTitleHereHint": {
-    "description": "Hint text for the title/name field on the content form"
-  },
-  "descriptionFieldLabel": "Description",
-  "@descriptionFieldLabel": {
-    "description": "Label for the description text field on the content form"
-  },
-  "enterDescriptionHint": "Enter description",
-  "@enterDescriptionHint": {
-    "description": "Hint text for the description field on the content form"
-  },
-  "priceEgpFieldLabel": "Price (EGP)",
-  "@priceEgpFieldLabel": {
-    "description": "Label for the price text field on the content form"
-  },
-  "zeroPointZeroHint": "0.0",
-  "@zeroPointZeroHint": {
-    "description": "Hint text for the price field on the content form"
-  },
-  "youtubeLinkTabLabel": "YouTube Link",
-  "@youtubeLinkTabLabel": {
-    "description": "Tab label for choosing YouTube link as the video source"
-  },
-  "uploadVideoFileTabLabel": "Upload Video File",
-  "@uploadVideoFileTabLabel": {
-    "description": "Tab label for choosing direct file upload as the video source"
-  },
-  "newFileReplaceWarning": "Selecting a new file here will fully replace the current video once the upload completes.",
-  "@newFileReplaceWarning": {
-    "description": "Info note shown when replacing an existing uploaded video while editing"
-  },
-  "youtubeVideoLinkLabel": "YouTube Video Link",
-  "@youtubeVideoLinkLabel": {
-    "description": "Label for the YouTube URL text field"
-  },
-  "actualVideoDurationLabel": "Actual video duration ⏱️",
-  "@actualVideoDurationLabel": {
-    "description": "Label above the hours/minutes/seconds duration fields for a YouTube video"
-  },
-  "hoursLabel": "Hours",
-  "@hoursLabel": {
-    "description": "Label for the hours duration field"
-  },
-  "minutesLabel": "Minutes",
-  "@minutesLabel": {
-    "description": "Label for the minutes duration field"
-  },
-  "secondsLabel": "Seconds",
-  "@secondsLabel": {
-    "description": "Label for the seconds duration field"
-  },
-  "pasteYoutubeLinkHint": "Paste the full YouTube link and set its duration to show it to students",
-  "@pasteYoutubeLinkHint": {
-    "description": "Helper text below the YouTube duration fields"
-  },
-  "noFileSelectedVideo": "No file selected",
-  "@noFileSelectedVideo": {
-    "description": "Placeholder shown when no video file has been picked yet"
-  },
-  "tapToSelectVideoFile": "Tap to select a video file from your device",
-  "@tapToSelectVideoFile": {
-    "description": "Helper text prompting the teacher to pick a video file"
-  },
-  "extractingVideoDurationStatus": "Extracting video duration...",
-  "@extractingVideoDurationStatus": {
-    "description": "Status text shown while the app extracts a local video file's duration"
-  },
-  "resumableUploadFoundMessage": "A previously interrupted upload for this file was found — the upload will resume from where it left off",
-  "@resumableUploadFoundMessage": {
-    "description": "Info banner shown when a resumable upload session is detected for the selected video file"
-  },
-  "resumeUploadAction": "Resume Upload",
-  "@resumeUploadAction": {
-    "description": "Button label to resume a previously failed/paused video upload"
-  },
-  "uploadPauseResumeInfoMessage": "The video upload can be paused and resumed later; it also resumes automatically after a connection drop instead of starting over.",
-  "@uploadPauseResumeInfoMessage": {
-    "description": "Info note explaining resumable video uploads"
-  },
-  "videoDurationAutoExtractedLabel": "Video duration (extracted automatically, editable) ⏱️",
-  "@videoDurationAutoExtractedLabel": {
-    "description": "Label above the duration fields for an uploaded video file"
-  },
-  "noPdfFileSelected": "No file selected",
-  "@noPdfFileSelected": {
-    "description": "Placeholder shown when no PDF file has been picked yet"
-  },
-  "tapToSelectPdfLabel": "Tap to select PDF",
-  "@tapToSelectPdfLabel": {
-    "description": "Helper text prompting the teacher to pick a PDF file"
-  },
-  "sendNotificationToStudentsLabel": "Send notification to students",
-  "@sendNotificationToStudentsLabel": {
-    "description": "Toggle label for sending a notification when new content is published"
-  },
-  "notifySubscribedStudentsSubtitle": "Alert subscribed students about this new content",
-  "@notifySubscribedStudentsSubtitle": {
-    "description": "Subtitle explaining the notify-students toggle"
-  },
-  "saveChangesUpperAction": "SAVE CHANGES",
-  "@saveChangesUpperAction": {
-    "description": "Submit button label (uppercase) when editing an existing content item"
-  },
-  "resumeAndUploadVideoAction": "Resume & Upload Video",
-  "@resumeAndUploadVideoAction": {
-    "description": "Submit button label when resuming a paused video upload"
-  },
-  "uploadVideoAction": "Upload Video",
-  "@uploadVideoAction": {
-    "description": "Submit button label when starting a fresh video upload"
-  },
-  "createUpperAction": "CREATE",
-  "@createUpperAction": {
-    "description": "Submit button label (uppercase) when creating a new content item"
-  },
-  "deletePermanentlyUpperAction": "DELETE PERMANENTLY",
-  "@deletePermanentlyUpperAction": {
-    "description": "Button label (uppercase) to permanently delete a content item while editing"
-  },
   "myProfileTitle": "MY PROFILE",
   "@myProfileTitle": {
     "description": "Header title on the Profile screen"
-  },
-  "teacherDashboardSubtitle": "TEACHER DASHBOARD",
-  "@teacherDashboardSubtitle": {
-    "description": "Profile screen subtitle shown to teachers"
   },
   "manageYourAccountSubtitle": "MANAGE YOUR ACCOUNT",
   "@manageYourAccountSubtitle": {
@@ -2828,26 +1192,6 @@
   "defaultUserNameLabel": "User",
   "@defaultUserNameLabel": {
     "description": "Fallback display name when the user has no first name set"
-  },
-  "teacherControlsSection": "TEACHER CONTROLS",
-  "@teacherControlsSection": {
-    "description": "Section header for teacher-only options on the Profile screen"
-  },
-  "incomingRequestsMenu": "Incoming Requests",
-  "@incomingRequestsMenu": {
-    "description": "Menu item: teacher's incoming subscription requests"
-  },
-  "myStudentsMenu": "My Students",
-  "@myStudentsMenu": {
-    "description": "Menu item: manage students"
-  },
-  "manageTeamMenu": "Manage Team",
-  "@manageTeamMenu": {
-    "description": "Menu item: manage teaching team"
-  },
-  "financialStatsMenu": "Financial Stats",
-  "@financialStatsMenu": {
-    "description": "Menu item: financial statistics"
   },
   "accountSettingsSection": "ACCOUNT SETTINGS",
   "@accountSettingsSection": {
@@ -2905,49 +1249,9 @@
   "@arabicLanguageOption": {
     "description": "Language option label for Arabic"
   },
-  "hqAudioLabel": "HQ Audio",
-  "@hqAudioLabel": {
-    "description": "Label/snackbar text shown when high-quality audio track is active"
-  },
   "doubleSpeedLabel": "speed×2",
   "@doubleSpeedLabel": {
     "description": "Badge shown while the user is fast-forwarding by holding to seek at double speed"
-  },
-  "freeAccessLabel": "Free Access",
-  "@freeAccessLabel": {
-    "description": "Label shown instead of a price when a course is free"
-  },
-  "videoScreenshotSaved": "Screenshot saved",
-  "@videoScreenshotSaved": {
-    "description": "Snackbar shown after a video-frame screenshot is captured and saved encrypted"
-  },
-  "videoScreenshotFailed": "Failed to save screenshot",
-  "@videoScreenshotFailed": {
-    "description": "Snackbar shown when capturing/saving a video-frame screenshot fails"
-  },
-  "videoScreenshotsTitle": "Screenshots",
-  "@videoScreenshotsTitle": {
-    "description": "Title of the video screenshots gallery screen"
-  },
-  "videoScreenshotsTooltip": "View screenshots",
-  "@videoScreenshotsTooltip": {
-    "description": "Tooltip/label for the icon that opens the video screenshots gallery"
-  },
-  "noVideoScreenshotsYet": "No screenshots yet",
-  "@noVideoScreenshotsYet": {
-    "description": "Empty state text in the video screenshots gallery"
-  },
-  "decryptingScreenshots": "Decrypting screenshots…",
-  "@decryptingScreenshots": {
-    "description": "Loading-page label shown while screenshots are being decrypted before the gallery grid appears"
-  },
-  "deleteScreenshotConfirmTitle": "Delete screenshot?",
-  "@deleteScreenshotConfirmTitle": {
-    "description": "Confirmation dialog title when deleting a video screenshot"
-  },
-  "deleteScreenshotConfirmBody": "This screenshot will be permanently deleted.",
-  "@deleteScreenshotConfirmBody": {
-    "description": "Confirmation dialog body when deleting a video screenshot"
   },
   "flashcardsSectionTitle": "Flashcards",
   "@flashcardsSectionTitle": {
@@ -2973,14 +1277,6 @@
   "flashcardStudy": "Study",
   "@flashcardStudy": {
     "description": "Deck button label when the student has not started the deck"
-  },
-  "flashcardContinue": "Continue",
-  "@flashcardContinue": {
-    "description": "Deck button label when the student has partial progress"
-  },
-  "flashcardReview": "Review",
-  "@flashcardReview": {
-    "description": "Deck button label when the student knows every card"
   },
   "flashcardHidden": "Hidden from students",
   "@flashcardHidden": {
@@ -3058,14 +1354,6 @@
   "@flashcardShuffleTooltip": {
     "description": "Tooltip of the shuffle toggle in the study screen"
   },
-  "flashcardOnlyUnknownTooltip": "Unknown cards only",
-  "@flashcardOnlyUnknownTooltip": {
-    "description": "Tooltip of the unknown-only toggle in the study screen"
-  },
-  "flashcardOnlyUnknownChip": "Unknown only",
-  "@flashcardOnlyUnknownChip": {
-    "description": "Chip shown while studying only unknown cards"
-  },
   "flashcardRoundChip": "Round {round}",
   "@flashcardRoundChip": {
     "description": "Chip showing the current round number",
@@ -3074,10 +1362,6 @@
         "type": "int"
       }
     }
-  },
-  "flashcardNoUnknown": "You know every card! Nothing left to review.",
-  "@flashcardNoUnknown": {
-    "description": "Snackbar when unknown-only is turned on but every card is known"
   },
   "flashcardClose": "Close",
   "@flashcardClose": {
@@ -3278,70 +1562,6 @@
   "@notInAccountNote": {
     "description": "Neutral note on the Course Details screen for a course that is not yet part of the student's account. Must not mention buying, prices or payment."
   },
-  "offlineEntryRemainingMessage": "No internet. You have {remaining} of {maxEntries} offline entries left. After that you must connect to the internet once to reset the limit.",
-  "@offlineEntryRemainingMessage": {
-    "description": "Snackbar shown on each offline app entry. {remaining} = offline entries left after this one, {maxEntries} = total allowed",
-    "placeholders": {
-      "remaining": {
-        "type": "int",
-        "example": "3"
-      },
-      "maxEntries": {
-        "type": "int",
-        "example": "5"
-      }
-    }
-  },
-  "offlineEntryLastMessage": "No internet. This is your last offline entry; you must connect to the internet before next time to reset the limit.",
-  "@offlineEntryLastMessage": {
-    "description": "Snackbar shown when the user just used their last allowed offline entry"
-  },
-  "offlineLimitTitle": "Offline Access Limit Reached",
-  "@offlineLimitTitle": {
-    "description": "Title of the blocking screen shown when all offline entries are used"
-  },
-  "offlineLimitBody": "You have used {maxEntries} of {maxEntries} offline entries. To continue, connect to the internet once so your account can be verified.",
-  "@offlineLimitBody": {
-    "description": "Body of the blocking screen shown when all offline entries are used",
-    "placeholders": {
-      "maxEntries": {
-        "type": "int",
-        "example": "5"
-      }
-    }
-  },
-  "offlineLimitHowTitle": "How it works",
-  "@offlineLimitHowTitle": {
-    "description": "Heading of the explanation card on the blocking screen"
-  },
-  "offlineLimitRule1": "You can open the app offline up to {maxEntries} times.",
-  "@offlineLimitRule1": {
-    "description": "Rule 1 on the blocking screen",
-    "placeholders": {
-      "maxEntries": {
-        "type": "int",
-        "example": "5"
-      }
-    }
-  },
-  "offlineLimitRule2": "After that, you must connect to the internet at least once so your account and access can be verified.",
-  "@offlineLimitRule2": {
-    "description": "Rule 2 on the blocking screen"
-  },
-  "offlineLimitRule3": "Every successful connection resets the count back to {maxEntries}, so you need to connect once every {maxEntries} offline entries.",
-  "@offlineLimitRule3": {
-    "description": "Rule 3 on the blocking screen",
-    "placeholders": {
-      "maxEntries": {
-        "type": "int",
-        "example": "5"
-      }
-    }
-  },
-  "offlineLimitStillOffline": "Still no internet connection. Check your connection and try again.",
-  "@offlineLimitStillOffline": {
-    "description": "Snackbar shown when the user taps retry on the blocking screen but there is still no connection"
-  },
   "playbackSpeedTitle": "Playback speed",
   "@playbackSpeedTitle": {
     "description": "Title of the playback speed sheet in the video players"
@@ -3349,9 +1569,5 @@
   "normalSpeedLabel": "Normal",
   "@normalSpeedLabel": {
     "description": "Button in the playback speed sheet that resets speed to 1x"
-  },
-  "rotateScreen": "Rotate screen",
-  "@rotateScreen": {
-    "description": "Tooltip of the video player button that toggles portrait/landscape even when the phone's rotation lock is on"
   }
 }
