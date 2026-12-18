@@ -161,20 +161,6 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
     }
   }
 
-  // ✅ [جديد] أسماء المجلدات المستخدمة بالفعل في هذه المادة (بدون تكرار)،
-  // بترتيب أول ظهور، لعرضها كاقتراحات سريعة عند إضافة/تعديل فصل.
-  List<String> _existingFolderNames() {
-    final chapters = _content?['chapters'] as List? ?? [];
-    final List<String> result = [];
-    for (final ch in chapters) {
-      final String name = ((ch['folder_name'] as String?) ?? '').trim();
-      if (name.isNotEmpty && !result.contains(name)) {
-        result.add(name);
-      }
-    }
-    return result;
-  }
-
 
   void _updateChapterList(dynamic result) {
     if (result == true) {

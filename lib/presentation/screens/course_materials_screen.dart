@@ -385,40 +385,4 @@ class _CourseMaterialsScreenState extends State<CourseMaterialsScreen> {
       ),
     );
   }
-
-  // ⏳ [Feature B] شارة صغيرة "باقي N يوم" — نفس تصميم my_courses_screen.dart،
-  // مكرَّرة هنا محلياً (بدل استيراد الشاشة الأخرى) لإبقاء الشاشتين مستقلتين.
-  // تتحول للون التحذير (أحمر) عندما يتبقى أسبوع أو أقل.
-  Widget _buildExpiryBadge(int daysLeft) {
-    final bool soon = AppState().isExpiringSoon(daysLeft);
-    final Color color = soon ? AppColors.error : AppColors.textSecondary;
-    final bool isArabic = AppState.isArabic;
-    final String label = daysLeft <= 0
-        ? (isArabic ? 'ينتهي اليوم' : 'Expires today')
-        : (isArabic ? 'باقي $daysLeft يوم' : '$daysLeft day(s) left');
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withOpacity(0.3), width: 0.5),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(LucideIcons.clock, size: 9, color: color),
-          const SizedBox(width: 3),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: 8,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

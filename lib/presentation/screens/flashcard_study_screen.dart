@@ -387,12 +387,6 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     );
   }
 
-  void _snack(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: AppColors.flashcardAccent),
-    );
-  }
-
   // ───────────────────────── البناء ─────────────────────────
 
   @override

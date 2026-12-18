@@ -757,8 +757,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     });
   }
 
-  bool get _isSeekLocked => _seekLockCount > 0;
-
   void _onDoubleTapLeft() {
     if (_isDisposing || _isError) return;
 

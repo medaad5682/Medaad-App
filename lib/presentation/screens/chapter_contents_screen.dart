@@ -688,26 +688,6 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
     );
   }
 
-  Widget _buildStatusButton(String label, Color color, IconData icon) {
-    return Container(
-      height: 48,
-      alignment: Alignment.center,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 6),
-          Text(label,
-              style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.5,
-                  color: color)),
-        ],
-      ),
-    );
-  }
-
   Widget _buildEmptyState(IconData icon, String message) {
     // 🔄 قابلة للسحب للتحديث حتى لو القائمة فاضية (RefreshIndicator يحتاج عنصراً قابلاً للتمرير)
     return LayoutBuilder(builder: (context, constraints) {
