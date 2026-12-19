@@ -63,6 +63,13 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 // قائمة الجذور الموثوقة
 const List<String> _trustedRootCerts = [gtsRootR4, isrgRootX1];
 
+/// 🔒 [الجزء 1] true = العميل ده بيتصل مباشرة بالسيرفر ويتجاهل أي proxy جاي من
+/// متغيرات البيئة (HTTP_PROXY / HTTPS_PROXY). ده بيقفل طريقة سهلة بتستخدمها
+/// أدوات زي mitmproxy / Fiddler لما تتشغّل مع التطبيق بمتغير بيئة.
+/// لو طالب واحد على الأقل بيتصل بالإنترنت من خلال proxy بيتحدد بمتغير بيئة
+/// (نادر جدًا) وبلّغك إن التطبيق مش بيتصل، غيّرها لـ false.
+const bool kForceDirectConnection = true;
+
 class ApiClient {
   // ✅ 2. حماية الـ TLS Certificate Pinning (منع هجمات MITM) — محوّل مشترك
   //    بين العميل الرئيسي و ApiClient.bare.
@@ -79,7 +86,12 @@ class ApiClient {
           // إجبار التطبيق على الثقة بهذه الجذور المحددة فقط
           securityContext.setTrustedCertificatesBytes(certBytes);
 
-          return HttpClient(context: securityContext);
+          final client = HttpClient(context: securityContext);
+          // 🔒 [الجزء 1] اتصال مباشر دايمًا (راجع kForceDirectConnection).
+          if (kForceDirectConnection) {
+            client.findProxy = (_) => 'DIRECT';
+          }
+          return client;
         },
       );
 
