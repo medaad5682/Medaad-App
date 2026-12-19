@@ -12,6 +12,7 @@ import 'core/services/crash_reporter.dart';
 import 'core/services/platform_headers.dart';
 import 'core/services/storage_service.dart';
 import 'core/services/windows_security/security_monitor.dart';
+import 'core/services/windows_security/focus_guard.dart'; // 🔒 [الجزء 5]
 import 'core/services/windows_security/win32_bindings.dart';
 import 'core/theme/app_theme_config.dart';
 
@@ -134,6 +135,16 @@ void main() async {
         'Windows version check — continuing without screen-capture '
         'protection rather than blocking the app.');
   }
+
+  // 🔒 [الجزء 5] التطبيق كله ملء شاشة وفوق كل حاجة من لحظة الفتح، مش بس أثناء
+  // الفيديو. fail-open: لو فشلت، التطبيق يشتغل عادي في نافذة طبيعية.
+  if (!Win32Bindings.enterKioskMode()) {
+    debugPrint('⚠️ enterKioskMode() failed — continuing in normal windowed '
+        'mode rather than blocking the app.');
+  }
+  // بداية مراقبة فقد التركيز على مستوى التطبيق كله (راجع focus_guard.dart
+  // للتفاصيل والتحذير الصريح بخصوص حدودها).
+  FocusGuard.instance.start();
 
   runZonedGuarded<Future<void>>(() async {
     // 🪟 الـ secret بيتفك ويترجع من كود native (app_secret_channel.cpp)،

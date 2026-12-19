@@ -1,4 +1,5 @@
 import 'package:Medaad/core/services/app_state.dart';
+import 'package:Medaad/core/services/windows_security/focus_guard.dart'; // 🔒 [الجزء 5]
 import 'package:Medaad/core/services/windows_security/security_error_codes.dart';
 import 'package:Medaad/core/services/windows_security/security_monitor.dart';
 import 'package:Medaad/core/theme/app_theme.dart';
@@ -54,6 +55,46 @@ class EduVantageApp extends StatelessWidget {
                           Positioned.fill(
                             child: SecurityBlockOverlay(reason: reason),
                           ),
+                        // 🔒 [الجزء 5] تحذير فقد التركيز على مستوى التطبيق
+                        // كله: بيبان فورًا لما نافذة تانية تبقى المتصدرة،
+                        // وبيختفي لو التركيز رجع. لو فضل التركيز غايب،
+                        // FocusGuard بيقفل التطبيق بالكامل بعد مهلة قصيرة
+                        // (راجع focus_guard.dart) — مش بس يشيل التحذير ده.
+                        ValueListenableBuilder<bool>(
+                          valueListenable: FocusGuard.instance.warningVisible,
+                          builder: (context, warning, _) {
+                            if (!warning) return const SizedBox.shrink();
+                            return Positioned.fill(
+                              child: ColoredBox(
+                                color: Colors.black.withOpacity(0.92),
+                                child: Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(24.0),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.warning_rounded,
+                                            color: Colors.amber, size: 48),
+                                        const SizedBox(height: 16),
+                                        // ⚠️ نص عربي مباشر عمدًا، زي الملحوظة
+                                        // المطابقة في video_player_screen.dart
+                                        // (مفيش مفتاح ترجمة جاهز لده).
+                                        const Text(
+                                          'التطبيق فقد التركيز — هيتقفل '
+                                          'تلقائيًا لو مرجعتش له',
+                                          style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 18),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       ],
                     );
                   },
