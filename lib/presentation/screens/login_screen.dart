@@ -175,6 +175,8 @@ class _LoginScreenState extends State<LoginScreen>
           'identifier': identifier,
           'password': password,
           'deviceId': deviceId,
+          // 🪟 تفاصيل الجهاز للوحة السوبر أدمن (اختيارية — لو null السيرفر يتجاهلها)
+          'deviceInfo': await WindowsDeviceId.collectInfo(),
         },
         options: Options(
           validateStatus: (status) => status! < 500,
