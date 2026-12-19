@@ -38,7 +38,16 @@ jobs:
         env:
           APP_SECRET_PLAIN: ${{ secrets.WINDOWS_APP_SECRET }}
         run: |
-          $key = @(0x4D,0x65,0x64,0x61,0x61,0x64,0x57,0x69,0x6E,0x53,0x65,0x63,0x32,0x30,0x32,0x36)
+          # 🔒 [الجزء 1] مفتاح XOR عشوائي (16 بايت) جديد في كل بناء، بدل المفتاح
+          # الثابت. بيتمرر للـ C++ عبر APP_SECRET_KEY (راجع runner/CMakeLists.txt).
+          $key = New-Object byte[] 16
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $rng.GetBytes($key)
+          $rng.Dispose()
+          $keyHex = ($key | ForEach-Object { $_.ToString("x2") }) -join ''
+          echo "::add-mask::$keyHex"
+          echo "APP_SECRET_KEY=$keyHex" >> $env:GITHUB_ENV
+
           $bytes = [System.Text.Encoding]::UTF8.GetBytes($env:APP_SECRET_PLAIN)
           $encoded = New-Object byte[] $bytes.Length
           for ($i = 0; $i -lt $bytes.Length; $i++) {
@@ -59,9 +68,15 @@ jobs:
       # 🪟 المتغير APP_SECRET (المُعمّى من الخطوة اللي فوق) بيوصل تلقائيًا
       # لكل الخطوات الجاية في نفس الـ job، وCMake بيقرأه وقت الـ configure
       # (راجع windows/runner/CMakeLists.txt) ويضمّنه في الكود native مباشرة.
+      # 🔒 [الجزء 1] --obfuscate بيشيل أسماء الكلاسات والدوال من الملف التنفيذي
+      # (SecurityMonitor / VmFingerprint ... إلخ) فيصعب فهم كود الأمان بأدوات
+      # الفك. --split-debug-info بيحفظ جدول الأسماء الحقيقي في build/symbols
+      # (بيترفع كـ artifact تحت) عشان تقدر تفك الـ stack traces بـ:
+      #   flutter symbolize -i <stack.txt> -d build/symbols
+      # ⚠️ لو الـ CI رفض أحد الـ flags دي، شيلهم وبلّغني.
       - name: Build Windows (Release)
         shell: pwsh
-        run: flutter build windows --release
+        run: flutter build windows --release --obfuscate --split-debug-info=build/symbols
 
       # نسخ مكتبات VC++ بجانب الـ exe عشان يشتغل على جهاز نظيف
       - name: Bundle VC++ runtime DLLs
@@ -100,3 +115,14 @@ jobs:
           path: build/windows/x64/runner/Release
           if-no-files-found: error
           retention-days: 14
+
+      # 🔒 [الجزء 1] ملفات الـ symbols (لفك الـ stack traces بعد الـ obfuscation).
+      # ⚠️ ماتشاركهاش مع الطلاب ولا تحطها جوا نسخة التطبيق. احتفظ بنسخة من كل
+      # إصدار بتوزّعه (90 يوم هنا؛ نزّلها لو محتاجها أكتر).
+      - name: Upload debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: Medaad-Windows-symbols
+          path: build/symbols
+          if-no-files-found: warn
+          retention-days: 90
