@@ -9,6 +9,10 @@
 // حرفيًا** لمفتاح kXorKey هناك. لو غيّرت واحد غيّر التاني فورًا.
 //
 // تذكير: هذا obfuscation (يمنع ظهور القيمة في `strings`) وليس تشفيرًا حقيقيًا.
+//
+// 🔒 [الجزء 1] الأداة دي بقت للبناء المحلي فقط (flutter run / build على جهازك).
+// بناء GitHub Actions بقى يولّد مفتاح XOR عشوائي لكل إصدار بنفسه (راجع
+// .github/workflows/windows_build.yml) ومبيستخدمش المفتاح الثابت اللي هنا.
 
 import 'dart:convert';
 import 'dart:io';
