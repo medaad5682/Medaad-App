@@ -71,29 +71,34 @@ const List<String> _trustedRootCerts = [gtsRootR4, isrgRootX1];
 const bool kForceDirectConnection = true;
 
 class ApiClient {
+  // 🔒 [الجزء 3] نفس منطق الـ pinning والاتصال المباشر تحت، لكن كـ HttpClient
+  // خام (من غير طبقة Dio) — ده اللي [LocalVideoProxy] بيستخدمه عشان يجيب
+  // الفيديو/الصوت بنفسه بدل ما يدّي المشغّل (libmpv) رابط Bunny مباشرة.
+  // استخرجناها هنا عشان يبقى فيه نسخة واحدة بس من إعدادات الـ pinning، مش
+  // نسختين ممكن يختلفوا مع الوقت.
+  static HttpClient createPinnedHttpClient() {
+    // دمج كل الشهادات الجذرية في بايتات واحدة (PEM متعدد)
+    final List<int> certBytes = utf8.encode(_trustedRootCerts.join('\n'));
+
+    // إنشاء السياق الأمني وإلغاء ثقة النظام (منع الشهادات المزيفة)
+    final SecurityContext securityContext =
+        SecurityContext(withTrustedRoots: false);
+
+    // إجبار التطبيق على الثقة بهذه الجذور المحددة فقط
+    securityContext.setTrustedCertificatesBytes(certBytes);
+
+    final client = HttpClient(context: securityContext);
+    // 🔒 [الجزء 1] اتصال مباشر دايمًا (راجع kForceDirectConnection).
+    if (kForceDirectConnection) {
+      client.findProxy = (_) => 'DIRECT';
+    }
+    return client;
+  }
+
   // ✅ 2. حماية الـ TLS Certificate Pinning (منع هجمات MITM) — محوّل مشترك
   //    بين العميل الرئيسي و ApiClient.bare.
-  static IOHttpClientAdapter _pinnedAdapter() => IOHttpClientAdapter(
-        createHttpClient: () {
-          // دمج كل الشهادات الجذرية في بايتات واحدة (PEM متعدد)
-          final List<int> certBytes =
-              utf8.encode(_trustedRootCerts.join('\n'));
-
-          // إنشاء السياق الأمني وإلغاء ثقة النظام (منع الشهادات المزيفة)
-          final SecurityContext securityContext =
-              SecurityContext(withTrustedRoots: false);
-
-          // إجبار التطبيق على الثقة بهذه الجذور المحددة فقط
-          securityContext.setTrustedCertificatesBytes(certBytes);
-
-          final client = HttpClient(context: securityContext);
-          // 🔒 [الجزء 1] اتصال مباشر دايمًا (راجع kForceDirectConnection).
-          if (kForceDirectConnection) {
-            client.findProxy = (_) => 'DIRECT';
-          }
-          return client;
-        },
-      );
+  static IOHttpClientAdapter _pinnedAdapter() =>
+      IOHttpClientAdapter(createHttpClient: createPinnedHttpClient);
 
   // 🆕 عميل بنفس الـ Pinning ومع هيدرز المنصة فقط (x-app-secret + x-platform)،
   // **بدون** JWT ولا x-device-id. يُستخدم للطلبات العامة قبل تسجيل الدخول
