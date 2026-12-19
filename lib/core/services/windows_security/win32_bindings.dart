@@ -50,6 +50,12 @@ typedef _SetWindowDisplayAffinityNative = ffi.Int32 Function(
 typedef _SetWindowDisplayAffinityDart = int Function(
     ffi.Pointer<ffi.Void>, int);
 
+// 🔒 [الجزء 1] BOOL GetWindowDisplayAffinity(HWND hWnd, DWORD* pdwAffinity)
+typedef _GetWindowDisplayAffinityNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>);
+typedef _GetWindowDisplayAffinityDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>);
+
 typedef _IsDebuggerPresentNative = ffi.Int32 Function();
 typedef _IsDebuggerPresentDart = int Function();
 
@@ -191,6 +197,7 @@ class Win32Bindings {
         final hwnd = findWindow(classNamePtr, titlePtr);
         if (hwnd == ffi.nullptr) return false;
         final result = setAffinity(hwnd, wdaExcludeFromCapture);
+        if (result != 0) _captureProtectionEverApplied = true;
         return result != 0;
       } finally {
         calloc.free(classNamePtr);
@@ -198,6 +205,66 @@ class Win32Bindings {
       }
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 🔒 [الجزء 1] true بس لو حماية منع التسجيل اتطبّقت بنجاح مرة على الأقل.
+  /// بنستخدمها عشان نفرّق بين "الجهاز مش بيدعم الحماية أصلًا" (نكمّل عادي،
+  /// زي ما كان مقصود من الأول) وبين "الحماية كانت شغالة واتشالت" (تلاعب).
+  static bool _captureProtectionEverApplied = false;
+
+  /// بيتأكد إن حماية منع التسجيل لسه مفعّلة على نافذة التطبيق، وبيعيد تطبيقها
+  /// لو اتشالت.
+  ///   - true  : الحماية شغالة (أو اتعادت وشغالة).
+  ///   - false : كانت شغالة قبل كده، واتشالت، ومقدرناش نرجّعها (تلاعب مشتبه).
+  ///   - null  : مقدرناش نحدد (النافذة مش لاقيينها / الحماية عمرها ما اتطبّقت
+  ///             على الجهاز ده / خطأ) — ده "مفيش حكم" مش "فشل".
+  static bool? verifyScreenCaptureProtection() {
+    final user32 = _u32;
+    if (user32 == null) return null;
+    try {
+      final findWindow = user32
+          .lookupFunction<_FindWindowWNative, _FindWindowWDart>(
+              'FindWindowW');
+      final setAffinity = user32
+          .lookupFunction<_SetWindowDisplayAffinityNative,
+              _SetWindowDisplayAffinityDart>('SetWindowDisplayAffinity');
+      final getAffinity = user32
+          .lookupFunction<_GetWindowDisplayAffinityNative,
+              _GetWindowDisplayAffinityDart>('GetWindowDisplayAffinity');
+
+      final classNamePtr = 'MedaadWindowsAppWindow'.toNativeUtf16();
+      final titlePtr = 'Medaad'.toNativeUtf16();
+      final affinityPtr = calloc<ffi.Uint32>();
+      try {
+        final hwnd = findWindow(classNamePtr, titlePtr);
+        if (hwnd == ffi.nullptr) return null;
+
+        bool isProtected() =>
+            getAffinity(hwnd, affinityPtr) != 0 &&
+            affinityPtr.value == wdaExcludeFromCapture;
+
+        if (isProtected()) {
+          _captureProtectionEverApplied = true;
+          return true;
+        }
+
+        // مش مفعّلة. نحاول نعيد تطبيقها ونقرأها تاني.
+        setAffinity(hwnd, wdaExcludeFromCapture);
+        if (isProtected()) {
+          _captureProtectionEverApplied = true;
+          return true;
+        }
+
+        // لسه مش مفعّلة: لو عمرها ما اشتغلت على الجهاز ده فمفيش حكم.
+        return _captureProtectionEverApplied ? false : null;
+      } finally {
+        calloc.free(classNamePtr);
+        calloc.free(titlePtr);
+        calloc.free(affinityPtr);
+      }
+    } catch (_) {
+      return null;
     }
   }
 

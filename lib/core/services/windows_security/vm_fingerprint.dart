@@ -83,19 +83,39 @@ class VmFingerprint {
     return false;
   }
 
+  /// 🔒 [الجزء 1] نتيجة فحص الـ MAC بتتخزّن بعد أول تشغيل ناجح: عناوين الـ MAC
+  /// مش بتتغير أثناء تشغيل التطبيق، فمفيش داعي نفتح عملية `getmac` جديدة كل
+  /// 5 ثواني (كانت بتستهلك موارد وبتدي فرصة لأي أداة تراقب/تعطّل العملية).
+  static bool? _macCheckCache;
+
   /// بنستخدم أداة `getmac` المدمجة في ويندوز (بدل قراءة بنية
   /// IP_ADAPTER_ADDRESSES المعقدة عبر FFI يدوي — خطر أعلى بكتير بلا اختبار
   /// فعلي). الأداة موجودة في أي Windows بدون صلاحيات خاصة.
+  ///
+  /// 🔒 [الجزء 1] بنشغّلها بالمسار الكامل `%SystemRoot%\System32\getmac.exe`
+  /// بدل الاسم المجرد؛ لأن ويندوز بيدوّر على الاسم المجرد في مجلد التطبيق
+  /// الأول، فأي حد يحط `getmac.exe` مزيّف جنب الـ exe كان يقدر يعطّل الفحص.
   static Future<bool> _checkMacAddresses() async {
+    final cached = _macCheckCache;
+    if (cached != null) return cached;
     try {
-      final result = await Process.run('getmac', ['/fo', 'csv', '/nh'])
+      final root = Platform.environment['SystemRoot'] ??
+          Platform.environment['windir'] ??
+          r'C:\Windows';
+      final exe = '$root\\System32\\getmac.exe';
+      final result = await Process.run(exe, ['/fo', 'csv', '/nh'])
           .timeout(const Duration(seconds: 3));
-      if (result.exitCode != 0) return false;
+      if (result.exitCode != 0) return false; // مش بنخزّن الفشل: نحاول تاني
       final output = (result.stdout as String).toUpperCase();
+      var found = false;
       for (final prefix in _macOuiPrefixes) {
-        if (output.contains(prefix)) return true;
+        if (output.contains(prefix)) {
+          found = true;
+          break;
+        }
       }
-      return false;
+      _macCheckCache = found;
+      return found;
     } catch (_) {
       return false;
     }

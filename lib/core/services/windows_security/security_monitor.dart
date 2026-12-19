@@ -12,6 +12,7 @@ import '../crash_reporter.dart';
 import 'security_error_codes.dart';
 import 'tamper_guard.dart';
 import 'vm_fingerprint.dart';
+import 'win32_bindings.dart';
 
 class SecurityMonitor {
   SecurityMonitor._();
@@ -24,6 +25,11 @@ class SecurityMonitor {
 
   Timer? _timer;
   bool _checking = false;
+
+  /// 🔒 [الجزء 1] عدد مرات الفحص المتتالية اللي طلعت فيها حماية منع التسجيل
+  /// مفقودة. بنستنى مرتين ورا بعض قبل الحظر عشان لحظة عابرة (مثلاً النافذة
+  /// بتتعمل من جديد) متحظرش طالب بريء.
+  int _captureLostStreak = 0;
 
   /// تُستدعى مرة واحدة بعد runApp(). بتعمل الفحص الأول فورًا، وبعدين كل 5 ثواني.
   void start() {
@@ -57,6 +63,21 @@ class SecurityMonitor {
         if (await TamperGuard.isFridaDetected()) {
           _trigger(SecurityBlockReason.instrumentation);
           return;
+        }
+      } catch (_) {}
+
+      // 🔒 [الجزء 1] التأكد إن حماية منع التسجيل لسه شغالة (وإعادة تطبيقها لو
+      // اتشالت). null = مفيش حكم → fail-open زي باقي الفحوصات.
+      try {
+        final protected = Win32Bindings.verifyScreenCaptureProtection();
+        if (protected == false) {
+          _captureLostStreak++;
+          if (_captureLostStreak >= 2) {
+            _trigger(SecurityBlockReason.captureProtectionLost);
+            return;
+          }
+        } else {
+          _captureLostStreak = 0;
         }
       } catch (_) {}
 
