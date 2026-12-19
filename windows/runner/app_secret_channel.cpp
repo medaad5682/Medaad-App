@@ -14,6 +14,15 @@
 #define APP_SECRET_OBFUSCATED_HEX ""
 #endif
 
+// 🔒 [الجزء 1] مفتاح الـ XOR الخاص بالبناء ده (hex). الـ workflow بيولّده عشوائي
+// في كل بناء (راجع windows_build.yml)، فكل إصدار من التطبيق بيستخدم مفتاح
+// مختلف، وأي سكربت عام لفك الـ secret من إصدار قديم مش هيشتغل على الجديد.
+// لو مش متعرّف (بناء محلي)، بنرجع للمفتاح الثابت kXorKey تحت — وده اللي
+// tool/encode_secret.dart بيستخدمه.
+#ifndef APP_SECRET_XOR_KEY_HEX
+#define APP_SECRET_XOR_KEY_HEX ""
+#endif
+
 namespace {
 
 // 🪟 مفتاح XOR ثابت — obfuscation (يمنع ظهور القيمة في `strings` أو قراءة
@@ -32,25 +41,46 @@ int HexDigit(char c) {
   return -1;
 }
 
+// بيحوّل نص hex لبايتات. بيرجع false لو النص فاضي أو فردي الطول أو تالف.
+bool HexToBytes(const std::string& hex, std::vector<unsigned char>* out) {
+  out->clear();
+  if (hex.empty() || (hex.size() % 2) != 0) return false;
+  out->reserve(hex.size() / 2);
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+    const int hi = HexDigit(hex[i]);
+    const int lo = HexDigit(hex[i + 1]);
+    if (hi < 0 || lo < 0) {
+      out->clear();
+      return false;
+    }
+    out->push_back(static_cast<unsigned char>((hi << 4) | lo));
+  }
+  return true;
+}
+
+// 🔒 [الجزء 1] المفتاح الفعّال: مفتاح وقت البناء لو موجود وسليم، وإلا المفتاح
+// الثابت (kXorKey) للتوافق مع البناء المحلي.
+std::vector<unsigned char> ActiveXorKey() {
+  std::vector<unsigned char> key;
+  if (HexToBytes(std::string(APP_SECRET_XOR_KEY_HEX), &key) && !key.empty()) {
+    return key;
+  }
+  return std::vector<unsigned char>(kXorKey, kXorKey + kXorKeyLength);
+}
+
 // بيرجع "" لو القيمة مش موجودة أو تالفة — فشل آمن، مش استثناء بيوقف التطبيق.
 std::string DecodeAppSecret() {
   const std::string hex(APP_SECRET_OBFUSCATED_HEX);
   if (hex.empty()) return "";
 
   std::vector<unsigned char> bytes;
-  bytes.reserve(hex.size() / 2);
-  for (size_t i = 0; i + 1 < hex.size(); i += 2) {
-    const int hi = HexDigit(hex[i]);
-    const int lo = HexDigit(hex[i + 1]);
-    if (hi < 0 || lo < 0) return "";  // hex تالف
-    bytes.push_back(static_cast<unsigned char>((hi << 4) | lo));
-  }
+  if (!HexToBytes(hex, &bytes)) return "";  // hex تالف
 
+  const std::vector<unsigned char> key = ActiveXorKey();
   std::string result;
   result.reserve(bytes.size());
   for (size_t i = 0; i < bytes.size(); i++) {
-    result.push_back(
-        static_cast<char>(bytes[i] ^ kXorKey[i % kXorKeyLength]));
+    result.push_back(static_cast<char>(bytes[i] ^ key[i % key.size()]));
   }
   return result;
 }

@@ -39,6 +39,12 @@ if(DEFINED ENV{APP_SECRET})
   target_compile_definitions(${BINARY_NAME} PRIVATE "APP_SECRET_OBFUSCATED_HEX=\"$ENV{APP_SECRET}\"")
 endif()
 
+# 🔒 [الجزء 1] مفتاح XOR عشوائي لكل بناء (بيولّده الـ workflow). لو مش موجود
+# (بناء محلي) بيستخدم الكود المفتاح الثابت القديم تلقائيًا.
+if(DEFINED ENV{APP_SECRET_KEY})
+  target_compile_definitions(${BINARY_NAME} PRIVATE "APP_SECRET_XOR_KEY_HEX=\"$ENV{APP_SECRET_KEY}\"")
+endif()
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
