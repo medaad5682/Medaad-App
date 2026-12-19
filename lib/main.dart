@@ -74,6 +74,13 @@ Future<void> _initStorageAfterAppReady() async {
   }
 }
 
+/// 🔒 [الجزء 1] لوج الإقلاع (startup.log) بقى مقفول في نسخ الـ release لأنه
+/// بيكتب على ديسك الطالب تفاصيل داخلية (حالة الحماية، أخطاء، stack traces)
+/// تساعد أي حد يدرس التطبيق. لو احتجته في تشخيص مشكلة عند طالب، ابنِ نسخة
+/// تشخيصية بـ:  flutter build windows --release --dart-define=STARTUP_LOG=true
+const bool _kStartupLog =
+    bool.fromEnvironment('STARTUP_LOG', defaultValue: !kReleaseMode);
+
 // 🔧 DIAGNOSTIC: startup checkpoints written to %LOCALAPPDATA%/Medaad/startup.log
 String _trim(Object? stack, [int max = 3000]) {
   final text = stack?.toString() ?? '(no stack)';
@@ -81,6 +88,7 @@ String _trim(Object? stack, [int max = 3000]) {
 }
 
 void _startupLog(String msg) {
+  if (!_kStartupLog) return;
   try {
     final base = Platform.environment['LOCALAPPDATA'];
     if (base == null || base.isEmpty) return;
@@ -100,12 +108,14 @@ void main() async {
   _startupLog('dart main entered');
   // 🔧 DIAGNOSTIC: mirror every debugPrint in the app into the log file.
   final DebugPrintCallback originalDebugPrint = debugPrint;
-  debugPrint = (String? message, {int? wrapWidth}) {
-    originalDebugPrint(message, wrapWidth: wrapWidth);
-    if (message != null && message.isNotEmpty) {
-      _startupLog('print: $message');
-    }
-  };
+  if (_kStartupLog) {
+    debugPrint = (String? message, {int? wrapWidth}) {
+      originalDebugPrint(message, wrapWidth: wrapWidth);
+      if (message != null && message.isNotEmpty) {
+        _startupLog('print: $message');
+      }
+    };
+  }
 
   // 🪟 أول حاجة بتحصل: فحص إصدار Windows (فحص صادق وواضح، مش جزء من طبقة
   // "الفشل الهادئ" الخاصة بـ VM/debugger/Frida — ده مجرد متطلب توافق عادي).
