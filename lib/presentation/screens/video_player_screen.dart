@@ -13,6 +13,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
+import '../../core/services/local_video_proxy.dart'; // 🔒 [الجزء 3]
 import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
 import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [الجزء 1]
 import '../../data/models/watermark_config.dart';
@@ -138,6 +139,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Timer? _countdownTimer;
 
   bool _isDisposing = false;
+  LocalVideoProxy? _videoProxy; // 🔒 [الجزء 3]
 
   // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
   WatermarkConfig _wm = WatermarkConfig.defaults;
@@ -187,6 +189,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // 🔒 [الجزء 1] لو الحظر الأمني اشتغل، لازم المشغّل يقف فعليًا مش بس
     // تتغطى الشاشة (الـ overlay لوحده كان بيسيب الفيديو شغال تحته).
     SecurityMonitor.instance.blocked.addListener(_onSecurityBlockChanged);
+    // ملحوظة: ملء الشاشة الإجباري ومراقبة فقد التركيز بقوا على مستوى
+    // التطبيق كله، مش هنا تحديدًا — راجع main.dart و
+    // core/services/windows_security/focus_guard.dart.
 
     // ✅ [RIPPLE] تهيئة متحكمات أنيميشن الدوائر المتموجة
     _leftRippleController = AnimationController(
@@ -532,6 +537,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final int playGen = ++_playGeneration;
     _sourceOpened = false; // ✅ [AUTOPLAY-FIX-2] تجاهل أحداث buffering القديمة
 
+    // 🔒 [الجزء 3] أي بروكسي محلي من مصدر سابق (جودة مختلفة/محاولة سابقة)
+    // بقى مصادره قديمة — اقفله قبل ما نبدأ مصدر جديد. بنمسح المتغيّر فورًا
+    // عشان أي _handle لسه شغال من الجلسة القديمة يكمّل من غير ما يلمس
+    // مصدر الجلسة الجديدة بالغلط.
+    final staleProxy = _videoProxy;
+    _videoProxy = null;
+    if (staleProxy != null) unawaited(staleProxy.stop());
+
     // ✅ [QUALITY-SWITCH RESUME FIX] نخزّن الهدف هنا فقط. الـ seek الفعلي
     // يحدث لاحقًا داخل مستمع buffering أعلاه، بعد أن يصبح المصدر الجديد
     // قابلاً للـ seek فعلياً — انظر الشرح هناك.
@@ -575,6 +588,25 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       final bool isYoutubeSource = playUrl.contains('googlevideo.com');
       final headers = isYoutubeSource ? _youtubeHeaders : _serverHeaders;
+
+      // 🔒 [الجزء 3] يوتيوب مش محتوانا (وروابطه مربوطة بالـ IP بتاع الطالب
+      // وقت الطلب، فتمريرها عبر بروكسي محلي غالبًا هيكسرها) — نسيبها زي ما
+      // هي. لأي حاجة تانية، نحاول نبدّل الرابط الحقيقي برابط محلي؛ لو فشل
+      // لأي سبب، playUrl/audioUrl بيفضلوا زي ما كانوا (fallback آمن تلقائي).
+      if (!isYoutubeSource) {
+        final proxy = await LocalVideoProxy.startFor(playUrl);
+        if (proxy != null && playGen == _playGeneration) {
+          _videoProxy = proxy;
+          playUrl = proxy.primaryUrl;
+          if (audioUrl != null) {
+            audioUrl = proxy.proxyUrlFor(audioUrl) ?? audioUrl;
+          }
+        } else {
+          // فات تبديل الجيل أثناء الانتظار (مستخدم بدّل فيديو بسرعة) أو فشل
+          // البدء — في الحالتين اقفل أي بروكسي اتعمل ومايتسيبش معلّق.
+          unawaited(proxy?.stop());
+        }
+      }
 
       // ✅ [RESUME-FIX] نخلّي mpv نفسه يبدأ من موضع الاستئناف أثناء تحميل
       // الملف (خيار `start`) بدل الاعتماد على seek() بعد التحميل فقط — ده
@@ -1001,6 +1033,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       await _player.stop();
       await _player.dispose();
       await WakelockPlus.disable();
+      try {
+        await _videoProxy?.stop(); // 🔒 [الجزء 3]
+      } catch (_) {}
+      _videoProxy = null;
     } catch (e) {
       debugPrint("⚠️ SafeExit Error: $e");
     } finally {
