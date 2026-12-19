@@ -828,6 +828,81 @@ class Win32Bindings {
     }
   }
 
+  /// قراءة قيمة رقمية (REG_QWORD / REG_DWORD / REG_BINARY حتى 8 بايت، little-endian)
+  /// من الـ registry. بنستخدمها لحجم ذاكرة كارت الشاشة
+  /// (HardwareInformation.qwMemorySize). null لو المفتاح/القيمة مش موجودين
+  /// أو حصل أي خطأ — نفس فلسفة readRegistryString.
+  static int? readRegistryInt(
+    ffi.Pointer<ffi.Void> hive,
+    String subKey,
+    String valueName,
+  ) {
+    final advapi32 = _adv32;
+    if (advapi32 == null) return null;
+    try {
+      final regOpenKeyExW = advapi32
+          .lookupFunction<_RegOpenKeyExWNative, _RegOpenKeyExWDart>(
+              'RegOpenKeyExW');
+      final regQueryValueExW = advapi32
+          .lookupFunction<_RegQueryValueExWNative, _RegQueryValueExWDart>(
+              'RegQueryValueExW');
+      final regCloseKey = advapi32
+          .lookupFunction<_RegCloseKeyNative, _RegCloseKeyDart>(
+              'RegCloseKey');
+
+      final subKeyPtr = subKey.toNativeUtf16();
+      final valueNamePtr = valueName.toNativeUtf16();
+      final hKeyOut = calloc<ffi.Pointer<ffi.Void>>();
+      ffi.Pointer<ffi.Void> hKey = ffi.nullptr;
+      try {
+        final openResult =
+            regOpenKeyExW(hive, subKeyPtr, 0, _keyQueryValue, hKeyOut);
+        if (openResult != 0) return null;
+        hKey = hKeyOut.value;
+
+        final typeOut = calloc<ffi.Uint32>();
+        final sizeOut = calloc<ffi.Uint32>();
+        try {
+          var result = regQueryValueExW(
+              hKey, valueNamePtr, ffi.nullptr, typeOut, ffi.nullptr, sizeOut);
+          if (result != 0 || sizeOut.value == 0) return null;
+
+          final type = typeOut.value; // 3 = BINARY, 4 = DWORD, 11 = QWORD
+          if (type != 3 && type != 4 && type != 11) return null;
+          final byteSize = sizeOut.value;
+          if (byteSize > 8) return null;
+
+          final dataBuf = calloc<ffi.Uint8>(8);
+          try {
+            sizeOut.value = 8;
+            result = regQueryValueExW(
+                hKey, valueNamePtr, ffi.nullptr, typeOut, dataBuf, sizeOut);
+            if (result != 0) return null;
+
+            final n = sizeOut.value > 8 ? 8 : sizeOut.value;
+            var value = 0;
+            for (var i = n - 1; i >= 0; i--) {
+              value = (value << 8) | dataBuf[i];
+            }
+            return value;
+          } finally {
+            calloc.free(dataBuf);
+          }
+        } finally {
+          calloc.free(typeOut);
+          calloc.free(sizeOut);
+        }
+      } finally {
+        calloc.free(subKeyPtr);
+        calloc.free(valueNamePtr);
+        calloc.free(hKeyOut);
+        if (hKey != ffi.nullptr) regCloseKey(hKey);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ───────────────────── 🔒 [الجزء 4] ─────────────────────
 
   static const int _gwlStyle = -16;
