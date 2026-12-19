@@ -8,6 +8,12 @@ enum SecurityBlockReason {
   instrumentation,
   // 🔒 [الجزء 1] حماية منع التسجيل كانت شغالة وبعدين اتشالت من برّه.
   captureProtectionLost,
+  // 🔒 [الجزء 2] أداة تحليل/اعتراض معروفة شغّالة على الجهاز (بالاسم أو بعنوان
+  // النافذة) — مش بالضرورة محقونة جوّه عمليتنا، بس موجودة على الجهاز.
+  knownTool,
+  // 🔒 [الجزء 2] DLL اتحمّل جوّه عمليتنا من مكان غير موثوق (مش مجلد التطبيق
+  // ولا مجلد ويندوز) — حقن كود، سواء Frida أو أي أداة تانية.
+  untrustedModule,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -15,4 +21,6 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.debugger: '0xE1A7',
   SecurityBlockReason.instrumentation: '0xE1AC',
   SecurityBlockReason.captureProtectionLost: '0xE1B2',
+  SecurityBlockReason.knownTool: '0xE1B7',
+  SecurityBlockReason.untrustedModule: '0xE1BC',
 };

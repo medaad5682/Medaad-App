@@ -143,6 +143,146 @@ typedef _Module32NextWDart = int Function(
 typedef _CloseHandleNative = ffi.Int32 Function(ffi.Pointer<ffi.Void>);
 typedef _CloseHandleDart = int Function(ffi.Pointer<ffi.Void>);
 
+// 🔒 [الجزء 2] بنية PROCESSENTRY32W الرسمية — نفس منطق _ModuleEntry32W فوق
+// (الحجم والترتيب لازم يتطابقوا مع تعريف مايكروسوفت بالظبط، حتى لو مش كل
+// الحقول محتاجينها). th32DefaultHeapID نوعه ULONG_PTR (حجم المؤشر)، فبنستخدم
+// UintPtr عشان يتطابق صح على أي معمارية.
+final class _ProcessEntry32W extends ffi.Struct {
+  @ffi.Uint32()
+  external int dwSize;
+  @ffi.Uint32()
+  external int cntUsage;
+  @ffi.Uint32()
+  external int th32ProcessID;
+  @ffi.UintPtr()
+  external int th32DefaultHeapID;
+  @ffi.Uint32()
+  external int th32ModuleID;
+  @ffi.Uint32()
+  external int cntThreads;
+  @ffi.Uint32()
+  external int th32ParentProcessID;
+  @ffi.Int32()
+  external int pcPriClassBase;
+  @ffi.Uint32()
+  external int dwFlags;
+  @ffi.Array(260) // MAX_PATH
+  external ffi.Array<ffi.Uint16> szExeFile;
+}
+
+typedef _Process32FirstWNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_ProcessEntry32W>);
+typedef _Process32FirstWDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_ProcessEntry32W>);
+
+typedef _Process32NextWNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_ProcessEntry32W>);
+typedef _Process32NextWDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_ProcessEntry32W>);
+
+// 🔒 [الجزء 2] DWORD GetModuleFileNameW(HMODULE hModule, LPWSTR, DWORD) —
+// hModule = NULL بيرجع مسار الـ exe الحالي نفسه.
+typedef _GetModuleFileNameWNative = ffi.Uint32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, ffi.Uint32);
+typedef _GetModuleFileNameWDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, int);
+
+// 🔒 [الجزء 2] NTSTATUS NtQueryInformationProcess(HANDLE, PROCESSINFOCLASS,
+// PVOID, ULONG, PULONG) — بنستخدمها بس لـ ProcessDebugPort (= 7)، فحص إضافي
+// لوجود debugger (بيغطي حالات IsDebuggerPresent/CheckRemoteDebuggerPresent
+// ممكن يتجاوزوها بيها بعض الأدوات، وده فحص إضافي مستقل عنهم).
+typedef _NtQueryInformationProcessNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Int32,
+    ffi.Pointer<ffi.UintPtr>,
+    ffi.Uint32,
+    ffi.Pointer<ffi.Uint32>);
+typedef _NtQueryInformationProcessDart = int Function(
+    ffi.Pointer<ffi.Void>,
+    int,
+    ffi.Pointer<ffi.UintPtr>,
+    int,
+    ffi.Pointer<ffi.Uint32>);
+
+// 🔒 [الجزء 2] BOOL EnumWindows(WNDENUMPROC, LPARAM) + GetWindowTextW —
+// أول callback من Windows بيرجع لكود Dart في المشروع ده. الـ callback نفسه
+// لازم يكون دالة ثابتة (static/top-level) بلا closure حسب قيود
+// Pointer.fromFunction، فبنجمّع النتائج في متغيّر static مؤقت (_windowTitles)
+// بين بداية ونهاية كل استدعاء — آمن لأن SecurityMonitor أصلاً بيمنع تشغيل
+// أكتر من فحص في نفس الوقت (_checking).
+typedef _EnumWindowsNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.NativeFunction<_EnumWindowsProcNative>>, ffi.IntPtr);
+typedef _EnumWindowsDart = int Function(
+    ffi.Pointer<ffi.NativeFunction<_EnumWindowsProcNative>>, int);
+typedef _EnumWindowsProcNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.IntPtr);
+
+typedef _GetWindowTextWNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, ffi.Int32);
+typedef _GetWindowTextWDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, int);
+
+// 🔒 [الجزء 4] فرض ملء الشاشة + البقاء فوق كل النوافذ + رصد فقد التركيز،
+// لحظة تشغيل فيديو محمي.
+
+final class _Rect32 extends ffi.Struct {
+  @ffi.Int32()
+  external int left;
+  @ffi.Int32()
+  external int top;
+  @ffi.Int32()
+  external int right;
+  @ffi.Int32()
+  external int bottom;
+}
+
+final class _MonitorInfo extends ffi.Struct {
+  @ffi.Uint32()
+  external int cbSize;
+  external _Rect32 rcMonitor;
+  external _Rect32 rcWork;
+  @ffi.Uint32()
+  external int dwFlags;
+}
+
+typedef _GetWindowLongPtrWNative = ffi.IntPtr Function(
+    ffi.Pointer<ffi.Void>, ffi.Int32);
+typedef _GetWindowLongPtrWDart = int Function(ffi.Pointer<ffi.Void>, int);
+
+typedef _SetWindowLongPtrWNative = ffi.IntPtr Function(
+    ffi.Pointer<ffi.Void>, ffi.Int32, ffi.IntPtr);
+typedef _SetWindowLongPtrWDart = int Function(
+    ffi.Pointer<ffi.Void>, int, int);
+
+typedef _GetWindowRectNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_Rect32>);
+typedef _GetWindowRectDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_Rect32>);
+
+typedef _SetWindowPosNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Void>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32);
+typedef _SetWindowPosDart = int Function(ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Void>, int, int, int, int, int);
+
+typedef _MonitorFromWindowNative = ffi.Pointer<ffi.Void> Function(
+    ffi.Pointer<ffi.Void>, ffi.Uint32);
+typedef _MonitorFromWindowDart = ffi.Pointer<ffi.Void> Function(
+    ffi.Pointer<ffi.Void>, int);
+
+typedef _GetMonitorInfoWNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_MonitorInfo>);
+typedef _GetMonitorInfoWDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<_MonitorInfo>);
+
+typedef _GetForegroundWindowNative = ffi.Pointer<ffi.Void> Function();
+typedef _GetForegroundWindowDart = ffi.Pointer<ffi.Void> Function();
+
 /// غلاف صامت حول مكتبات Windows: لو التحميل نفسه فشل لأي سبب (بيئة غير
 /// متوقعة)، كل الدوال العامة هنا بترجع "فشل آمن" بدل ما تكسّر التطبيق.
 class Win32Bindings {
@@ -151,6 +291,7 @@ class Win32Bindings {
   static const int wdaExcludeFromCapture = 0x00000011;
   static const int _keyQueryValue = 0x0001;
   static const int _th32csSnapModule = 0x00000008;
+  static const int _th32csSnapProcess = 0x00000002; // 🔒 [الجزء 2]
   static final ffi.Pointer<ffi.Void> hkeyLocalMachine =
       ffi.Pointer<ffi.Void>.fromAddress(0x80000002);
 
@@ -208,17 +349,25 @@ class Win32Bindings {
     }
   }
 
-  /// 🔒 [الجزء 1] true بس لو حماية منع التسجيل اتطبّقت بنجاح مرة على الأقل.
-  /// بنستخدمها عشان نفرّق بين "الجهاز مش بيدعم الحماية أصلًا" (نكمّل عادي،
-  /// زي ما كان مقصود من الأول) وبين "الحماية كانت شغالة واتشالت" (تلاعب).
+  /// 🔒 [تشديد] ملحوظة تاريخية: الحقل ده كان بيتستخدم قبل كده عشان نفرّق بين
+  /// "الجهاز مش بيدعم الحماية أصلًا" (كان بيتعامل كـ "مفيش حكم") وبين "كانت
+  /// شغالة واتشالت". بطلب صريح، بقى الفرق ده ملوش لازمة: main.dart أصلًا
+  /// بيرفض يفتح التطبيق خالص على أي ويندوز أقدم من build يدعم الـ API ده
+  /// (راجع `_minimumWindowsBuild` هناك)، فأي جهاز وصل للنقطة دي المفروض يدعمها
+  /// فعلًا — وأي فشل في تفعيلها بقى تلاعب مشتبه بغض النظر عن التاريخ، مش عذر
+  /// "جهاز قديم". الحقل فاضل موجود لحد لو احتجته لاحقًا، لكن مابيأثرش على
+  /// القرار تحت بعد كده.
   static bool _captureProtectionEverApplied = false;
 
   /// بيتأكد إن حماية منع التسجيل لسه مفعّلة على نافذة التطبيق، وبيعيد تطبيقها
   /// لو اتشالت.
   ///   - true  : الحماية شغالة (أو اتعادت وشغالة).
-  ///   - false : كانت شغالة قبل كده، واتشالت، ومقدرناش نرجّعها (تلاعب مشتبه).
-  ///   - null  : مقدرناش نحدد (النافذة مش لاقيينها / الحماية عمرها ما اتطبّقت
-  ///             على الجهاز ده / خطأ) — ده "مفيش حكم" مش "فشل".
+  ///   - false : مش شغالة دلوقتي ومقدرناش نرجّعها بإعادة المحاولة — سواء كانت
+  ///             شغالة قبل كده واتشالت (تلاعب واضح)، أو فشلت من الأساس رغم إن
+  ///             الجهاز المفروض يدعمها (بعد تشديد الفحص، النتيجتين بقوا نفس
+  ///             الحكم: حظر).
+  ///   - null  : مقدرناش حتى نحاول نحدد (user32 مش متاح، أو النافذة نفسها مش
+  ///             لاقيينها) — ده الحالة الوحيدة المتبقية اللي "مفيش حكم" فيها.
   static bool? verifyScreenCaptureProtection() {
     final user32 = _u32;
     if (user32 == null) return null;
@@ -256,8 +405,10 @@ class Win32Bindings {
           return true;
         }
 
-        // لسه مش مفعّلة: لو عمرها ما اشتغلت على الجهاز ده فمفيش حكم.
-        return _captureProtectionEverApplied ? false : null;
+        // 🔒 [تشديد] لسه مش مفعّلة حتى بعد إعادة المحاولة = حظر مباشر، من غير
+        // أي استثناء لو الجهاز "مش بيدعمها" (main.dart أصلًا مايسمحش لجهاز
+        // زي ده يوصل هنا — راجع التعليق فوق).
+        return false;
       } finally {
         calloc.free(classNamePtr);
         calloc.free(titlePtr);
@@ -384,6 +535,223 @@ class Win32Bindings {
     return String.fromCharCodes(codeUnits);
   }
 
+  /// 🔒 [الجزء 2] زي [_readFixedUtf16Array] لكن لبفر مخصّص بـ calloc (نوعه
+  /// Pointer<Uint16>، مختلف عن Array<Uint16> بتاع حقول الـ struct فوق).
+  /// [length] هنا هو عدد الحروف المرجوع من الـ API نفسها (GetWindowTextW /
+  /// GetModuleFileNameW)، مش بنفتش عن null terminator يدويًا.
+  static String _readUtf16Buffer(ffi.Pointer<ffi.Uint16> buf, int length) {
+    if (length <= 0) return '';
+    return String.fromCharCodes(buf.asTypedList(length));
+  }
+
+  // ───────────────────── 🔒 [الجزء 2] ─────────────────────
+
+  /// أسماء ملفات exe لكل العمليات الشغّالة على الجهاز (مش عمليتنا بس). قائمة
+  /// فاضية لو الفحص فشل — فشل آمن زي باقي الدوال هنا.
+  static List<String> listRunningProcessNames() {
+    final kernel32 = _k32;
+    if (kernel32 == null) return const [];
+    try {
+      final createSnapshot = kernel32.lookupFunction<
+          _CreateToolhelp32SnapshotNative,
+          _CreateToolhelp32SnapshotDart>('CreateToolhelp32Snapshot');
+      final process32First = kernel32
+          .lookupFunction<_Process32FirstWNative, _Process32FirstWDart>(
+              'Process32FirstW');
+      final process32Next = kernel32
+          .lookupFunction<_Process32NextWNative, _Process32NextWDart>(
+              'Process32NextW');
+      final closeHandle = kernel32
+          .lookupFunction<_CloseHandleNative, _CloseHandleDart>(
+              'CloseHandle');
+
+      // th32ProcessID = 0 مع TH32CS_SNAPPROCESS بيرجع لقطة لكل العمليات.
+      final snapshot = createSnapshot(_th32csSnapProcess, 0);
+      if (snapshot == ffi.nullptr || snapshot.address == -1) return const [];
+
+      final entry = calloc<_ProcessEntry32W>();
+      final names = <String>[];
+      try {
+        entry.ref.dwSize = ffi.sizeOf<_ProcessEntry32W>();
+        var ok = process32First(snapshot, entry) != 0;
+        while (ok) {
+          names.add(_readFixedUtf16Array(entry.ref.szExeFile, 260));
+          entry.ref.dwSize = ffi.sizeOf<_ProcessEntry32W>();
+          ok = process32Next(snapshot, entry) != 0;
+        }
+      } finally {
+        calloc.free(entry);
+        closeHandle(snapshot);
+      }
+      return names;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// نفس [listOwnProcessModuleNames] لكن بترجع الاسم **والمسار الكامل** معًا
+  /// (szExePath موجود أصلًا في MODULEENTRY32W فوق). مطلوب للتحقق إن كل DLL
+  /// محمّل جوّه عمليتنا جاي من مكان موثوق (مجلد التطبيق / System32 / ...).
+  static List<(String name, String path)> listOwnProcessModulesWithPaths() {
+    final kernel32 = _k32;
+    if (kernel32 == null) return const [];
+    try {
+      final getPid = kernel32.lookupFunction<_GetCurrentProcessIdNative,
+          _GetCurrentProcessIdDart>('GetCurrentProcessId');
+      final createSnapshot = kernel32.lookupFunction<
+          _CreateToolhelp32SnapshotNative,
+          _CreateToolhelp32SnapshotDart>('CreateToolhelp32Snapshot');
+      final module32First = kernel32
+          .lookupFunction<_Module32FirstWNative, _Module32FirstWDart>(
+              'Module32FirstW');
+      final module32Next = kernel32
+          .lookupFunction<_Module32NextWNative, _Module32NextWDart>(
+              'Module32NextW');
+      final closeHandle = kernel32
+          .lookupFunction<_CloseHandleNative, _CloseHandleDart>(
+              'CloseHandle');
+
+      final pid = getPid();
+      final snapshot = createSnapshot(_th32csSnapModule, pid);
+      if (snapshot == ffi.nullptr || snapshot.address == -1) return const [];
+
+      final entry = calloc<_ModuleEntry32W>();
+      final results = <(String, String)>[];
+      try {
+        entry.ref.dwSize = ffi.sizeOf<_ModuleEntry32W>();
+        var ok = module32First(snapshot, entry) != 0;
+        while (ok) {
+          results.add((
+            _readFixedUtf16Array(entry.ref.szModule, 256),
+            _readFixedUtf16Array(entry.ref.szExePath, 260),
+          ));
+          entry.ref.dwSize = ffi.sizeOf<_ModuleEntry32W>();
+          ok = module32Next(snapshot, entry) != 0;
+        }
+      } finally {
+        calloc.free(entry);
+        closeHandle(snapshot);
+      }
+      return results;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// المسار الكامل للملف التنفيذي الحالي (exe بتاعنا نفسه). null لو فشل.
+  static String? ownExecutablePath() {
+    final kernel32 = _k32;
+    if (kernel32 == null) return null;
+    try {
+      final getModuleFileNameW = kernel32.lookupFunction<
+          _GetModuleFileNameWNative, _GetModuleFileNameWDart>(
+              'GetModuleFileNameW');
+      const bufLen = 1024; // أكبر من MAX_PATH احتياطًا لمسارات \\?\ الطويلة
+      final buf = calloc<ffi.Uint16>(bufLen);
+      try {
+        final written = getModuleFileNameW(
+            ffi.nullptr, buf.cast<Utf16>(), bufLen);
+        if (written == 0) return null;
+        return _readUtf16Buffer(buf, written > bufLen ? bufLen : written);
+      } finally {
+        calloc.free(buf);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// ProcessDebugPort عبر NtQueryInformationProcess: إشارة إضافية مستقلة عن
+  /// IsDebuggerPresent/CheckRemoteDebuggerPresent لوجود debugger. بعض أدوات
+  /// الـ anti-anti-debug (زي ScyllaHide) بتخفي الاتنين التانيين بس ممكن تنسى
+  /// الفحص ده أو تفشل فيه — فحص إضافي بسيط ومجاني.
+  static bool hasDebugPort() {
+    final ntdll = _nt;
+    final kernel32 = _k32;
+    if (ntdll == null || kernel32 == null) return false;
+    try {
+      const processDebugPort = 7;
+      final getCurrentProcess = kernel32
+          .lookupFunction<_GetCurrentProcessNative, _GetCurrentProcessDart>(
+              'GetCurrentProcess');
+      final ntQueryInformationProcess = ntdll.lookupFunction<
+          _NtQueryInformationProcessNative,
+          _NtQueryInformationProcessDart>('NtQueryInformationProcess');
+
+      final portOut = calloc<ffi.UintPtr>();
+      try {
+        final proc = getCurrentProcess();
+        final status = ntQueryInformationProcess(
+            proc, processDebugPort, portOut, ffi.sizeOf<ffi.UintPtr>(),
+            ffi.nullptr);
+        // STATUS_SUCCESS == 0. قيمة غير صفرية لـ portOut تعني إن فيه debug
+        // port متربط بالعملية، يعني فيه debugger.
+        return status == 0 && portOut.value != 0;
+      } finally {
+        calloc.free(portOut);
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// مخزن مؤقت لعناوين النوافذ أثناء استدعاء EnumWindows الحالي فقط — لازم
+  /// يكون static (قيود Pointer.fromFunction بتمنع الـ closures). بيتصفّر في
+  /// بداية كل استدعاء لـ [listTopLevelWindowTitles] ومينفعش نفس الوقت تشغيل
+  /// فحص تاني بيستخدمه (SecurityMonitor بيضمن كده عبر _checking أصلًا).
+  static final List<String> _windowTitlesBuffer = <String>[];
+  static ffi.DynamicLibrary? _enumUser32; // نفس user32 المستخدم فوق
+
+  static int _enumWindowsCallback(ffi.Pointer<ffi.Void> hwnd, int lParam) {
+    try {
+      final user32 = _enumUser32;
+      if (user32 == null) return 0; // وقف فورًا — ما تقدرش تكمل من غيره
+      final getWindowTextW = user32
+          .lookupFunction<_GetWindowTextWNative, _GetWindowTextWDart>(
+              'GetWindowTextW');
+      const bufLen = 256;
+      final buf = calloc<ffi.Uint16>(bufLen);
+      try {
+        final len = getWindowTextW(hwnd, buf.cast<Utf16>(), bufLen);
+        if (len > 0) {
+          _windowTitlesBuffer.add(_readUtf16Buffer(buf, len));
+        }
+      } finally {
+        calloc.free(buf);
+      }
+    } catch (_) {
+      // تجاهل أي خطأ في نافذة واحدة ونكمل الباقي.
+    }
+    // حد أقصى 2000 نافذة احتياطًا (مينفعش حلقة لا نهائية تستهلك الذاكرة).
+    if (_windowTitlesBuffer.length >= 2000) return 0;
+    return 1; // كمّل التعداد.
+  }
+
+  /// عناوين كل النوافذ الظاهرة على مستوى الشاشة (مش بس عمليتنا). قائمة فاضية
+  /// لو الفحص فشل. ⚠️ أول استخدام لـ native callback في المشروع ده
+  /// (Pointer.fromFunction) — غير مُختبر على جهاز Windows فعلي، لازم يتجرّب
+  /// كويس قبل الاعتماد عليه (لو فشل بأي شكل، الفحص بيرجع قائمة فاضية بأمان
+  /// بدل ما يكسر التطبيق، بس برضو محتاج تتأكد إنه فعلاً بيلاقي نوافذ).
+  static List<String> listTopLevelWindowTitles() {
+    final user32 = _u32;
+    if (user32 == null) return const [];
+    _enumUser32 = user32;
+    _windowTitlesBuffer.clear();
+    try {
+      final enumWindows = user32
+          .lookupFunction<_EnumWindowsNative, _EnumWindowsDart>(
+              'EnumWindows');
+      final callback = ffi.Pointer.fromFunction<_EnumWindowsProcNative>(
+          _enumWindowsCallback, 0 /* exceptionalReturn: وقف التعداد بأمان */);
+      enumWindows(callback, 0);
+      return List<String>.from(_windowTitlesBuffer);
+    } catch (_) {
+      return const [];
+    } finally {
+      _windowTitlesBuffer.clear();
+    }
+  }
+
   /// قراءة قيمة REG_SZ من الـ registry. null لو المفتاح/القيمة مش موجودين
   /// أو حصل أي خطأ — "فشل القراءة" هنا معناه "نعتبرها مش موجودة"، مش خطأ
   /// نوقف عليه التطبيق.
@@ -455,6 +823,184 @@ class Win32Bindings {
         calloc.free(hKeyOut);
         if (hKey != ffi.nullptr) regCloseKey(hKey);
       }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ───────────────────── 🔒 [الجزء 4] ─────────────────────
+
+  static const int _gwlStyle = -16;
+  static const int _wsPopup = 0x80000000;
+  static const int _wsOverlappedWindow = 0x00CF0000;
+  static const int _swpFrameChanged = 0x0020;
+  static const int _monitorDefaultToNearest = 0x00000002;
+
+  /// الإعدادات الأصلية لستايل وحجم نافذة التطبيق، قبل ما ندخل "وضع التركيز
+  /// الإجباري" — عشان نرجّعها زي ما كانت بالظبط لما الفيديو يتوقف. null يعني
+  /// "مفيش وضع مفعّل دلوقتي" (إما لسه ما اتفعّلش، أو فعّلناه وبعدين رجّعناه).
+  static int? _savedStyle;
+  static int? _savedLeft, _savedTop, _savedWidth, _savedHeight;
+
+  static ffi.Pointer<ffi.Void>? _findOwnWindow(ffi.DynamicLibrary user32) {
+    final findWindow = user32
+        .lookupFunction<_FindWindowWNative, _FindWindowWDart>('FindWindowW');
+    final classNamePtr = 'MedaadWindowsAppWindow'.toNativeUtf16();
+    final titlePtr = 'Medaad'.toNativeUtf16();
+    try {
+      final hwnd = findWindow(classNamePtr, titlePtr);
+      return hwnd == ffi.nullptr ? null : hwnd;
+    } finally {
+      calloc.free(classNamePtr);
+      calloc.free(titlePtr);
+    }
+  }
+
+  /// بيشيل الإطار والعنوان، يملي شاشة المونيتور اللي النافذة عليها، ويخليها
+  /// فوق كل حاجة تانية (topmost). بيحفظ الوضع القديم عشان [exitKioskMode].
+  /// بيرجّع true لو نجح، false لو فشل لأي سبب (fail-open: الفيديو يكمّل
+  /// عادي من غير الوضع ده بدل ما يتوقف).
+  ///
+  /// ⚠️ ده تعديل على نافذة التطبيق نفسها وقت التشغيل، غير مُختبر على جهاز
+  /// حقيقي. لو فيه باگ في الاستعادة ([exitKioskMode])، أسوأ سيناريو هو إن
+  /// النافذة تفضل بملء الشاشة/فوق كل حاجة بعد غلق الفيديو لحد ما تتقفل
+  /// وتتفتح تاني — مزعج لكن مش خطر، وبينحل بـ Alt+F4 أو من شريط المهام.
+  static bool enterKioskMode() {
+    final user32 = _u32;
+    if (user32 == null) return false;
+    try {
+      final hwnd = _findOwnWindow(user32);
+      if (hwnd == null) return false;
+
+      final getWindowLongPtrW = user32.lookupFunction<
+          _GetWindowLongPtrWNative, _GetWindowLongPtrWDart>(
+          'GetWindowLongPtrW');
+      final setWindowLongPtrW = user32.lookupFunction<
+          _SetWindowLongPtrWNative, _SetWindowLongPtrWDart>(
+          'SetWindowLongPtrW');
+      final getWindowRect = user32
+          .lookupFunction<_GetWindowRectNative, _GetWindowRectDart>(
+              'GetWindowRect');
+      final setWindowPos = user32
+          .lookupFunction<_SetWindowPosNative, _SetWindowPosDart>(
+              'SetWindowPos');
+      final monitorFromWindow = user32.lookupFunction<
+          _MonitorFromWindowNative, _MonitorFromWindowDart>(
+          'MonitorFromWindow');
+      final getMonitorInfoW = user32
+          .lookupFunction<_GetMonitorInfoWNative, _GetMonitorInfoWDart>(
+              'GetMonitorInfoW');
+
+      final rectPtr = calloc<_Rect32>();
+      final monitorInfoPtr = calloc<_MonitorInfo>();
+      try {
+        if (getWindowRect(hwnd, rectPtr) == 0) return false;
+        _savedLeft = rectPtr.ref.left;
+        _savedTop = rectPtr.ref.top;
+        _savedWidth = rectPtr.ref.right - rectPtr.ref.left;
+        _savedHeight = rectPtr.ref.bottom - rectPtr.ref.top;
+        _savedStyle = getWindowLongPtrW(hwnd, _gwlStyle);
+
+        final monitor =
+            monitorFromWindow(hwnd, _monitorDefaultToNearest);
+        monitorInfoPtr.ref.cbSize = ffi.sizeOf<_MonitorInfo>();
+        if (monitor == ffi.nullptr ||
+            getMonitorInfoW(monitor, monitorInfoPtr) == 0) {
+          // مقدرناش نحدد حدود الشاشة — ارجع للوضع العادي، ماتعملش تغيير
+          // جزئي ناقص.
+          _savedStyle = null;
+          return false;
+        }
+
+        final m = monitorInfoPtr.ref.rcMonitor;
+        final newStyle = (_savedStyle! & ~_wsOverlappedWindow) | _wsPopup;
+        setWindowLongPtrW(hwnd, _gwlStyle, newStyle);
+
+        final topmost = ffi.Pointer<ffi.Void>.fromAddress(
+            0xFFFFFFFFFFFFFFFF); // HWND_TOPMOST == (HWND)-1
+        final ok = setWindowPos(
+          hwnd,
+          topmost,
+          m.left,
+          m.top,
+          m.right - m.left,
+          m.bottom - m.top,
+          _swpFrameChanged,
+        );
+        if (ok == 0) {
+          // فشل بعد ما غيّرنا الستايل بالفعل — حاول ترجّعه فورًا بدل ما
+          // تسيب النافذة بستايل جديد وحجم/مكان قديم (حالة نصّ-متغيّرة سيئة).
+          setWindowLongPtrW(hwnd, _gwlStyle, _savedStyle!);
+          _savedStyle = null;
+          return false;
+        }
+        return true;
+      } finally {
+        calloc.free(rectPtr);
+        calloc.free(monitorInfoPtr);
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// بيرجّع النافذة لوضعها الأصلي (ستايل، حجم، مكان) وبيشيل الـ topmost.
+  /// مفيش فايدة من استدعائها لو [enterKioskMode] ما نجحتش أو اتعادت قبل كده.
+  static void exitKioskMode() {
+    final user32 = _u32;
+    final style = _savedStyle;
+    if (user32 == null || style == null) {
+      _savedStyle = null;
+      return;
+    }
+    try {
+      final hwnd = _findOwnWindow(user32);
+      if (hwnd == null) return;
+
+      final setWindowLongPtrW = user32.lookupFunction<
+          _SetWindowLongPtrWNative, _SetWindowLongPtrWDart>(
+          'SetWindowLongPtrW');
+      final setWindowPos = user32
+          .lookupFunction<_SetWindowPosNative, _SetWindowPosDart>(
+              'SetWindowPos');
+
+      setWindowLongPtrW(hwnd, _gwlStyle, style);
+      final notTopmost = ffi.Pointer<ffi.Void>.fromAddress(
+          0xFFFFFFFFFFFFFFFE); // HWND_NOTOPMOST == (HWND)-2
+      setWindowPos(
+        hwnd,
+        notTopmost,
+        _savedLeft ?? 0,
+        _savedTop ?? 0,
+        _savedWidth ?? 0,
+        _savedHeight ?? 0,
+        _swpFrameChanged,
+      );
+    } catch (_) {
+      // أفضل محاولة بس — لو فشلت، النافذة ممكن تفضل بملء الشاشة لحد ما
+      // تتقفل يدويًا. مش خطر، مجرد إزعاج (راجع التحذير فوق [enterKioskMode]).
+    } finally {
+      _savedStyle = null;
+      _savedLeft = _savedTop = _savedWidth = _savedHeight = null;
+    }
+  }
+
+  /// true لو نافذة تطبيقنا هي اللي في المقدمة (عليها التركيز) دلوقتي. false
+  /// لو نافذة تانية في المقدمة (يعني المستخدم بدّل لتطبيق/نافذة تانية).
+  /// null لو مقدرناش نحدد (user32 مش متاح، أو نافذتنا نفسها مش لاقيينها).
+  static bool? isOwnWindowForeground() {
+    final user32 = _u32;
+    if (user32 == null) return null;
+    try {
+      final hwnd = _findOwnWindow(user32);
+      if (hwnd == null) return null;
+      final getForegroundWindow = user32.lookupFunction<
+          _GetForegroundWindowNative, _GetForegroundWindowDart>(
+          'GetForegroundWindow');
+      final foreground = getForegroundWindow();
+      // بنقارن .address صراحةً، مش == مباشرة على الـ Pointer نفسه — أضمن
+      // ومايعتمدش على تفاصيل تنفيذ Pointer.== في نسخة الـ SDK.
+      return foreground.address == hwnd.address;
     } catch (_) {
       return null;
     }
