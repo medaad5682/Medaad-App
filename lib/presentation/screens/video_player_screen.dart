@@ -14,6 +14,7 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
+import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [الجزء 1]
 import '../../data/models/watermark_config.dart';
 import '../widgets/watermark/video_watermark_overlay.dart';
 import '../../core/services/video_progress_service.dart';
@@ -183,6 +184,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 🔒 [الجزء 1] لو الحظر الأمني اشتغل، لازم المشغّل يقف فعليًا مش بس
+    // تتغطى الشاشة (الـ overlay لوحده كان بيسيب الفيديو شغال تحته).
+    SecurityMonitor.instance.blocked.addListener(_onSecurityBlockChanged);
 
     // ✅ [RIPPLE] تهيئة متحكمات أنيميشن الدوائر المتموجة
     _leftRippleController = AnimationController(
@@ -211,6 +215,22 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _saveProgressNow();
       _player.pause();
     }
+  }
+
+  /// 🔒 [الجزء 1] بيتنادى كل ما حالة SecurityMonitor.blocked تتغير. لما تبقى
+  /// مش null (VM / debugger / Frida / فقد حماية التسجيل) بنحفظ موضع التشغيل
+  /// ونوقف المشغّل. كله داخل try/catch لأن `_player` ممكن لسه ما اتهيّأش.
+  void _onSecurityBlockChanged() {
+    if (SecurityMonitor.instance.blocked.value == null) return;
+    if (_isDisposing) return;
+    try {
+      _saveProgressNow();
+    } catch (_) {}
+    try {
+      // الاتنين Futures مش بنستناهم هنا، فبنبلع أي خطأ متأخر منهم.
+      _player.pause().catchError((_) {});
+      _player.stop().catchError((_) {});
+    } catch (_) {}
   }
 
   Future<void> _initializePlayerScreen() async {
@@ -991,6 +1011,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    SecurityMonitor.instance.blocked.removeListener(_onSecurityBlockChanged);
 
     if (!_isDisposing) _safeExit();
     super.dispose();
