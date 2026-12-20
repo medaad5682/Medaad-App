@@ -110,7 +110,7 @@ jobs:
               "$k=$v" >> $env:GITHUB_ENV
               Write-Host "$k=$v"
             } else {
-              Write-Host "$k: default"
+              Write-Host "$(k): default"
             }
           }
 
