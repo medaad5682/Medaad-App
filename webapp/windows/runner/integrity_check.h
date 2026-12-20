@@ -1,0 +1,52 @@
+#ifndef RUNNER_INTEGRITY_CHECK_H_
+#define RUNNER_INTEGRITY_CHECK_H_
+
+#include <string>
+
+// 🔒 [المرحلة 1 - بند 1] فحص سلامة ملفات التطبيق قبل تشغيل الـ engine.
+//
+// الـ workflow بيولّد بعد البناء ملفين جنب الـ exe:
+//   integrity.manifest : سطر لكل ملف في Release:  <sha256 hex>␠␠<relative/path>
+//   integrity.sig      : توقيع ECDSA P-256 / SHA-256 (64 بايت، r||s) للمانيفست
+// والمفتاح العام (INTEGRITY_PUBKEY_HEX = X||Y بـ hex، 128 حرف) بيتضمّن في الـ
+// exe وقت البناء (راجع runner/CMakeLists.txt).
+//
+// الفحص بيتأكد من: (1) توقيع المانيفست، (2) SHA-256 لكل ملف مذكور (exe، data/
+// app.so، flutter_windows.dll، libmpv، باقي الـ DLLs...)، (3) إن مفيش DLL/EXE/SO
+// زيادة مش في المانيفست (زي DLL مزروع جنب التطبيق).
+//
+// ⚠️ حدّه: ده بيصعّب التعديل بس مش بيمنعه — مهاجم بيعدّل الـ exe نفسه (ويشيل
+// الفحص) يقدر يتجاوزه. لو لقيت الفحص فاشل عند طلاب أبرياء، شغّله "تقارير فقط"
+// (INTEGRITY_ENFORCE=0) الأول.
+
+#ifndef INTEGRITY_PUBKEY_HEX
+#define INTEGRITY_PUBKEY_HEX ""
+#endif
+
+// 1 (الافتراضي - أقصى حماية) = لو الفحص فشل، التطبيق يقفل (0xE2A1). 0 = تسجيل وتقرير فقط.
+// (لو مفيش مفتاح عام اتضمّن وقت البناء، الفحص not_configured ومفيش قفل.)
+#ifndef INTEGRITY_ENFORCE
+#define INTEGRITY_ENFORCE 1
+#endif
+
+struct IntegrityResult {
+  enum class Status {
+    kNotConfigured,  // مفيش مفتاح عام اتضمّن وقت البناء (بناء محلي)
+    kOk,
+    kFailed,
+  };
+  Status status = Status::kNotConfigured;
+  // سبب قصير ثابت: manifest_missing / bad_signature / hash_mismatch /
+  // file_missing / unexpected_file / manifest_invalid / key_invalid / io_error
+  std::string reason;
+  // اسم/مسار نسبي للملف اللي فشل (جوّه مجلد التطبيق — مفيش بيانات شخصية).
+  std::string detail;
+};
+
+// بيفحص مجلد التطبيق [app_dir] (مجلد الـ exe). آمن للاستدعاء مرة واحدة في البداية.
+IntegrityResult VerifyAppIntegrity(const std::wstring& app_dir);
+
+// آخر نتيجة اتحسبت (لو لسه ما اتحسبتش: kNotConfigured).
+const IntegrityResult& LastIntegrityResult();
+
+#endif  // RUNNER_INTEGRITY_CHECK_H_
