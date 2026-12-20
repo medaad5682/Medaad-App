@@ -57,6 +57,63 @@ jobs:
           echo "::add-mask::$hex"
           echo "APP_SECRET=$hex" >> $env:GITHUB_ENV
 
+      # 🔒 [المرحلة 1 - بند 1] تجهيز مفتاح التحقق العام لفحص السلامة. بيتضمّن في
+      # الـ exe وقت البناء (CMake بيقرأ INTEGRITY_PUBKEY_HEX). لو الـ secret مش
+      # موجود: الفحص بيتخطّى نفسه والبناء بيكمّل عادي (مفيش حاجة بتتكسر).
+      # INTEGRITY_ENFORCE: اعمل GitHub Variable (Settings > Variables) باسم
+      # INTEGRITY_ENFORCE. فاضي = الافتراضي اللي في integrity_check.h (دلوقتي 1 = قفل)،
+      # 0 = "تقارير فقط"، 1 = التطبيق يقفل لو الفحص فشل.
+      - name: Prepare integrity check
+        shell: pwsh
+        env:
+          PUBKEY: ${{ secrets.INTEGRITY_PUBKEY_HEX }}
+          SIGNKEY: ${{ secrets.INTEGRITY_SIGNING_KEY }}
+          ENFORCE: ${{ vars.INTEGRITY_ENFORCE }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PUBKEY) -or [string]::IsNullOrWhiteSpace($env:SIGNKEY)) {
+            Write-Warning "INTEGRITY_PUBKEY_HEX / INTEGRITY_SIGNING_KEY secrets missing: integrity check DISABLED for this build."
+            "INTEGRITY_ENABLED=0" >> $env:GITHUB_ENV
+          } else {
+            if ($env:PUBKEY.Trim() -notmatch '^[0-9a-fA-F]{128}$') {
+              Write-Error "INTEGRITY_PUBKEY_HEX must be 128 hex chars (X||Y of P-256)."
+              exit 1
+            }
+            "INTEGRITY_ENABLED=1" >> $env:GITHUB_ENV
+            "INTEGRITY_PUBKEY_HEX=$($env:PUBKEY.Trim())" >> $env:GITHUB_ENV
+            if ($env:ENFORCE -eq '0' -or $env:ENFORCE -eq '1') { "INTEGRITY_ENFORCE=$($env:ENFORCE)" >> $env:GITHUB_ENV }
+          }
+
+      # 🔒 [المرحلة 2 - بند 8] مفاتيح تحصين العملية. كل واحد GitHub Variable
+      # (Settings > Secrets and variables > Actions > Variables):
+      #   HARDEN_DLL_DIRS          افتراضي 1 (اكتب 0 لو سبّب مشكلة)
+      #   HARDEN_IMAGE_LOAD        افتراضي 1 (اكتب 0 لو سبّب مشكلة)
+      #   HARDEN_EXTENSION_POINTS  افتراضي 1 (اكتب 0 لو سبّب مشكلة)
+      #   HARDEN_PROCESS_DACL      افتراضي 1 (اكتب 0 لو سبّب مشكلة)
+      # لو المتغير مش موجود أو فاضي: الافتراضي بتاع الكود.
+      - name: Prepare hardening flags
+        shell: pwsh
+        env:
+          V_DLL: ${{ vars.HARDEN_DLL_DIRS }}
+          V_IMG: ${{ vars.HARDEN_IMAGE_LOAD }}
+          V_EXT: ${{ vars.HARDEN_EXTENSION_POINTS }}
+          V_DACL: ${{ vars.HARDEN_PROCESS_DACL }}
+        run: |
+          $map = @{
+            HARDEN_DLL_DIRS = $env:V_DLL
+            HARDEN_IMAGE_LOAD = $env:V_IMG
+            HARDEN_EXTENSION_POINTS = $env:V_EXT
+            HARDEN_PROCESS_DACL = $env:V_DACL
+          }
+          foreach ($k in $map.Keys) {
+            $v = "$($map[$k])".Trim()
+            if ($v -eq '0' -or $v -eq '1') {
+              "$k=$v" >> $env:GITHUB_ENV
+              Write-Host "$k=$v"
+            } else {
+              Write-Host "$k: default"
+            }
+          }
+
       # نفس خطوة الأندرويد: حذف pubspec.lock عشان نفس إصدارات المكتبات
       - name: Clean and Get Packages
         shell: pwsh
@@ -92,6 +149,44 @@ jobs:
               Write-Warning "$dll not found on runner, skipped"
             }
           }
+
+      # 🔒 [المرحلة 1 - بند 1] مانيفست SHA-256 لكل ملفات Release + توقيعه
+      # (ECDSA P-256). الـ runner بيتحقق منهم عند كل تشغيل (integrity_check.cpp).
+      # ⚠️ لازم تكون آخر خطوة بتلمس مجلد Release: أي ملف يتغيّر بعدها هيفشل الفحص.
+      - name: Generate signed integrity manifest
+        if: env.INTEGRITY_ENABLED == '1'
+        shell: pwsh
+        env:
+          SIGNKEY: ${{ secrets.INTEGRITY_SIGNING_KEY }}
+        run: |
+          $dir = (Resolve-Path "build\windows\x64\runner\Release").Path
+          $manifestPath = Join-Path $dir "integrity.manifest"
+          $sigPath = Join-Path $dir "integrity.sig"
+          Remove-Item $manifestPath, $sigPath -Force -ErrorAction SilentlyContinue
+
+          $files = Get-ChildItem $dir -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($dir.Length + 1).Replace('\', '/')
+            [pscustomobject]@{ Rel = $rel; Path = $_.FullName }
+          } | Sort-Object { $_.Rel } -CaseSensitive
+
+          $sb = New-Object System.Text.StringBuilder
+          foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.Path).Hash.ToLower()
+            [void]$sb.Append("$h  $($f.Rel)`n")
+          }
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $bytes = $utf8.GetBytes($sb.ToString())
+          [IO.File]::WriteAllBytes($manifestPath, $bytes)
+
+          $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+          $read = 0
+          $ecdsa.ImportPkcs8PrivateKey([Convert]::FromBase64String($env:SIGNKEY.Trim()), [ref]$read)
+          # الافتراضي: IEEE P1363 (r||s = 64 بايت)، وده اللي BCryptVerifySignature بيتوقّعه.
+          $sig = $ecdsa.SignData($bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+          $ecdsa.Dispose()
+          if ($sig.Length -ne 64) { Write-Error "Unexpected signature length $($sig.Length)"; exit 1 }
+          [IO.File]::WriteAllBytes($sigPath, $sig)
+          Write-Host "Integrity manifest: $($files.Count) files signed."
 
       - name: Verify build output
         shell: pwsh
