@@ -328,6 +328,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     Log(cfg);
   }
 
+  // 🔒 منع تسريب مفاتيح جلسات TLS: بعض مكتبات TLS (GnuTLS وغيرها) بتكتب مفاتيح
+  // الجلسة في الملف اللي بيشاور عليه SSLKEYLOGFILE، وده بيخلّي Wireshark يفك
+  // تشفير وصلة الفيديو المحلية. بنمسحه من بيئة العملية قبل ما أي مكتبة تقراه.
+  ::SetEnvironmentVariableW(L"SSLKEYLOGFILE", nullptr);
+  _putenv("SSLKEYLOGFILE=");
+
   // 🔒 [المرحلة 2 - بند 8] تحصين العملية — لازم يبقى أول حاجة، قبل أي تحميل DLL
   // بالاسم وقبل الـ engine. كل إعداد ليه مفتاح تفعيل (راجع process_hardening.h)،
   // وأي فشل بيتسجّل بس ومبيوقفش التشغيل.

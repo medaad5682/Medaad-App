@@ -10,6 +10,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/services/flashcard_leitner.dart';
 import '../../core/services/flashcard_progress_store.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/windows_device_id.dart';
 import '../../data/models/flashcard_model.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../widgets/flashcard_flip_card.dart';
@@ -113,7 +114,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     try {
       final box = await StorageService.openBox('auth_box');
       final token = box.get('jwt_token');
-      final deviceId = box.get('device_id');
+      final deviceId =
+          WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
       _imageHeaders = {
         'Authorization': 'Bearer $token',
         'x-device-id': (deviceId ?? '').toString(),

@@ -608,6 +608,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       }
 
+      // 🔒 الوصلة المحلية بالبروكسي بـ TLS بشهادة self-signed، فمحتاجين نوقف
+      // التحقق منها في المشغّل (للوصلة دي بس). بنرجّعه 'yes' في أي حالة تانية
+      // (يوتيوب أو رابط مباشر) عشان ما يفضلش التحقق متعطّل لباقي الاتصالات.
+      try {
+        await (_player.platform as dynamic).setProperty(
+            'tls-verify', _videoProxy?.isSecure == true ? 'no' : 'yes');
+      } catch (_) {}
+
       // ✅ [RESUME-FIX] نخلّي mpv نفسه يبدأ من موضع الاستئناف أثناء تحميل
       // الملف (خيار `start`) بدل الاعتماد على seek() بعد التحميل فقط — ده
       // كان بيفشل أحيانًا في أول فتح فيرجع الفيديو للبداية. بنصفّره

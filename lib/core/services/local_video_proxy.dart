@@ -35,13 +35,19 @@ import 'dart:io';
 import 'dart:math';
 
 import 'api_client.dart';
+import 'windows_security/loopback_tls.dart';
 import 'windows_security/security_log.dart';
 import 'windows_security/security_policy.dart';
 import 'windows_security/security_reporter.dart';
 import 'windows_security/win32_bindings.dart';
 
 class LocalVideoProxy {
-  LocalVideoProxy._(this._server, this._token, this._httpClient);
+  LocalVideoProxy._(this._server, this._token, this._httpClient,
+      {required this.isSecure});
+
+  /// true = الخادم المحلي شغّال بـ TLS (https://127.0.0.1:...). المستدعي لازم
+  /// يضبط `tls-verify=no` في المشغّل قبل فتح الرابط لو القيمة دي true.
+  final bool isSecure;
 
   final HttpServer _server;
   final String _token;
@@ -68,12 +74,25 @@ class LocalVideoProxy {
         return null;
       }
 
-      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var secure = false;
+      if (SecurityPolicy.proxyTls) {
+        try {
+          server = await HttpServer.bindSecure(
+              InternetAddress.loopbackIPv4, 0, LoopbackTls.serverContext());
+          secure = true;
+        } catch (e) {
+          SecurityLog.write('proxy', 'TLS bind failed ($e) -> falling back to plain HTTP');
+        }
+      }
+      server ??= await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      SecurityLog.write('proxy',
+          'started ${secure ? 'HTTPS (TLS)' : 'HTTP (plain)'} on 127.0.0.1:${server.port}');
       final tokenBytes = List<int>.generate(24, (_) => _rng.nextInt(256));
       final token = base64Url.encode(tokenBytes).replaceAll('=', '');
       final httpClient = ApiClient.createPinnedHttpClient();
 
-      final proxy = LocalVideoProxy._(server, token, httpClient);
+      final proxy =
+          LocalVideoProxy._(server, token, httpClient, isSecure: secure);
       proxy._resources[0] = rootUri;
       unawaited(proxy._serve());
       return proxy;
@@ -103,7 +122,8 @@ class LocalVideoProxy {
     }
   }
 
-  String _localUrlFor(int id) => 'http://127.0.0.1:${_server.port}/$_token/$id';
+  String _localUrlFor(int id) =>
+      '${isSecure ? 'https' : 'http'}://127.0.0.1:${_server.port}/$_token/$id';
 
   Future<void> _serve() async {
     await for (final request in _server) {

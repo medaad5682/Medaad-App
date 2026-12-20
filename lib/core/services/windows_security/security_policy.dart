@@ -64,6 +64,12 @@ class SecurityPolicy {
   /// الاتصالات الشرعية PID بتاعها = PID بتاعنا.)
   static const bool proxyPidEnforced = true;
 
+  /// true = الوصلة المحلية بين المشغّل والبروكسي بتتشفّر بـ TLS (ECDHE)، فالتقاط
+  /// حزم loopback (Wireshark/Npcap) بيشوف بيانات مشفّرة. لو فشل تشغيل TLS
+  /// بيرجع البروكسي تلقائيًا لـ HTTP. اقفلها (false) لو الفيديو وقف بعد التفعيل
+  /// على جهاز معيّن (راجع startup.log: `[sec:proxy]`).
+  static const bool proxyTls = true;
+
   // ── لوج تشخيصي مفصّل (مؤقت) ──────────────────────────────────────────────
   /// ⚠️ مؤقت: true = كل قرارات الأمان (نتيجة كل فحص، التقارير، الحجب بكوده،
   /// البروكسي، السلامة، التحصين) بتتكتب في %LOCALAPPDATA%\Medaad\startup.log
@@ -78,5 +84,5 @@ class SecurityPolicy {
       'weakDelay=$weakDelayMinSec-${weakDelayMaxSec}s '
       'checkFailure(threshold=$checkFailureThreshold,enforced=$checkFailureEnforced) '
       'nativeVmEnforced=$nativeVmEnforced sendDeviceFingerprint=$sendDeviceFingerprint '
-      'proxyPidEnforced=$proxyPidEnforced';
+      'proxyPidEnforced=$proxyPidEnforced proxyTls=$proxyTls';
 }

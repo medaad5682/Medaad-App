@@ -12,23 +12,40 @@ import 'windows_security/win32_bindings.dart';
 /// معرّف الجهاز لنسخة Windows (القيمة اللي بتتبعت مع تسجيل الدخول وبتتربط
 /// بالحساب على السيرفر — لازم تفضل ثابتة لنفس الجهاز).
 ///
-/// 🔒 [المرحلة 2 - بند 10] الإصدار 2: المعرّف بقى مشتق من العتاد عن طريق الـ
-/// runner (C++)، مش من قيمة registry واحدة:
-///   • `win_v2_<16 hex MachineGuid><16 hex SMBIOS UUID>` — الحالة العادية.
-///     (SHA-256 مملّح لكل عنصر؛ مفيش قيم خام.) لازم الاتنين يتطابقوا، فنسخ
-///     الـ registry وحدها أو استنساخ صورة ويندوز على جهاز تاني بيطلّع معرّف مختلف.
+/// 🔒 المعرّف **مش بيتخزّن على الجهاز خالص** (لا Hive ولا ملف). بيتحسب من العتاد
+/// عن طريق الـ runner (C++) وبيتحط في ذاكرة العملية بس طول التشغيل، وبيتحسب من
+/// جديد في كل تشغيل:
+///   • `win_v2_<16 hex MachineGuid><16 hex SMBIOS UUID>` — الحالة العادية
+///     (SHA-256 مملّح لكل عنصر؛ مفيش قيم خام).
 ///   • `win_v2g_<16 hex MachineGuid>` — لو الـ SMBIOS UUID مش متاح/placeholder.
-/// ترتيب الاختيار:
-///   1) العتاد (يُعاد حسابه في كل مرة — القيمة المخزّنة مش بنثق فيها عشان نسخ
-///      ملفات التطبيق لجهاز تاني ما ينقلش الهوية).
-///   2) لو قراءة العتاد فشلت: المعرّف v2 المخزّن (لو موجود) عشان ما يتغيّرش.
-///   3) المسار القديم `win_<WindowsDeviceInfo.deviceId>`.
-///   4) معرّف احتياطي عشوائي يتخزّن.
+/// لو قراءة العتاد فشلت: المسار القديم `win_<WindowsDeviceInfo.deviceId>`، وآخر
+/// حل معرّف عشوائي لهذه الجلسة بس (مش بيتخزّن، فتسجيل الدخول بيه هيتعامل كجهاز
+/// جديد — حالة نادرة جدًا).
+///
+/// ⚠️ حدّ لازم تعرفه: المعرّف بيتبعت للسيرفر مع كل طلب، فأي حد يقدر يعمل hook
+/// جوّه العملية يقدر يشوفه. التخزين بيتشال عشان نسخ ملفات التطبيق ما يكفيش.
 class WindowsDeviceId {
   WindowsDeviceId._();
 
   static const String prefix = 'win_';
   static const String _v2 = 'win_v2';
+
+  static String? _current;
+  static Future<String>? _pending;
+
+  /// المعرّف الحالي لو اتحسب في الجلسة دي، وإلا null (في الذاكرة فقط).
+  static String? get current => _current;
+
+  /// بيحسب المعرّف (مرة واحدة في الجلسة) ويحتفظ بيه في الذاكرة بس.
+  static Future<String> resolve() {
+    final c = _current;
+    if (c != null) return Future<String>.value(c);
+    return _pending ??= _compute().then((v) {
+      _current = v;
+      _pending = null;
+      return v;
+    });
+  }
 
   /// المعرّف المشتق من العتاد، أو null لو الـ runner/القراءة مش متاحين.
   static Future<String?> _fromHardware() async {
@@ -46,17 +63,9 @@ class WindowsDeviceId {
     }
   }
 
-  static Future<String> getAndSave(Box box) async {
-    String? id = await _fromHardware();
+  static Future<String> _compute() async {
     var source = 'hardware';
-
-    if (id == null) {
-      final stored = box.get('device_id');
-      if (stored is String && stored.startsWith(_v2)) {
-        id = stored;
-        source = 'stored-v2';
-      }
-    }
+    String? id = await _fromHardware();
 
     if (id == null) {
       try {
@@ -72,19 +81,22 @@ class WindowsDeviceId {
     }
 
     if (id == null) {
-      final stored = box.get('device_id');
-      if (stored is String && stored.startsWith(prefix)) {
-        id = stored;
-        source = 'stored';
-      } else {
-        id =
-            '${prefix}fallback_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(100000)}';
-        source = 'random-fallback';
-      }
+      id =
+          '${prefix}fallback_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(100000)}';
+      source = 'random-session';
     }
 
-    SecurityLog.write('device_id', 'source=$source len=${id.length}');
-    await box.put('device_id', id);
+    SecurityLog.write('device_id', 'source=$source len=${id.length} (memory only)');
+    return id;
+  }
+
+  /// بيرجّع المعرّف (محسوب من العتاد) ومش بيخزّنه. الاسم قديم عشان شاشة الدخول
+  /// تفضل زي ما هي. بيمسح أي معرّف كان متخزّن من نسخ قديمة.
+  static Future<String> getAndSave(Box box) async {
+    final id = await resolve();
+    try {
+      if (box.containsKey('device_id')) await box.delete('device_id');
+    } catch (_) {}
     return id;
   }
 

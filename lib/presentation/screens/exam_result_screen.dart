@@ -8,6 +8,7 @@ import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/windows_device_id.dart';
 import '../../core/services/api_client.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/platform_headers.dart';
@@ -50,7 +51,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
     try {
       var box = await StorageService.openBox('auth_box');
       _userId = box.get('user_id');
-      _deviceId = box.get('device_id');
+      _deviceId = WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
       _token = box.get('jwt_token');
 
     } catch (e) {

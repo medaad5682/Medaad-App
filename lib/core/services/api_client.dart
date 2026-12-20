@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart'; // ✅ مكتبة محول Dio المطلوبة للـ Pinning
 import 'platform_headers.dart'; // 🪟 x-app-secret (خاص بـ Windows) + x-platform
 import 'storage_service.dart';
+import 'windows_device_id.dart';
 
 // ✅ 1. الشهادات الجذرية (Self-signed Roots) طويلة الأمد
 // تغطي جميع الدومينات:
@@ -128,7 +129,11 @@ class ApiClient {
           try {
             var box = await StorageService.openBox('auth_box');
             final token = box.get('jwt_token');
-            final deviceId = box.get('device_id');
+            // 🔒 المعرّف مش متخزّن على الجهاز: بيتحسب من العتاد ويتحفظ في الذاكرة.
+            final deviceId = WindowsDeviceId.current ??
+                (token != null
+                    ? await WindowsDeviceId.resolve()
+                    : box.get('device_id'));
 
             if (token != null) {
               options.headers['Authorization'] = 'Bearer $token';

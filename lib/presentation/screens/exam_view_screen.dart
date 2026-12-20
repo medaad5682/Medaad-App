@@ -8,6 +8,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../../core/constants/app_colors.dart';
 import 'exam_result_screen.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/windows_device_id.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [المرحلة 1 - بند 2]
 import '../../core/constants/api_constants.dart';
@@ -114,7 +115,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
     try {
       var box = await StorageService.openBox('auth_box');
       _userId = box.get('user_id');
-      _deviceId = box.get('device_id');
+      _deviceId = WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
       _token = box.get('jwt_token');
       final name = box.get('first_name') ?? 'Student';
 
