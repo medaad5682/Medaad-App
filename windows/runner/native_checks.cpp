@@ -4,12 +4,21 @@
 #include <bcrypt.h>
 #include <winioctl.h>
 #include <winternl.h>
+#include <softpub.h>
+#include <wintrust.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <cstring>
 #include <cwctype>
+#include <map>
 #include <string>
 #include <vector>
+
+#ifdef _MSC_VER
+#pragma comment(lib, "wintrust.lib")
+#endif
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
 #include <intrin.h>
@@ -178,6 +187,261 @@ std::wstring WindowsDirLower() {
 bool StartsWith(const std::wstring& s, const std::wstring& prefix) {
   return !prefix.empty() && s.size() >= prefix.size() &&
          s.compare(0, prefix.size(), prefix) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [المرحلة 2 - ١] توقيع الموديول (Authenticode) بدل الاعتماد على الأسماء بس.
+// DLL خارج مجلد التطبيق وويندوز بيتعتبر موثوق لو توقيعه المضمّن صالح (مضادات
+// الفيروسات، تعريفات الصوت، امتدادات OneDrive/7-Zip... كلها موقّعة). غير الموقّع
+// فقط هو اللي بيفضل "غير موثوق". الفحص من غير أي اتصال شبكة (CACHE_ONLY، من غير
+// فحص إلغاء) والنتيجة بتتخزّن بمفتاح (مسار + حجم + وقت تعديل) فمفيش تكلفة بعد
+// أول مرة، وتبديل الملف على نفس المسار بيبطل الكاش.
+// ---------------------------------------------------------------------------
+#ifndef WTD_CACHE_ONLY_URL_RETRIEVAL
+#define WTD_CACHE_ONLY_URL_RETRIEVAL 0x00001000
+#endif
+#ifndef WTD_REVOCATION_CHECK_NONE
+#define WTD_REVOCATION_CHECK_NONE 0x00000010
+#endif
+
+bool FileStamp(const std::wstring& path, ULONGLONG* size, ULONGLONG* mtime) {
+  WIN32_FILE_ATTRIBUTE_DATA fa;
+  if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+    return false;
+  }
+  *size = (static_cast<ULONGLONG>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+  *mtime = (static_cast<ULONGLONG>(fa.ftLastWriteTime.dwHighDateTime) << 32) |
+           fa.ftLastWriteTime.dwLowDateTime;
+  return true;
+}
+
+bool VerifyEmbeddedSignature(const std::wstring& path) {
+  WINTRUST_FILE_INFO file_info;
+  ZeroMemory(&file_info, sizeof(file_info));
+  file_info.cbStruct = sizeof(file_info);
+  file_info.pcwszFilePath = path.c_str();
+
+  WINTRUST_DATA data;
+  ZeroMemory(&data, sizeof(data));
+  data.cbStruct = sizeof(data);
+  data.dwUIChoice = WTD_UI_NONE;
+  data.fdwRevocationChecks = WTD_REVOKE_NONE;
+  data.dwUnionChoice = WTD_CHOICE_FILE;
+  data.pFile = &file_info;
+  data.dwStateAction = WTD_STATEACTION_VERIFY;
+  data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE;
+
+  GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  HWND no_ui = static_cast<HWND>(INVALID_HANDLE_VALUE);
+  const LONG status = ::WinVerifyTrust(no_ui, &action, &data);
+  data.dwStateAction = WTD_STATEACTION_CLOSE;
+  ::WinVerifyTrust(no_ui, &action, &data);
+  return status == ERROR_SUCCESS;
+}
+
+struct SigCacheEntry {
+  ULONGLONG size;
+  ULONGLONG mtime;
+  bool signed_ok;
+};
+
+// true = الملف موقّع توقيع صالح. أي فشل في تحديد حالة الملف = false (يعني غير
+// موقّع، فيفضل تحت فحص "غير موثوق" زي الأول — مش بنوسّع الثقة عند الشك).
+bool IsModuleSigned(const std::wstring& path) {
+  static std::map<std::wstring, SigCacheEntry> cache;
+  ULONGLONG size = 0, mtime = 0;
+  if (!FileStamp(path, &size, &mtime)) return false;
+  const std::wstring key = LowerW(path);
+  const auto it = cache.find(key);
+  if (it != cache.end() && it->second.size == size && it->second.mtime == mtime) {
+    return it->second.signed_ok;
+  }
+  const bool ok = VerifyEmbeddedSignature(path);
+  cache[key] = SigCacheEntry{size, mtime, ok};
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [المرحلة 2 - ٢] كشف الـ hooks: بنقارن أول 16 بايت من دالة حساسة في الذاكرة
+// بنفس البايتات في ملف الـ DLL على القرص (بتتقرا مرة واحدة وتتخزّن). لو اختلفت:
+//  • قفزة (jmp/call) لعنوان جوّه موديول نظام = تعديل شرعي من الـ loader
+//    (import optimization / retpoline) فمش hook.
+//  • أي حاجة تانية (قفزة لعنوان برّه موديولات النظام، xor eax,eax;ret، int3...)
+//    = hook/patch.
+// وكمان لو عنوان الدالة نفسه (EAT) بقى برّه موديولات النظام = "eat:<func>".
+// ⚠️ مضادات فيروسات/EDR بتحط hooks جوّه كل العمليات، فالـ policy بتبدأ "تقارير
+// فقط" (apiHookEnforced=false) لحد ما تشوف نسبة الـ false positives.
+// ---------------------------------------------------------------------------
+#if defined(_M_X64) || defined(__x86_64__)
+constexpr DWORD kProbe = 16;
+
+struct HookTarget {
+  const wchar_t* module;
+  const char* func;
+};
+
+bool AddressInSystemModule(const void* addr) {
+  HMODULE owner = nullptr;
+  if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(addr), &owner) ||
+      !owner) {
+    return false;
+  }
+  wchar_t buf[MAX_PATH * 2];
+  const DWORD n = ::GetModuleFileNameW(owner, buf, ARRAYSIZE(buf));
+  if (n == 0 || n >= ARRAYSIZE(buf)) return false;
+  return StartsWith(LowerW(std::wstring(buf, n)), WindowsDirLower());
+}
+
+bool DecodeJumpTarget(const BYTE* p, const BYTE** target) {
+  if (p[0] == 0xE9 || p[0] == 0xE8) {  // jmp/call rel32
+    int32_t rel = 0;
+    std::memcpy(&rel, p + 1, 4);
+    *target = p + 5 + rel;
+    return true;
+  }
+  if (p[0] == 0xFF && p[1] == 0x25) {  // jmp qword ptr [rip+rel32]
+    int32_t rel = 0;
+    std::memcpy(&rel, p + 2, 4);
+    const BYTE* const* slot = reinterpret_cast<const BYTE* const*>(p + 6 + rel);
+    *target = *slot;
+    return true;
+  }
+  if (p[0] == 0x48 && p[1] == 0xB8 && p[10] == 0xFF && p[11] == 0xE0) {
+    std::memcpy(target, p + 2, sizeof(*target));  // mov rax, imm64; jmp rax
+    return true;
+  }
+  return false;
+}
+
+// بايتات الدالة من ملف الـ DLL على القرص (أول kProbe بايت عند الـ RVA).
+bool DiskBytesAtRva(const std::wstring& path, DWORD rva, BYTE* out) {
+  HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  bool ok = false;
+  BYTE hdr[4096];
+  DWORD got = 0;
+  if (::ReadFile(h, hdr, sizeof(hdr), &got, nullptr) &&
+      got >= sizeof(IMAGE_DOS_HEADER)) {
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr);
+    if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 &&
+        static_cast<DWORD>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS) < got) {
+      const auto* nt =
+          reinterpret_cast<const IMAGE_NT_HEADERS*>(hdr + dos->e_lfanew);
+      if (nt->Signature == IMAGE_NT_SIGNATURE) {
+        const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+        for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+          if (reinterpret_cast<const BYTE*>(sec + i + 1) > hdr + got) break;
+          const DWORD va = sec[i].VirtualAddress;
+          const DWORD raw = sec[i].SizeOfRawData;
+          if (rva >= va && rva + kProbe <= va + raw) {
+            LARGE_INTEGER off;
+            off.QuadPart =
+                static_cast<LONGLONG>(sec[i].PointerToRawData) + (rva - va);
+            DWORD read = 0;
+            ok = ::SetFilePointerEx(h, off, nullptr, FILE_BEGIN) &&
+                 ::ReadFile(h, out, kProbe, &read, nullptr) && read == kProbe;
+            break;
+          }
+        }
+      }
+    }
+  }
+  ::CloseHandle(h);
+  return ok;
+}
+
+std::string CheckOneHook(const HookTarget& t) {
+  HMODULE m = ::GetModuleHandleW(t.module);
+  if (!m) return "";
+  const FARPROC proc = ::GetProcAddress(m, t.func);
+  if (!proc) return "";
+  const BYTE* mem = reinterpret_cast<const BYTE*>(proc);
+
+  HMODULE owner = nullptr;
+  if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(mem), &owner) ||
+      !owner) {
+    return std::string("eat:") + t.func;  // العنوان في ذاكرة خاصة مش في موديول
+  }
+  if (!AddressInSystemModule(mem)) return std::string("eat:") + t.func;
+
+  wchar_t pbuf[MAX_PATH * 2];
+  const DWORD pn = ::GetModuleFileNameW(owner, pbuf, ARRAYSIZE(pbuf));
+  if (pn == 0 || pn >= ARRAYSIZE(pbuf)) return "";
+  const std::wstring path(pbuf, pn);
+
+  static std::map<std::string, std::array<BYTE, kProbe>> disk_cache;
+  const std::string key = Narrow(LowerW(path)) + "!" + t.func;
+  auto it = disk_cache.find(key);
+  if (it == disk_cache.end()) {
+    const DWORD rva = static_cast<DWORD>(mem - reinterpret_cast<const BYTE*>(owner));
+    std::array<BYTE, kProbe> bytes;
+    if (!DiskBytesAtRva(path, rva, bytes.data())) return "";  // مش قادرين نحكم
+    it = disk_cache.emplace(key, bytes).first;
+  }
+  if (std::memcmp(mem, it->second.data(), kProbe) == 0) return "";
+
+  const BYTE* target = nullptr;
+  if (DecodeJumpTarget(mem, &target) && target && AddressInSystemModule(target)) {
+    return "";  // تعديل الـ loader الشرعي
+  }
+  return std::string("patch:") + t.func;
+}
+
+std::string DetectApiHooks() {
+  static const HookTarget kTargets[] = {
+      {L"ntdll.dll", "NtQueryInformationProcess"},
+      {L"kernelbase.dll", "IsDebuggerPresent"},
+      {L"kernelbase.dll", "CheckRemoteDebuggerPresent"},
+      {L"user32.dll", "SetWindowDisplayAffinity"},
+      {L"user32.dll", "GetWindowDisplayAffinity"},
+  };
+  for (const HookTarget& t : kTargets) {
+    const std::string s = CheckOneHook(t);
+    if (!s.empty()) return s;
+  }
+  return "";
+}
+#else
+std::string DetectApiHooks() { return ""; }
+#endif
+
+// ---------------------------------------------------------------------------
+// 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة القابلة للتنفيذ (كود محقون/مُحمَّل يدويًا
+// مش ظاهر في قايمة الموديولات). بنرجّع أعداد بس؛ الحكم (النمو عن أول فحص) في Dart.
+// ---------------------------------------------------------------------------
+void ScanExecutablePrivate(NativeCheckResult* r) {
+  SYSTEM_INFO si;
+  ::GetSystemInfo(&si);
+  const BYTE* addr = static_cast<const BYTE*>(si.lpMinimumApplicationAddress);
+  const BYTE* const max_addr =
+      static_cast<const BYTE*>(si.lpMaximumApplicationAddress);
+  ULONGLONG rwx_bytes = 0;
+  MEMORY_BASIC_INFORMATION mbi;
+  for (int guard = 0; addr < max_addr && guard < 200000; ++guard) {
+    if (::VirtualQuery(addr, &mbi, sizeof(mbi)) != sizeof(mbi)) break;
+    if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE) {
+      const DWORD prot = mbi.Protect & 0xFF;
+      const bool rwx =
+          prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY;
+      if (rwx || prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ) {
+        ++r->exec_private_regions;
+        if (rwx) {
+          ++r->rwx_private_regions;
+          rwx_bytes += mbi.RegionSize;
+        }
+      }
+    }
+    const BYTE* next = static_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+    if (next <= addr) break;
+    addr = next;
+  }
+  r->rwx_private_kb = static_cast<int>(std::min<ULONGLONG>(rwx_bytes / 1024, 2000000000ULL));
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +666,8 @@ NativeCheckResult RunNativeChecks(
           break;
         }
       }
+      // 🔒 [المرحلة 2 - ١] موقّع توقيع صالح = موثوق (بدل قايمة الأسماء وحدها).
+      if (!allowed && IsModuleSigned(m.path)) allowed = true;
       if (!allowed) {
         r.untrusted_name = Narrow(m.name);
         r.untrusted_path = Narrow(m.path);
@@ -412,6 +678,10 @@ NativeCheckResult RunNativeChecks(
   std::string vm = DetectVmByCpuid();
   if (vm.empty()) vm = DetectVmByGpuName();
   r.vm_signal = vm;
+
+  // 🔒 [المرحلة 2 - ٢ و٣]
+  r.hook_signal = DetectApiHooks();
+  ScanExecutablePrivate(&r);
   return r;
 }
 

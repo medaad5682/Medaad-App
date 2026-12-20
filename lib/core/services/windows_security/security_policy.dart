@@ -6,8 +6,8 @@
 //  • إشارات قوية (debugger / Frida / DLL غريب / VM): بتحجب فعلاً. الحجب بيتأخر
 //    مدة عشوائية قصيرة (بدل رسالة فورية) عشان المهاجم ما يعرفش أنهي فحص حجبه.
 //  • إشارات ضعيفة (اسم عملية / عنوان نافذة لأداة معروفة): بتتسجّل أول ما تظهر،
-//    وما بتحجبش غير لو فضلت موجودة [weakConfirmScans] فحوصات ورا بعض، وبعدها
-//    بتأخير عشوائي أطول.
+//    وما بتحجبش غير لو اتكرّرت [weakWindowHits] مرات خلال [weakWindowMinutes]
+//    دقايق (مش لازم ورا بعض)، وبعدها بتأخير عشوائي أطول.
 //  • فحص صحة الفحوصات (check failure): تقارير فقط في الأول.
 library;
 
@@ -25,9 +25,12 @@ class SecurityPolicy {
   static const int strongDelayMaxSec = 15;
 
   // ── إشارات ضعيفة ─────────────────────────────────────────────────────────
-  /// عدد الفحوصات المتتالية اللي لازم الإشارة الضعيفة تتكرر فيها قبل الحجب
-  /// (الفحص الدوري كل 4–7 ثواني، يعني 3 ≈ 12–21 ثانية على الأقل).
-  static const int weakConfirmScans = 3;
+  /// 🔒 [المرحلة 2 - ٤] نافذة منزلقة بدل "فحوصات متتالية": الإشارة الضعيفة
+  /// بتتحجب لما تتسجّل [weakWindowHits] مرات (فحوصات مختلفة، مش لازم ورا بعض)
+  /// خلال آخر [weakWindowMinutes] دقايق. فأداة بتتفتح وتتقفل بالتبادل ما بتهربش
+  /// من العدّاد زي الأول (الفحص الدوري كل 4–7 ثواني، فـ 3 ≈ 10–20 ثانية ظهور).
+  static const int weakWindowHits = 3;
+  static const int weakWindowMinutes = 5;
 
   /// false = الإشارات الضعيفة تتسجّل وتتبلّغ بس ومابتحجبش أبدًا.
   static const bool weakSignalsEnforced = true;
@@ -70,6 +73,39 @@ class SecurityPolicy {
   /// على جهاز معيّن (راجع startup.log: `[sec:proxy]`).
   static const bool proxyTls = true;
 
+  // ── تشديد المرحلة 2 ──────────────────────────────────────────────────────
+  /// 🔒 [٥] true = الحجب القوي (debugger / Frida / DLL غير موثوق / hook / كود
+  /// محقون / سلامة ملفات / تعطيل فحوصات) يفضل لحد إعادة تشغيل التطبيق، وزر
+  /// "إعادة المحاولة" ما بيرفعوش. قبل كده فصل الـ debugger كان بيرفع الحجب.
+  /// (VM / أداة معروفة / حماية التسجيل مش ثابتة: ممكن تتشال بإعادة المحاولة.)
+  static const bool stickyStrongBlock = true;
+
+  /// 🔒 [٢] كشف الـ hooks على دوال الأمان. false (الافتراضي) = تقارير فقط
+  /// (`api_hook` بـ enforced=false). ⚠️ مضادات فيروسات/EDR كتير بتعمل hooks جوّه
+  /// كل العمليات — شغّله أسبوع تقارير وبعدين اقلبها true لو مفيش بلاغات على
+  /// أجهزة سليمة.
+  static const bool apiHookEnforced = false;
+
+  /// 🔒 [٣] كشف نمو مناطق ذاكرة RWX الخاصة (كود محقون/محمّل يدويًا). false
+  /// (الافتراضي) = تقارير فقط (`code_injection`). التعريفات وlibmpv وWARP ممكن
+  /// يحجزوا RWX بشكل شرعي، فالمقياس هو النمو عن أول فحص مش العدد المطلق.
+  static const bool execMemoryEnforced = false;
+
+  /// النمو (عدد مناطق RWX زيادة عن أول فحص) اللي بعده نعتبره مشبوه.
+  static const int rwxGrowthThreshold = 8;
+
+  /// 🔒 [٦] إعادة فحص سلامة الملفات (حجم/وقت + hash للمتغيّر) قبل العمليات دي.
+  /// الحجب بيحصل بس لو الـ runner مبني بـ INTEGRITY_ENFORCE=1 (غير كده تقرير).
+  static const Set<String> integrityRecheckOps = <String>{
+    'video_url',
+    'open_pdf',
+  };
+
+  /// 🔒 [٧] العمليات اللي بتحجب فورًا لو لقت أداة "عالية الثقة" شغّالة (بالاسم
+  /// بس: x64dbg / Cheat Engine / mitmproxy...) من غير ما تستنى تأكيد الإشارة
+  /// الضعيفة. false-positive نادر لأن الأسماء دي مش بتتستخدم في الدراسة العادية.
+  static const Set<String> highConfidenceToolOps = <String>{'video_url'};
+
   // ── لوج تشخيصي مفصّل (مؤقت) ──────────────────────────────────────────────
   /// ⚠️ مؤقت: true = كل قرارات الأمان (نتيجة كل فحص، التقارير، الحجب بكوده،
   /// البروكسي، السلامة، التحصين) بتتكتب في %LOCALAPPDATA%\Medaad\startup.log
@@ -80,9 +116,11 @@ class SecurityPolicy {
   /// ملخّص القيم الحالية للوج.
   static String describe() =>
       'reportOnly=$reportOnly strongDelay=$strongDelayMinSec-${strongDelayMaxSec}s '
-      'weakConfirmScans=$weakConfirmScans weakEnforced=$weakSignalsEnforced '
+      'weakWindow=$weakWindowHits/${weakWindowMinutes}min weakEnforced=$weakSignalsEnforced '
       'weakDelay=$weakDelayMinSec-${weakDelayMaxSec}s '
       'checkFailure(threshold=$checkFailureThreshold,enforced=$checkFailureEnforced) '
       'nativeVmEnforced=$nativeVmEnforced sendDeviceFingerprint=$sendDeviceFingerprint '
-      'proxyPidEnforced=$proxyPidEnforced proxyTls=$proxyTls';
+      'proxyPidEnforced=$proxyPidEnforced proxyTls=$proxyTls '
+      'sticky=$stickyStrongBlock hookEnforced=$apiHookEnforced '
+      'execMemEnforced=$execMemoryEnforced rwxGrowth=$rwxGrowthThreshold';
 }

@@ -127,6 +127,26 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
           map[flutter::EncodableValue("enforced")] =
               flutter::EncodableValue(INTEGRITY_ENFORCE != 0);
           result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "recheckIntegrity") {
+          // 🔒 [المرحلة 2 - ٦] فحص سلامة خفيف قبل العمليات الحساسة (راجع
+          // RecheckAppIntegrity). نفس شكل نتيجة getIntegrityStatus.
+          const IntegrityResult r = RecheckAppIntegrity();
+          const char* status = r.status == IntegrityResult::Status::kOk
+                                   ? "ok"
+                                   : (r.status ==
+                                              IntegrityResult::Status::kFailed
+                                          ? "failed"
+                                          : "not_configured");
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("status")] =
+              flutter::EncodableValue(std::string(status));
+          map[flutter::EncodableValue("reason")] =
+              flutter::EncodableValue(r.reason);
+          map[flutter::EncodableValue("detail")] =
+              flutter::EncodableValue(r.detail);
+          map[flutter::EncodableValue("enforced")] =
+              flutter::EncodableValue(INTEGRITY_ENFORCE != 0);
+          result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "runSecurityChecks") {
           // 🔒 [المرحلة 2 - بنود 7 و9] فحوصات native: debugger + الموديولات
           // (DLL غريب / Frida) + VM. الأرجومنت: قايمة أجزاء أسماء DLLs شرعية
@@ -158,6 +178,15 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(static_cast<int32_t>(r.module_count));
           map[flutter::EncodableValue("vmSignal")] =
               flutter::EncodableValue(r.vm_signal);
+          // 🔒 [المرحلة 2 - ٢ و٣] hooks + مناطق الذاكرة القابلة للتنفيذ.
+          map[flutter::EncodableValue("hookSignal")] =
+              flutter::EncodableValue(r.hook_signal);
+          map[flutter::EncodableValue("execPrivate")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.exec_private_regions));
+          map[flutter::EncodableValue("rwxPrivate")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.rwx_private_regions));
+          map[flutter::EncodableValue("rwxPrivateKb")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.rwx_private_kb));
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "getHardwareFingerprint") {
           // 🔒 [المرحلة 2 - بند 10] SHA-256 مملّح لكل عنصر عتاد (مفيش قيم خام).

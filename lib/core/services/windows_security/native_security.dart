@@ -21,6 +21,10 @@ class NativeCheckResult {
     required this.untrustedPath,
     required this.moduleCount,
     required this.vmSignal,
+    this.hookSignal = '',
+    this.execPrivate = 0,
+    this.rwxPrivate = 0,
+    this.rwxPrivateKb = 0,
   });
 
   final bool debugger;
@@ -32,12 +36,42 @@ class NativeCheckResult {
   final int moduleCount;
   final String vmSignal;
 
+  /// 🔒 [المرحلة 2 - ٢] "patch:<func>" / "eat:<func>" أو فاضي.
+  final String hookSignal;
+
+  /// 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة القابلة للتنفيذ (الكل / RWX / حجم RWX).
+  final int execPrivate;
+  final int rwxPrivate;
+  final int rwxPrivateKb;
+
   @override
   String toString() =>
       'debugger=$debugger(${debuggerSignal.isEmpty ? '-' : debuggerSignal}) '
       'frida=$frida(${fridaModule.isEmpty ? '-' : fridaModule}) '
       'untrusted=${untrustedName.isEmpty ? '-' : '$untrustedName @ $untrustedPath'} '
-      'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal}';
+      'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal} '
+      'hook=${hookSignal.isEmpty ? '-' : hookSignal} '
+      'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB)';
+}
+
+/// 🔒 [المرحلة 2 - ٦] نتيجة إعادة فحص سلامة الملفات أثناء التشغيل.
+class IntegrityRecheck {
+  const IntegrityRecheck({
+    required this.status,
+    required this.reason,
+    required this.detail,
+    required this.enforced,
+  });
+
+  /// ok / failed / not_configured
+  final String status;
+  final String reason;
+  final String detail;
+
+  /// true = الـ runner مبني بـ INTEGRITY_ENFORCE=1.
+  final bool enforced;
+
+  bool get failed => status == 'failed';
 }
 
 class HardwareFingerprint {
@@ -71,6 +105,7 @@ class NativeSecurity {
       MethodChannel('medaad/windows_security');
 
   static String _str(Object? v) => v is String ? v : '';
+  static int _int(Object? v) => v is int ? v : 0;
 
   /// [trustedModuleMarkers]: أجزاء أسماء DLLs شرعية تُستثنى من فحص "DLL غير
   /// موثوق" (مصدرها TamperGuard).
@@ -92,6 +127,29 @@ class NativeSecurity {
         untrustedPath: _str(raw['untrustedPath']),
         moduleCount: count is int ? count : -1,
         vmSignal: _str(raw['vmSignal']),
+        hookSignal: _str(raw['hookSignal']),
+        execPrivate: _int(raw['execPrivate']),
+        rwxPrivate: _int(raw['rwxPrivate']),
+        rwxPrivateKb: _int(raw['rwxPrivateKb']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🔒 [المرحلة 2 - ٦] إعادة فحص سلامة الملفات (خفيفة). null = مش متاح
+  /// (runner قديم / timeout) والمستدعي بيعتبرها "مفيش حكم" (fail-open).
+  static Future<IntegrityRecheck?> recheckIntegrity() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('recheckIntegrity')
+          .timeout(const Duration(seconds: 5));
+      if (raw == null) return null;
+      return IntegrityRecheck(
+        status: _str(raw['status']),
+        reason: _str(raw['reason']),
+        detail: _str(raw['detail']),
+        enforced: raw['enforced'] == true,
       );
     } catch (_) {
       return null;

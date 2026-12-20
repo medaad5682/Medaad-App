@@ -60,9 +60,29 @@ class SecurityMonitor {
   /// بتتعمل من جديد) متحظرش طالب بريء.
   int _captureLostStreak = 0;
 
-  /// 🔒 [بند 3] كام فحص ورا بعض اتلقت فيه نفس الإشارة الضعيفة.
-  final Map<SecurityBlockReason, int> _weakStreak =
-      <SecurityBlockReason, int>{};
+  /// 🔒 [المرحلة 2 - ٤] أوقات تسجيل كل إشارة ضعيفة (نافذة منزلقة). الإشارة بتتحجب
+  /// لما تتكرر [SecurityPolicy.weakWindowHits] مرات خلال
+  /// [SecurityPolicy.weakWindowMinutes] دقايق — مش لازم ورا بعض، وفحص نظيف ما
+  /// بيصفّرهاش (بتنتهي بالوقت بس).
+  final Map<SecurityBlockReason, List<DateTime>> _weakHits =
+      <SecurityBlockReason, List<DateTime>>{};
+
+  /// 🔒 [المرحلة 2 - ٥] الحجب القوي اللاصق: بيفضل لحد إعادة تشغيل التطبيق.
+  SecurityBlockReason? _sticky;
+
+  /// أسباب الحجب اللي معناها تلاعب جوّه العملية نفسها (مش حالة بيئة ممكن تتغيّر).
+  static const Set<SecurityBlockReason> _stickyReasons = <SecurityBlockReason>{
+    SecurityBlockReason.debugger,
+    SecurityBlockReason.instrumentation,
+    SecurityBlockReason.untrustedModule,
+    SecurityBlockReason.checkFailure,
+    SecurityBlockReason.apiHook,
+    SecurityBlockReason.codeInjection,
+    SecurityBlockReason.integrityFailed,
+  };
+
+  /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
+  int? _execBaselineRwx;
 
   /// 🔒 [بند 3] كام فحص ورا بعض كانت فيه الفحوصات نفسها معطّلة.
   int _checkFailStreak = 0;
@@ -117,6 +137,13 @@ class SecurityMonitor {
           await running;
         } catch (_) {}
       }
+      // 🔒 [المرحلة 2 - ٦] إعادة فحص سلامة الملفات قبل العمليات الحساسة.
+      if (SecurityPolicy.integrityRecheckOps.contains(operation)) {
+        if (!await _recheckIntegrity(operation)) {
+          SecurityLog.write('guard', 'op=$operation -> DENY (integrity recheck)');
+          return false;
+        }
+      }
       final ok = await _evaluate(sensitiveOperation: operation);
       SecurityLog.write('guard', 'op=$operation -> ${ok ? 'ALLOW' : 'DENY'}');
       return ok;
@@ -144,7 +171,18 @@ class SecurityMonitor {
   /// [sensitiveOperation] != null → حجب فوري (من غير تأخير عشوائي) لأن
   /// المطلوب قرار الآن مش بعد دقيقة.
   Future<bool> _evaluate({String? sensitiveOperation}) async {
-    final detection = await _scan();
+    final ok = await _evaluateCore(sensitiveOperation: sensitiveOperation);
+    // 🔒 [المرحلة 2 - ٥] حجب لاصق: مفيش "مسموح" طول ما فيه حجب قوي لسه قايم.
+    final sticky = _sticky;
+    if (sticky != null) {
+      if (blocked.value != sticky) blocked.value = sticky;
+      return false;
+    }
+    return ok;
+  }
+
+  Future<bool> _evaluateCore({String? sensitiveOperation}) async {
+    final detection = await _scan(operation: sensitiveOperation);
 
     if (detection == null) {
       // فحص نظيف: بنسجّل أول مرة وبعدين كل 10 فحوصات (عشان اللوج ما يتضخمش).
@@ -152,7 +190,7 @@ class SecurityMonitor {
         SecurityLog.write('scan',
             'clean (#$_cleanScans)${sensitiveOperation != null ? ' op=$sensitiveOperation' : ''}');
       }
-      _weakStreak.clear();
+      // (الإشارات الضعيفة المسجّلة بتنتهي بالوقت بس — مش بتتصفّر بفحص نظيف.)
       // في عملية حساسة وفي حجب قوي مجدول لسه ما اتنفّذش: نطبّقه الآن (ومنعاً
       // لعملية تعدّي والشاشة لسه ما ظهرتش).
       if (_pendingStrong && sensitiveOperation != null) {
@@ -170,11 +208,27 @@ class SecurityMonitor {
         _pendingTimer = null;
         _pendingReason = null;
       }
-      // كل الفحوصات سليمة: لو كانت الحالة محظورة من محاولة سابقة، نرفعها.
-      if (blocked.value != null) {
-        SecurityLog.write('block', 'cleared (all checks clean)');
+      // كل الفحوصات سليمة: لو كانت الحالة محظورة من محاولة سابقة، نرفعها — إلا لو
+      // الحجب لاصق (راجع [_sticky]).
+      if (_sticky == null) {
+        if (blocked.value != null) {
+          SecurityLog.write('block', 'cleared (all checks clean)');
+        }
+        blocked.value = null;
       }
-      blocked.value = null;
+      // 🔒 [المرحلة 2 - ٤] في عملية حساسة: لو إشارة ضعيفة اتكرّرت كفاية خلال
+      // النافذة (حتى لو الأداة اتقفلت قبل الفحص ده) نمنع العملية.
+      if (sensitiveOperation != null &&
+          SecurityPolicy.weakSignalsEnforced &&
+          !SecurityPolicy.reportOnly) {
+        final weak = _recentWeakReason();
+        if (weak != null) {
+          SecurityLog.write('scan',
+              'weak signal ${weak.name} seen >=${SecurityPolicy.weakWindowHits}x in last ${SecurityPolicy.weakWindowMinutes}min -> deny op=$sensitiveOperation');
+          _applyBlock(weak);
+          return false;
+        }
+      }
       return !_pendingStrong;
     }
 
@@ -188,14 +242,13 @@ class SecurityMonitor {
         '${immediate ? ' op=$sensitiveOperation' : ''}');
 
     if (!detection.strong) {
-      final n = (_weakStreak[detection.reason] ?? 0) + 1;
-      _weakStreak[detection.reason] = n;
+      final n = _recordWeakHit(detection.reason);
       // أول ظهور: تسجيل بس (enforced=false) — عشان تشوف الـ false positives.
       SecurityReporter.report(detection.event,
           detail: detection.detail, enforced: false);
       SecurityLog.write('scan',
-          'weak signal ${detection.reason.name} streak=$n/${SecurityPolicy.weakConfirmScans}');
-      if (n < SecurityPolicy.weakConfirmScans) return true;
+          'weak signal ${detection.reason.name} hits=$n/${SecurityPolicy.weakWindowHits} in ${SecurityPolicy.weakWindowMinutes}min');
+      if (n < SecurityPolicy.weakWindowHits) return true;
       if (!SecurityPolicy.weakSignalsEnforced || SecurityPolicy.reportOnly) {
         SecurityLog.write('scan', 'weak signal confirmed but NOT enforced (policy) -> allow');
         return true;
@@ -251,12 +304,66 @@ class SecurityMonitor {
         'APPLIED reason=${reason.name} code=${securityErrorCodes[reason]}');
     // تسجيل صامت فقط — مفيش أي نص بيفضح السبب في واجهة المستخدم.
     blocked.value = reason;
+    // 🔒 [المرحلة 2 - ٥] الحجب القوي بيفضل لحد إعادة التشغيل.
+    if (SecurityPolicy.stickyStrongBlock && _stickyReasons.contains(reason)) {
+      _sticky = reason;
+      SecurityLog.write('block', 'sticky until restart: ${reason.name}');
+    }
+  }
+
+  // ── نافذة الإشارات الضعيفة ────────────────────────────────────────────────
+
+  void _pruneWeak(List<DateTime> hits, DateTime now) {
+    final cutoff =
+        now.subtract(Duration(minutes: SecurityPolicy.weakWindowMinutes));
+    hits.removeWhere((t) => t.isBefore(cutoff));
+  }
+
+  /// بيسجّل ظهور إشارة ضعيفة ويرجّع عدد مرات ظهورها في النافذة الحالية.
+  int _recordWeakHit(SecurityBlockReason reason) {
+    final hits = _weakHits.putIfAbsent(reason, () => <DateTime>[]);
+    final now = DateTime.now();
+    hits.add(now);
+    _pruneWeak(hits, now);
+    return hits.length;
+  }
+
+  /// أول إشارة ضعيفة وصلت حد التكرار في النافذة الحالية، أو null.
+  SecurityBlockReason? _recentWeakReason() {
+    final now = DateTime.now();
+    for (final e in _weakHits.entries) {
+      _pruneWeak(e.value, now);
+      if (e.value.length >= SecurityPolicy.weakWindowHits) return e.key;
+    }
+    return null;
+  }
+
+  // ── إعادة فحص السلامة قبل العمليات الحساسة ────────────────────────────────
+
+  /// 🔒 [المرحلة 2 - ٦] true = تكمّل. false = اتحجبت (integrityFailed، لاصق).
+  /// null من الـ runner (قديم/timeout) = مفيش حكم → تكمّل (fail-open زي الباقي).
+  Future<bool> _recheckIntegrity(String operation) async {
+    final r = await NativeSecurity.recheckIntegrity();
+    if (r == null) {
+      SecurityLog.write('integrity', 'recheck unavailable op=$operation');
+      return true;
+    }
+    if (!r.failed) return true;
+    final detail = r.detail.isEmpty ? r.reason : '${r.reason}: ${r.detail}';
+    final enforce = r.enforced && !SecurityPolicy.reportOnly;
+    SecurityLog.write('integrity',
+        'recheck FAILED op=$operation $detail enforced=$enforce');
+    SecurityReporter.report('integrity_recheck_failed',
+        detail: detail, enforced: enforce);
+    if (!enforce) return true;
+    _applyBlock(SecurityBlockReason.integrityFailed);
+    return false;
   }
 
   // ── الفحوصات ─────────────────────────────────────────────────────────────
 
   /// بيشغّل كل الفحوصات بالترتيب (قوية ثم ضعيفة) ويرجّع أول اكتشاف، أو null.
-  Future<_Detection?> _scan() async {
+  Future<_Detection?> _scan({String? operation}) async {
     var debuggerCheckThrew = false;
 
     // 🔒 [المرحلة 2 - بند 7] فحوصات native من الـ runner (C++): debugger +
@@ -339,6 +446,39 @@ class SecurityMonitor {
       } catch (_) {}
     }
 
+    // 🔒 [المرحلة 2 - ٢] hook على دوال الأمان (تقارير فقط لحد
+    // SecurityPolicy.apiHookEnforced).
+    if (native != null && native.hookSignal.isNotEmpty) {
+      if (SecurityPolicy.apiHookEnforced) {
+        return _Detection(
+            SecurityBlockReason.apiHook, 'api_hook', native.hookSignal,
+            strong: true);
+      }
+      SecurityReporter.report('api_hook',
+          detail: native.hookSignal, enforced: false);
+    }
+
+    // 🔒 [المرحلة 2 - ٣] نمو مناطق RWX الخاصة عن أول فحص (تقارير فقط لحد
+    // SecurityPolicy.execMemoryEnforced). التفاصيل الدقيقة في اللوج بس؛ التقرير
+    // بيتبعت بحزمة (bucket) عشان ما نبعتش بلاغ جديد مع كل تغيّر رقم.
+    if (native != null) {
+      final base = _execBaselineRwx ??= native.rwxPrivate;
+      final growth = native.rwxPrivate - base;
+      final step = SecurityPolicy.rwxGrowthThreshold;
+      if (growth > step) {
+        final bucket = (growth ~/ step) * step;
+        SecurityLog.write('xmem',
+            'rwx growth=$growth base=$base now=${native.rwxPrivate} kb=${native.rwxPrivateKb} exec=${native.execPrivate}');
+        if (SecurityPolicy.execMemoryEnforced) {
+          return _Detection(SecurityBlockReason.codeInjection,
+              'code_injection', 'rwx_growth>=$bucket',
+              strong: true);
+        }
+        SecurityReporter.report('code_injection',
+            detail: 'rwx_growth>=$bucket', enforced: false);
+      }
+    }
+
     // 🔒 [بند 3] فحص صحة الفحوصات: عملية حقيقية ليها دايمًا موديولات محمّلة
     // (على الأقل الـ exe و ntdll). لو القايمة رجعت فاضية بشكل متكرر، يبقى حد
     // بيعطّل/يعمل hook على الفحص نفسه.
@@ -366,6 +506,19 @@ class SecurityMonitor {
         _captureLostStreak = 0;
       }
     } catch (_) {}
+
+    // 🔒 [المرحلة 2 - ٧] أداة عالية الثقة (debugger/اعتراض) شغّالة وإحنا في عملية
+    // حساسة: حجب فوري بالاسم، من غير ما نستنى تأكيد الإشارة الضعيفة.
+    if (operation != null &&
+        SecurityPolicy.highConfidenceToolOps.contains(operation)) {
+      try {
+        final hc = TamperGuard.detectHighConfidenceTool();
+        if (hc != null) {
+          return _Detection(SecurityBlockReason.knownTool, 'known_tool_hc', hc,
+              strong: true);
+        }
+      } catch (_) {}
+    }
 
     // ── ضعيفة ──
     try {

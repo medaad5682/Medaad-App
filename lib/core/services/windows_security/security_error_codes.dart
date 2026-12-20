@@ -18,6 +18,15 @@ enum SecurityBlockReason {
   // موديولات العملية رجعت فاضية عدة مرات ورا بعض — عملية حقيقية عمرها ما
   // بتبقى كده). بيتفعّل بس لو SecurityPolicy.checkFailureEnforced = true.
   checkFailure,
+  // 🔒 [المرحلة 2 - ٢] hook على دالة أمان حساسة (NtQueryInformationProcess،
+  // SetWindowDisplayAffinity...). بيتفعّل بس لو SecurityPolicy.apiHookEnforced.
+  apiHook,
+  // 🔒 [المرحلة 2 - ٣] نمو غير طبيعي في مناطق الذاكرة RWX الخاصة (كود محقون).
+  // بيتفعّل بس لو SecurityPolicy.execMemoryEnforced.
+  codeInjection,
+  // 🔒 [المرحلة 2 - ٦] ملف من ملفات التطبيق اتغيّر أو اتزرع جنبه DLL بعد التشغيل
+  // (إعادة فحص السلامة قبل العمليات الحساسة).
+  integrityFailed,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -28,4 +37,7 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.knownTool: '0xE1B7',
   SecurityBlockReason.untrustedModule: '0xE1BC',
   SecurityBlockReason.checkFailure: '0xE1C1',
+  SecurityBlockReason.apiHook: '0xE1C6',
+  SecurityBlockReason.codeInjection: '0xE1CB',
+  SecurityBlockReason.integrityFailed: '0xE1D0',
 };

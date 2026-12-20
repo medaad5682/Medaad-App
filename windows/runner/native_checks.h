@@ -32,6 +32,18 @@ struct NativeCheckResult {
 
   // إشارة VM لو اتلقت: "cpuid:<vendor>" أو "gpu:<marker>"؛ فاضي لو مفيش.
   std::string vm_signal;
+
+  // 🔒 [المرحلة 2 - ٢] hook على دالة حساسة: بايتات أول الدالة في الذاكرة مختلفة عن
+  // نسختها على القرص ومش مجرد قفزة لموديول نظام. "patch:<func>" أو "eat:<func>".
+  // فاضي = سليم أو مش قادرين نحكم.
+  std::string hook_signal;
+
+  // 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة (MEM_PRIVATE) القابلة للتنفيذ.
+  // ⚠️ العدد الكلي مش مؤشر مفيد (محرك Dart وتعريفات الكارت بتحجز كود تنفيذي
+  // بشكل طبيعي)، المعتمد هو نمو عدد مناطق RWX بالنسبة لأول فحص (يحسبه Dart).
+  int exec_private_regions = 0;
+  int rwx_private_regions = 0;
+  int rwx_private_kb = 0;
 };
 
 // [trusted_name_markers]: أجزاء أسماء (lowercase) لـ DLLs شرعية بتتحقن في كل

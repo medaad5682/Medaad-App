@@ -42,19 +42,74 @@ class TamperGuard {
 
   // عناوين النوافذ الافتراضية لنفس الأدوات فوق — إشارة إضافية لو حد غيّر
   // اسم الملف التنفيذي بس سايب العنوان زي ما هو (الحالة الأشيع بكتير).
+  // 🔒 [المرحلة 2] تقليل false positives (مع تشديد منطق الإشارات الضعيفة):
+  //  • "ida - " و"charles" كانوا بيطابقوا أي عنوان فيه الكلمة ("Florida - ..."،
+  //    "Charles Darwin")، فبقوا بيطابقوا بداية العنوان بس (IDA) أو الصيغة
+  //    "Charles 4.x" (Charles Proxy).
+  //  • عناوين المتصفحات متتجاهلة (عنوان التبويب النشط = عنوان النافذة، فتبويب
+  //    فيه "Wireshark" أو "Fiddler" كان بيتحسب أداة شغّالة).
+  //  • "Process Hacker" / "System Informer" اتشالوا من هنا عشان يطابقوا قرارك
+  //    فوق (مستبعدين من قايمة العمليات عمدًا).
   static const _knownToolWindowTitleMarkers = <String>[
     'x64dbg', 'x32dbg',
     'ollydbg',
-    'ida - ', // عنوان IDA بيبدأ بكده عادةً
     'cheat engine',
-    'process hacker', 'system informer', // النافذة نفسها، مش اسم الملف
     'fiddler',
     'mitmproxy', 'mitmweb',
     'wireshark',
     'dnspy',
     'http debugger',
-    'charles',
   ];
+
+  static final RegExp _charlesTitle = RegExp(r'^charles \d');
+
+  static const _browserTitleSuffixes = <String>[
+    'google chrome',
+    'microsoft edge',
+    'mozilla firefox',
+    'brave',
+    'opera',
+    'vivaldi',
+    'chromium',
+  ];
+
+  static bool _isBrowserTitle(String lowerTitle) {
+    // Edge بيحط حرف غير مرئي (U+200B) جوّه "Microsoft​ Edge".
+    final t = lowerTitle.replaceAll('\u200b', '').trimRight();
+    return _browserTitleSuffixes.any(t.endsWith);
+  }
+
+  /// بيرجّع الـ marker اللي طابق (للتقارير) أو null.
+  static String? _matchWindowTitle(String lowerTitle) {
+    if (_isBrowserTitle(lowerTitle)) return null;
+    if (lowerTitle.startsWith('ida - ')) return 'ida - ';
+    if (_charlesTitle.hasMatch(lowerTitle)) return 'charles';
+    for (final m in _knownToolWindowTitleMarkers) {
+      if (lowerTitle.contains(m)) return m;
+    }
+    return null;
+  }
+
+  // 🔒 [المرحلة 2 - ٧] أدوات "عالية الثقة": debuggers وأدوات اعتراض مالهاش أي
+  // استخدام دراسي عادي. بتتفحص بالاسم بس (عملية شغّالة)، وبتتحجب فورًا في
+  // العمليات الحساسة (SecurityPolicy.highConfidenceToolOps) من غير تأكيد.
+  static const _highConfidenceToolMarkers = <String>[
+    'x32dbg', 'x64dbg', 'ollydbg', 'cheatengine',
+    'mitmproxy', 'mitmdump', 'mitmweb',
+  ];
+
+  /// `process:<marker>` لو أداة عالية الثقة شغّالة، وإلا null.
+  static String? detectHighConfidenceTool() {
+    try {
+      for (final n in Win32Bindings.listRunningProcessNames()) {
+        final lower = n.toLowerCase();
+        for (final m in _highConfidenceToolMarkers) {
+          if (lower.contains(m)) return 'process:$m';
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
 
   /// فحص أدوات تحليل معروفة شغّالة على الجهاز، بالاسم أو بعنوان النافذة.
   /// الاتنين "fail-open": فشل أي منهم يرجّع false بهدوء بدل ما يكسر الفحص.
@@ -80,9 +135,8 @@ class TamperGuard {
       final titles = Win32Bindings.listTopLevelWindowTitles()
           .map((t) => t.toLowerCase());
       for (final t in titles) {
-        for (final m in _knownToolWindowTitleMarkers) {
-          if (t.contains(m)) return 'window:$m';
-        }
+        final m = _matchWindowTitle(t);
+        if (m != null) return 'window:$m';
       }
     } catch (_) {}
 

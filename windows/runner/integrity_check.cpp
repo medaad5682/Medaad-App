@@ -16,6 +16,30 @@ namespace {
 
 IntegrityResult g_last;
 
+// 🔒 [المرحلة 2 - ٦] لقطة من الملفات اللي اتتحقق منها (للـ RecheckAppIntegrity).
+struct SnapEntry {
+  std::string rel;      // المسار النسبي كما في المانيفست
+  std::wstring full;    // المسار الكامل
+  bool is_meta;         // integrity.manifest / integrity.sig
+  unsigned char hash[32];
+  ULONGLONG size;
+  ULONGLONG mtime;
+};
+std::vector<SnapEntry> g_snap;
+std::set<std::wstring> g_listed;
+std::wstring g_app_dir;
+
+bool StampOf(const std::wstring& path, ULONGLONG* size, ULONGLONG* mtime) {
+  WIN32_FILE_ATTRIBUTE_DATA fa;
+  if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+    return false;
+  }
+  *size = (static_cast<ULONGLONG>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+  *mtime = (static_cast<ULONGLONG>(fa.ftLastWriteTime.dwHighDateTime) << 32) |
+           fa.ftLastWriteTime.dwLowDateTime;
+  return true;
+}
+
 IntegrityResult Fail(const char* reason, const std::string& detail = "") {
   IntegrityResult r;
   r.status = IntegrityResult::Status::kFailed;
@@ -299,6 +323,20 @@ IntegrityResult Compute(const std::wstring& app_dir) {
   if (sig_ok < 0) return Fail("key_invalid");
   if (sig_ok == 0) return Fail("bad_signature");
 
+  // 🔒 [المرحلة 2 - ٦] لقطة المانيفست والتوقيع نفسهم + كل ملف بيتحقق منه تحت.
+  std::vector<SnapEntry> snap;
+  for (const char* meta : {"integrity.manifest", "integrity.sig"}) {
+    SnapEntry e;
+    e.rel = meta;
+    e.full = JoinPath(app_dir, meta);
+    e.is_meta = true;
+    memset(e.hash, 0, sizeof(e.hash));
+    e.size = 0;
+    e.mtime = 0;
+    if (!StampOf(e.full, &e.size, &e.mtime)) return Fail("manifest_missing");
+    snap.push_back(e);
+  }
+
   // تحليل المانيفست: "<64 hex>␠␠<path>" لكل سطر.
   const std::string text(manifest.begin(), manifest.end());
   std::set<std::wstring> listed;
@@ -333,6 +371,16 @@ IntegrityResult Compute(const std::wstring& app_dir) {
     std::replace(key.begin(), key.end(), L'/', L'\\');
     listed.insert(Lower(key));
     ++entries;
+
+    SnapEntry e;
+    e.rel = rel;
+    e.full = JoinPath(app_dir, rel);
+    e.is_meta = false;
+    memcpy(e.hash, expected.data(), 32);
+    e.size = 0;
+    e.mtime = 0;
+    StampOf(e.full, &e.size, &e.mtime);
+    snap.push_back(e);
   }
   if (entries == 0) return Fail("manifest_invalid");
 
@@ -344,6 +392,10 @@ IntegrityResult Compute(const std::wstring& app_dir) {
       return Fail("unexpected_file", Narrow(b));
     }
   }
+
+  g_snap = std::move(snap);
+  g_listed = listed;
+  g_app_dir = app_dir;
 
   IntegrityResult ok;
   ok.status = IntegrityResult::Status::kOk;
@@ -358,3 +410,40 @@ IntegrityResult VerifyAppIntegrity(const std::wstring& app_dir) {
 }
 
 const IntegrityResult& LastIntegrityResult() { return g_last; }
+
+IntegrityResult RecheckAppIntegrity() {
+  if (g_last.status != IntegrityResult::Status::kOk) return g_last;
+  if (g_snap.empty() || g_app_dir.empty()) return g_last;
+
+  Sha256Provider sha;
+  for (SnapEntry& e : g_snap) {
+    ULONGLONG size = 0, mtime = 0;
+    if (!StampOf(e.full, &size, &mtime)) return Fail("file_missing", e.rel);
+    if (size == e.size && mtime == e.mtime) continue;
+
+    if (e.is_meta) {
+      // المانيفست/التوقيع نفسهم اتغيّروا: فحص كامل من الأول.
+      const IntegrityResult full = Compute(g_app_dir);
+      return full;
+    }
+    unsigned char actual[32];
+    if (!sha.ok() || !sha.HashFile(e.full, actual)) {
+      return Fail("io_error", e.rel);
+    }
+    if (memcmp(actual, e.hash, 32) != 0) return Fail("hash_mismatch", e.rel);
+    e.size = size;  // نفس المحتوى (وقت التعديل بس اتغيّر)
+    e.mtime = mtime;
+  }
+
+  std::vector<std::wstring> binaries;
+  CollectBinaries(g_app_dir, L"", &binaries, 0);
+  for (const std::wstring& b : binaries) {
+    if (g_listed.find(b) == g_listed.end()) {
+      return Fail("unexpected_file", Narrow(b));
+    }
+  }
+
+  IntegrityResult ok;
+  ok.status = IntegrityResult::Status::kOk;
+  return ok;
+}
