@@ -101,6 +101,18 @@ typedef _RegCloseKeyDart = int Function(ffi.Pointer<ffi.Void>);
 typedef _GetCurrentProcessIdNative = ffi.Uint32 Function();
 typedef _GetCurrentProcessIdDart = int Function();
 
+// 🔒 [المرحلة 1 - بند 6] DWORD GetExtendedTcpTable(PVOID pTcpTable, PDWORD
+// pdwSize, BOOL bOrder, ULONG ulAf, TCP_TABLE_CLASS TableClass, ULONG Reserved)
+typedef _GetExtendedTcpTableNative = ffi.Uint32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Uint32,
+    ffi.Int32,
+    ffi.Uint32);
+typedef _GetExtendedTcpTableDart = int Function(ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Uint32>, int, int, int, int);
+
 typedef _CreateToolhelp32SnapshotNative = ffi.Pointer<ffi.Void> Function(
     ffi.Uint32, ffi.Uint32);
 typedef _CreateToolhelp32SnapshotDart = ffi.Pointer<ffi.Void> Function(
@@ -299,6 +311,7 @@ class Win32Bindings {
   static ffi.DynamicLibrary? _kernel32;
   static ffi.DynamicLibrary? _advapi32;
   static ffi.DynamicLibrary? _ntdll;
+  static ffi.DynamicLibrary? _iphlpapi;
 
   static ffi.DynamicLibrary? _open(String name) {
     try {
@@ -313,6 +326,8 @@ class Win32Bindings {
   static ffi.DynamicLibrary? get _adv32 =>
       _advapi32 ??= _open('advapi32.dll');
   static ffi.DynamicLibrary? get _nt => _ntdll ??= _open('ntdll.dll');
+  static ffi.DynamicLibrary? get _iphlp =>
+      _iphlpapi ??= _open('iphlpapi.dll');
 
   /// يحاول يطبّق حماية استبعاد الشاشة من أي تسجيل (OBS / Game Bar / Zoom
   /// share / أي أداة) على نافذة التطبيق نفسها. بيرجع true لو نجح. الفشل
@@ -1078,6 +1093,89 @@ class Win32Bindings {
       return foreground.address == hwnd.address;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// PID عمليتنا نفسها. 0 لو مقدرناش نحدد.
+  static int currentProcessId() {
+    final kernel32 = _k32;
+    if (kernel32 == null) return 0;
+    try {
+      final getPid = kernel32.lookupFunction<_GetCurrentProcessIdNative,
+          _GetCurrentProcessIdDart>('GetCurrentProcessId');
+      return getPid();
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 🔒 [المرحلة 1 - بند 6] PID صاحب اتصال TCP محلي (IPv4 loopback).
+  ///
+  /// بنقرأ جدول اتصالات TCP (`GetExtendedTcpTable`, TCP_TABLE_OWNER_PID_
+  /// CONNECTIONS) وندوّر على صف الطرف "العميل": عنوانه المحلي 127.0.0.1 ومنفذه
+  /// المحلي [clientPort] (المنفذ المؤقت اللي العميل بيتصل منه)، ومنفذه البعيد
+  /// [serverPort] (منفذ البروكسي عندنا). الصف ده ملك العملية اللي فتحت
+  /// الاتصال فعلاً — يعني نعرف مين اللي بيكلّم البروكسي.
+  ///
+  /// بيرجّع null لو مقدرناش نحدد (API فشل، أو الصف مش موجود). المستدعي لازم
+  /// يعتبرها "مش معروف" مش "مرفوض".
+  static int? loopbackConnectionOwnerPid({
+    required int clientPort,
+    required int serverPort,
+  }) {
+    final lib = _iphlp;
+    if (lib == null) return null;
+    ffi.Pointer<ffi.Uint8> buf = ffi.nullptr;
+    final sizePtr = calloc<ffi.Uint32>();
+    try {
+      final getTable = lib.lookupFunction<_GetExtendedTcpTableNative,
+          _GetExtendedTcpTableDart>('GetExtendedTcpTable');
+      const afInet = 2;
+      const tcpTableOwnerPidConnections = 4;
+      const errorInsufficientBuffer = 122;
+
+      // أول نداء بيرجّع الحجم المطلوب. الجدول ممكن يكبر بين النداءين، فبنعيد
+      // لحد 4 مرات بهامش زيادة.
+      var rc = getTable(ffi.nullptr, sizePtr, 0, afInet,
+          tcpTableOwnerPidConnections, 0);
+      for (var attempt = 0;
+          attempt < 4 && rc == errorInsufficientBuffer;
+          attempt++) {
+        if (buf != ffi.nullptr) calloc.free(buf);
+        final bytes = sizePtr.value + 4096;
+        buf = calloc<ffi.Uint8>(bytes);
+        sizePtr.value = bytes;
+        rc = getTable(buf.cast<ffi.Void>(), sizePtr, 0, afInet,
+            tcpTableOwnerPidConnections, 0);
+      }
+      if (rc != 0 || buf == ffi.nullptr) return null;
+
+      final totalBytes = sizePtr.value;
+      final entries = buf.cast<ffi.Uint32>().value;
+      // MIB_TCPROW_OWNER_PID = 6 DWORD: state, localAddr, localPort,
+      // remoteAddr, remotePort, owningPid. بعد DWORD العدد.
+      if (entries < 0 || 4 + entries * 24 > totalBytes) return null;
+      final words =
+          buf.cast<ffi.Uint32>().asTypedList(1 + entries * 6);
+
+      int ntohs(int v) => ((v & 0xFF) << 8) | ((v >> 8) & 0xFF);
+      const loopbackBe = 0x0100007F; // 127.0.0.1 كـ DWORD (network order)
+
+      for (var i = 0; i < entries; i++) {
+        final o = 1 + i * 6;
+        if (words[o + 1] == loopbackBe &&
+            words[o + 3] == loopbackBe &&
+            ntohs(words[o + 2]) == clientPort &&
+            ntohs(words[o + 4]) == serverPort) {
+          return words[o + 5];
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (buf != ffi.nullptr) calloc.free(buf);
+      calloc.free(sizePtr);
     }
   }
 }

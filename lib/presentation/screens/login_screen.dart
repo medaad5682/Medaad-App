@@ -15,6 +15,7 @@ import 'register_screen.dart';
 import 'forgot_password_screen.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
+import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [المرحلة 1 - بند 2]
 import '../../core/constants/api_constants.dart';
 import '../../core/utils/input_sanitizer.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -157,6 +158,11 @@ class _LoginScreenState extends State<LoginScreen>
           () => _errorMessage = AppLocalizations.of(context)!.loginEmptyFieldsError);
       return;
     }
+
+    // 🔒 [المرحلة 1 - بند 2] فحص أمني جديد قبل إرسال بيانات الدخول. لو فشل،
+    // شاشة الحظر بتظهر لوحدها وإحنا بنوقف هنا من غير ما نبعت حاجة للسيرفر.
+    if (!await SecurityMonitor.instance.guard('login')) return;
+    if (!mounted) return;
 
     setState(() {
       _isLoading = true;

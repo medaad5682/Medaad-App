@@ -197,6 +197,10 @@ class _PdfViewerScreenState extends State<PdfViewerScreen>
   }
 
   Future<void> _preparePdf() async {
+    // 🔒 [المرحلة 1 - بند 2] فحص أمني جديد قبل فتح أي PDF. لو فشل، شاشة الحظر
+    // بتظهر وبتقفل الشاشة دي (راجع _onSecurityBlockChanged).
+    if (!await SecurityMonitor.instance.guard('open_pdf')) return;
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null; // lets "Retry" re-enter this method from the error page

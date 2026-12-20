@@ -58,26 +58,35 @@ class TamperGuard {
 
   /// فحص أدوات تحليل معروفة شغّالة على الجهاز، بالاسم أو بعنوان النافذة.
   /// الاتنين "fail-open": فشل أي منهم يرجّع false بهدوء بدل ما يكسر الفحص.
-  static bool isKnownToolRunning() {
+  static bool isKnownToolRunning() => detectKnownTool() != null;
+
+  /// 🔒 [المرحلة 1 - بند 4] زي [isKnownToolRunning] لكن بيرجّع إشارة نصية
+  /// بتقول إيه اللي اتطابق (`process:<marker>` أو `window:<marker>`) عشان تتبعت
+  /// في تقارير الأمان وتعرف الـ false positives. الـ marker هو النمط من القايمة
+  /// عندنا، مش اسم/عنوان فعلي من جهاز الطالب (فمفيش بيانات شخصية).
+  /// null = مفيش حاجة.
+  static String? detectKnownTool() {
     try {
       final names =
           Win32Bindings.listRunningProcessNames().map((n) => n.toLowerCase());
-      if (names
-          .any((n) => _knownToolProcessMarkers.any(n.contains))) {
-        return true;
+      for (final n in names) {
+        for (final m in _knownToolProcessMarkers) {
+          if (n.contains(m)) return 'process:$m';
+        }
       }
     } catch (_) {}
 
     try {
       final titles = Win32Bindings.listTopLevelWindowTitles()
           .map((t) => t.toLowerCase());
-      if (titles
-          .any((t) => _knownToolWindowTitleMarkers.any(t.contains))) {
-        return true;
+      for (final t in titles) {
+        for (final m in _knownToolWindowTitleMarkers) {
+          if (t.contains(m)) return 'window:$m';
+        }
       }
     } catch (_) {}
 
-    return false;
+    return null;
   }
 
   // 🔒 [تخفيف false positives] أسماء DLLs معروفة لأوفرلاي/أدوات مراقبة أداء
@@ -92,6 +101,10 @@ class TamperGuard {
     'discord_hook', 'discordhook', // Discord Overlay
     'nvoglv', 'nvspcap', // مكوّنات تراكب/تسجيل NVIDIA (أسماء تقريبية)
   ];
+
+  /// 🔒 [المرحلة 2] نفس قايمة الاستثناءات بتتبعت للـ runner (C++) عشان فحص
+  /// "DLL غير موثوق" native يستخدم نفس المصدر (مصدر واحد للقايمة).
+  static List<String> get trustedModuleMarkers => _trustedThirdPartyModuleMarkers;
 
   // 🔒 [الجزء 2] أي DLL محمّل جوّه عمليتنا، مساره لازم يبدأ بمجلد التطبيق أو
   // بمجلد ويندوز (System32 / SysWOW64 / WinSxS وغيرهم تحت %SystemRoot%) —

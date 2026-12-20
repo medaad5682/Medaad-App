@@ -35,6 +35,10 @@ import 'dart:io';
 import 'dart:math';
 
 import 'api_client.dart';
+import 'windows_security/security_log.dart';
+import 'windows_security/security_policy.dart';
+import 'windows_security/security_reporter.dart';
+import 'windows_security/win32_bindings.dart';
 
 class LocalVideoProxy {
   LocalVideoProxy._(this._server, this._token, this._httpClient);
@@ -107,10 +111,53 @@ class LocalVideoProxy {
     }
   }
 
+  /// 🔒 [المرحلة 1 - بند 6] هل المتصل بالبروكسي هو عمليتنا؟ بنقارن PID صاحب
+  /// اتصال الـ loopback (من جدول TCP في ويندوز) بالـ PID بتاعنا. أي برنامج تاني
+  /// على الجهاز بيعرف المنفذ والـ token (مثلاً من الذاكرة أو من حزم الشبكة)
+  /// مش هيقدر يسحب الفيديو من البروكسي.
+  ///
+  /// "مش معروف" (API فشل أو الصف مش لاقيينه) = مسموح (fail-open)، عشان عطل في
+  /// الفحص ما يوقفش فيديو طالب سليم. المرفوض فعلاً بس لو PID مختلف بوضوح.
+  bool _callerIsThisProcess(HttpRequest request) {
+    try {
+      final info = request.connectionInfo;
+      if (info == null) return true;
+      final own = Win32Bindings.currentProcessId();
+      if (own == 0) return true;
+      final pid = Win32Bindings.loopbackConnectionOwnerPid(
+        clientPort: info.remotePort,
+        serverPort: info.localPort,
+      );
+      if (pid == null) {
+        SecurityLog.write('proxy',
+            'caller PID lookup failed (port ${info.remotePort}->${info.localPort}) -> ALLOW (fail-open)');
+        SecurityReporter.report('proxy_caller_unknown', enforced: false);
+        return true;
+      }
+      if (pid == own) return true;
+      SecurityLog.write('proxy',
+          'FOREIGN caller pid=$pid own=$own enforced=${SecurityPolicy.proxyPidEnforced} -> '
+          '${SecurityPolicy.proxyPidEnforced ? '403 DENY' : 'allow (report only)'}');
+      SecurityReporter.report('proxy_foreign_caller',
+          detail: 'pid=$pid', enforced: SecurityPolicy.proxyPidEnforced);
+      return !SecurityPolicy.proxyPidEnforced;
+    } catch (e) {
+      SecurityLog.write('proxy', 'caller check threw: $e -> ALLOW');
+      return true;
+    }
+  }
+
   Future<void> _handle(HttpRequest request) async {
     try {
+      if (!_callerIsThisProcess(request)) {
+        request.response.statusCode = HttpStatus.forbidden;
+        await request.response.close();
+        return;
+      }
+
       final segments = request.uri.pathSegments;
       if (segments.length != 2 || segments[0] != _token) {
+        SecurityLog.write('proxy', '403 bad token/path (segments=${segments.length})');
         request.response.statusCode = HttpStatus.forbidden;
         await request.response.close();
         return;

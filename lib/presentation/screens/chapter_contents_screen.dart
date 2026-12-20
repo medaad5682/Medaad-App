@@ -8,6 +8,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
+import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [المرحلة 1 - بند 2]
 import '../../core/services/watermark_repository.dart'; // 💧 كاش إعدادات العلامة المائية (للأوفلاين)
 import '../../data/models/watermark_config.dart';
 import 'video_player_screen.dart';
@@ -132,6 +133,9 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
   }
 
   Future<void> _fetchAndPlayVideo(Map<String, dynamic> video, {required String engine}) async {
+    // 🔒 [المرحلة 1 - بند 2] فحص أمني جديد قبل طلب رابط الفيديو.
+    if (!await SecurityMonitor.instance.guard('video_url')) return;
+    if (!mounted) return;
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -202,6 +206,9 @@ class _ChapterContentsScreenState extends State<ChapterContentsScreen> {
 
   Future<void> _fetchAndPlayWithExplode(Map<String, dynamic> video) async {
     CrashReporter.instance.log("🚀 Starting Direct Play (Explode) for: ${video['title']}");
+    // 🔒 [المرحلة 1 - بند 2] فحص أمني جديد قبل طلب رابط الفيديو.
+    if (!await SecurityMonitor.instance.guard('video_url')) return;
+    if (!mounted) return;
     showDialog(
       context: context,
       barrierDismissible: false,

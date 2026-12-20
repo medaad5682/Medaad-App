@@ -8,6 +8,9 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "app_secret_channel.cpp"
+  "integrity_check.cpp"
+  "native_checks.cpp"
+  "process_hardening.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -45,10 +48,35 @@ if(DEFINED ENV{APP_SECRET_KEY})
   target_compile_definitions(${BINARY_NAME} PRIVATE "APP_SECRET_XOR_KEY_HEX=\"$ENV{APP_SECRET_KEY}\"")
 endif()
 
+# 🔒 [المرحلة 1 - بند 1] المفتاح العام لفحص سلامة الملفات (X||Y بـ hex) +
+# وضع التطبيق (1 = قفل عند الفشل، غير كده = تقارير فقط). بيجوا من الـ workflow.
+# لو مش موجودين (بناء محلي) الفحص بيتخطّى نفسه (not_configured).
+if(DEFINED ENV{INTEGRITY_PUBKEY_HEX})
+  target_compile_definitions(${BINARY_NAME} PRIVATE "INTEGRITY_PUBKEY_HEX=\"$ENV{INTEGRITY_PUBKEY_HEX}\"")
+endif()
+if("$ENV{INTEGRITY_ENFORCE}" STREQUAL "1")
+  target_compile_definitions(${BINARY_NAME} PRIVATE "INTEGRITY_ENFORCE=1")
+elseif("$ENV{INTEGRITY_ENFORCE}" STREQUAL "0")
+  target_compile_definitions(${BINARY_NAME} PRIVATE "INTEGRITY_ENFORCE=0")
+endif()
+
+# 🔒 [المرحلة 2 - بند 8] مفاتيح تحصين العملية (راجع process_hardening.h). كل واحد
+# بيجي من متغير بيئة من الـ workflow (GitHub Variables): "1" = شغّله، "0" = اقفله،
+# أي حاجة تانية = الافتراضي المكتوب في الـ header.
+foreach(flag HARDEN_DLL_DIRS HARDEN_IMAGE_LOAD HARDEN_EXTENSION_POINTS HARDEN_PROCESS_DACL)
+  if("$ENV{${flag}}" STREQUAL "1")
+    target_compile_definitions(${BINARY_NAME} PRIVATE "${flag}=1")
+  elseif("$ENV{${flag}}" STREQUAL "0")
+    target_compile_definitions(${BINARY_NAME} PRIVATE "${flag}=0")
+  endif()
+endforeach()
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "bcrypt.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

@@ -4,38 +4,86 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'windows_security/native_security.dart';
+import 'windows_security/security_log.dart';
+import 'windows_security/security_policy.dart';
 import 'windows_security/win32_bindings.dart';
 
-/// معرّف الجهاز لنسخة Windows.
+/// معرّف الجهاز لنسخة Windows (القيمة اللي بتتبعت مع تسجيل الدخول وبتتربط
+/// بالحساب على السيرفر — لازم تفضل ثابتة لنفس الجهاز).
 ///
-/// المصدر الأساسي: `WindowsDeviceInfo.deviceId` (ثابت حتى إعادة تثبيت Windows)
-/// بالبادئة `win_`. لو تعذّر قراءته لأي سبب نُعيد استخدام المعرّف المخزّن إن كان
-/// يبدأ بـ `win_`، وإلا نولّد معرّفاً احتياطياً ونخزّنه ليبقى ثابتاً.
+/// 🔒 [المرحلة 2 - بند 10] الإصدار 2: المعرّف بقى مشتق من العتاد عن طريق الـ
+/// runner (C++)، مش من قيمة registry واحدة:
+///   • `win_v2_<16 hex MachineGuid><16 hex SMBIOS UUID>` — الحالة العادية.
+///     (SHA-256 مملّح لكل عنصر؛ مفيش قيم خام.) لازم الاتنين يتطابقوا، فنسخ
+///     الـ registry وحدها أو استنساخ صورة ويندوز على جهاز تاني بيطلّع معرّف مختلف.
+///   • `win_v2g_<16 hex MachineGuid>` — لو الـ SMBIOS UUID مش متاح/placeholder.
+/// ترتيب الاختيار:
+///   1) العتاد (يُعاد حسابه في كل مرة — القيمة المخزّنة مش بنثق فيها عشان نسخ
+///      ملفات التطبيق لجهاز تاني ما ينقلش الهوية).
+///   2) لو قراءة العتاد فشلت: المعرّف v2 المخزّن (لو موجود) عشان ما يتغيّرش.
+///   3) المسار القديم `win_<WindowsDeviceInfo.deviceId>`.
+///   4) معرّف احتياطي عشوائي يتخزّن.
 class WindowsDeviceId {
   WindowsDeviceId._();
 
   static const String prefix = 'win_';
+  static const String _v2 = 'win_v2';
+
+  /// المعرّف المشتق من العتاد، أو null لو الـ runner/القراءة مش متاحين.
+  static Future<String?> _fromHardware() async {
+    try {
+      final fp = await NativeSecurity.hardwareFingerprint();
+      final g = fp?.machineGuid;
+      if (g == null || g.length < 16) return null;
+      final u = fp?.smbiosUuid;
+      if (u != null && u.length >= 16) {
+        return '${_v2}_${g.substring(0, 16)}${u.substring(0, 16)}';
+      }
+      return '${_v2}g_${g.substring(0, 16)}';
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<String> getAndSave(Box box) async {
-    String? id;
-    try {
-      final info = await DeviceInfoPlugin().windowsInfo;
-      final raw = info.deviceId.replaceAll(RegExp(r'[{}\s]'), '');
-      if (raw.isNotEmpty) id = '$prefix$raw';
-    } catch (_) {
-      // نكمل بالمسار الاحتياطي أدناه
+    String? id = await _fromHardware();
+    var source = 'hardware';
+
+    if (id == null) {
+      final stored = box.get('device_id');
+      if (stored is String && stored.startsWith(_v2)) {
+        id = stored;
+        source = 'stored-v2';
+      }
+    }
+
+    if (id == null) {
+      try {
+        final info = await DeviceInfoPlugin().windowsInfo;
+        final raw = info.deviceId.replaceAll(RegExp(r'[{}\s]'), '');
+        if (raw.isNotEmpty) {
+          id = '$prefix$raw';
+          source = 'legacy-registry';
+        }
+      } catch (_) {
+        // نكمل بالمسار الاحتياطي أدناه
+      }
     }
 
     if (id == null) {
       final stored = box.get('device_id');
       if (stored is String && stored.startsWith(prefix)) {
         id = stored;
+        source = 'stored';
       } else {
         id =
             '${prefix}fallback_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(100000)}';
+        source = 'random-fallback';
       }
     }
 
+    SecurityLog.write('device_id', 'source=$source len=${id.length}');
     await box.put('device_id', id);
     return id;
   }
@@ -62,6 +110,18 @@ class WindowsDeviceId {
       // 🎮 كارت/كروت الشاشة (الاسم + إصدار التعريف + حجم الذاكرة لو متاح)
       final gpus = _collectGpus();
       if (gpus.isNotEmpty) out['gpus'] = gpus;
+      // 🔒 [المرحلة 2 - بند 10] بصمة عتاد مركّبة (MachineGuid + SMBIOS UUID +
+      // رقم قرص) كـ SHA-256 مملّح لكل عنصر + composite. مفيش قيم خام. معرّف
+      // الجهاز الحالي (`win_...`) ما اتغيّرش خالص — دي بيانات إضافية بس، عشان
+      // السيرفر يبدأ يجمّعها ويقارن (مثلاً "2 من 3 عناصر متطابقين") قبل أي
+      // ترحيل. لو السيرفر بيرفض مفتاح غير معروف في deviceInfo، اقفلها من
+      // SecurityPolicy.sendDeviceFingerprint.
+      if (SecurityPolicy.sendDeviceFingerprint) {
+        try {
+          final fp = await NativeSecurity.hardwareFingerprint();
+          if (fp != null && fp.composite != null) out['device_fp'] = fp.toJson();
+        } catch (_) {}
+      }
       try {
         final pkg = await PackageInfo.fromPlatform();
         out['app_version'] = pkg.version;

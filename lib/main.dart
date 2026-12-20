@@ -12,6 +12,7 @@ import 'core/services/crash_reporter.dart';
 import 'core/services/platform_headers.dart';
 import 'core/services/storage_service.dart';
 import 'core/services/windows_security/security_monitor.dart';
+import 'core/services/windows_security/security_policy.dart';
 import 'core/services/windows_security/focus_guard.dart'; // 🔒 [الجزء 5]
 import 'core/services/windows_security/win32_bindings.dart';
 import 'core/theme/app_theme_config.dart';
@@ -79,8 +80,9 @@ Future<void> _initStorageAfterAppReady() async {
 /// بيكتب على ديسك الطالب تفاصيل داخلية (حالة الحماية، أخطاء، stack traces)
 /// تساعد أي حد يدرس التطبيق. لو احتجته في تشخيص مشكلة عند طالب، ابنِ نسخة
 /// تشخيصية بـ:  flutter build windows --release --dart-define=STARTUP_LOG=true
-const bool _kStartupLog =
-    bool.fromEnvironment('STARTUP_LOG', defaultValue: !kReleaseMode);
+// ⚠️ مؤقت: SecurityPolicy.verboseLog = true بيشغّل اللوج في الـ release كمان.
+const bool _kStartupLog = bool.fromEnvironment('STARTUP_LOG',
+    defaultValue: SecurityPolicy.verboseLog || !kReleaseMode);
 
 // 🔧 DIAGNOSTIC: startup checkpoints written to %LOCALAPPDATA%/Medaad/startup.log
 String _trim(Object? stack, [int max = 3000]) {

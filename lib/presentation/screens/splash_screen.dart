@@ -11,7 +11,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/storage_service.dart';
+import '../../core/services/windows_device_id.dart';
 import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
+import '../../core/services/windows_security/safe_url.dart'; // 🔒 [المرحلة 1] قفل رابط التحديث
+import '../../core/services/windows_security/security_reporter.dart';
 import '../../core/utils/windows_texts.dart';
 import '../../core/services/api_client.dart';
 import '../../core/theme/app_theme_config.dart';
@@ -222,6 +225,15 @@ class _SplashScreenState extends State<SplashScreen>
       bool isGuest = box.get('is_guest', defaultValue: false);
       String? userId = box.get('user_id');
       String? deviceId = box.get('device_id');
+      // 🔒 [المرحلة 2 - بند 10] المعرّف بيتحسب من عتاد الجهاز الحالي في كل
+      // تشغيل ويتخزّن تاني. كده لو حد نسخ بيانات التطبيق (Hive) لجهاز تاني،
+      // المعرّف المنسوخ بيتستبدل بمعرّف الجهاز الجديد، والسيرفر هيرفضه لأنه مش
+      // المرتبط بالحساب. (مش بنعمل ده للضيف.)
+      if (!isGuest && userId != null) {
+        try {
+          deviceId = await WindowsDeviceId.getAndSave(box);
+        } catch (_) {}
+      }
 
       await Future.delayed(const Duration(seconds: 1));
 
@@ -300,7 +312,21 @@ class _SplashScreenState extends State<SplashScreen>
             ),
           ElevatedButton(
             onPressed: () async {
-              final uri = Uri.parse(result.storeUrl);
+              // 🔒 [المرحلة 1 - بند 5] بنفتح الرابط بس لو https ومضيفه في القائمة
+              // المسموحة (SafeUrl). أي رابط تاني بيتتجاهل ويتبلّغ عنه.
+              final uri = SafeUrl.parseUpdateUrl(result.storeUrl);
+              if (uri == null) {
+                SecurityReporter.report('update_url_rejected',
+                    detail: Uri.tryParse(result.storeUrl)?.host);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                        content: Text(AppLocalizations.of(context)!
+                            .couldNotOpenStoreLink)),
+                  );
+                }
+                return;
+              }
               // ✅ إصلاح Crash فادح: launchUrl() على iOS يفتح الرابط
               // افتراضيًا داخل SafariViewController مضمّن داخل التطبيق. إذا
               // فشل تحميل الصفحة داخل هذا العرض المضمّن (لا يوجد اتصال،

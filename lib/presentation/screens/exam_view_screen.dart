@@ -9,6 +9,7 @@ import '../../core/constants/app_colors.dart';
 import 'exam_result_screen.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/services/api_client.dart';
+import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [المرحلة 1 - بند 2]
 import '../../core/constants/api_constants.dart';
 import '../../core/services/platform_headers.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -107,6 +108,9 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
   }
 
   Future<void> _startExamAttempt() async {
+    // 🔒 [المرحلة 1 - بند 2] فحص أمني جديد قبل بدء الامتحان.
+    if (!await SecurityMonitor.instance.guard('start_exam')) return;
+    if (!mounted) return;
     try {
       var box = await StorageService.openBox('auth_box');
       _userId = box.get('user_id');

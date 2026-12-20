@@ -1,5 +1,9 @@
 #include "app_secret_channel.h"
 
+#include "integrity_check.h"
+#include "native_checks.h"
+#include "process_hardening.h"
+
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
@@ -103,6 +107,74 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
              result) {
         if (call.method_name() == "getAppSecret") {
           result->Success(flutter::EncodableValue(DecodeAppSecret()));
+        } else if (call.method_name() == "getIntegrityStatus") {
+          // 🔒 [المرحلة 1 - بند 1] نتيجة فحص السلامة اللي main.cpp عملها عند
+          // البداية — Dart بيبلّغ بيها للسيرفر ومحدّش بيعدّلها من برّه.
+          const IntegrityResult& r = LastIntegrityResult();
+          const char* status = r.status == IntegrityResult::Status::kOk
+                                   ? "ok"
+                                   : (r.status ==
+                                              IntegrityResult::Status::kFailed
+                                          ? "failed"
+                                          : "not_configured");
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("status")] =
+              flutter::EncodableValue(std::string(status));
+          map[flutter::EncodableValue("reason")] =
+              flutter::EncodableValue(r.reason);
+          map[flutter::EncodableValue("detail")] =
+              flutter::EncodableValue(r.detail);
+          map[flutter::EncodableValue("enforced")] =
+              flutter::EncodableValue(INTEGRITY_ENFORCE != 0);
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "runSecurityChecks") {
+          // 🔒 [المرحلة 2 - بنود 7 و9] فحوصات native: debugger + الموديولات
+          // (DLL غريب / Frida) + VM. الأرجومنت: قايمة أجزاء أسماء DLLs شرعية
+          // (من Dart: TamperGuard) تُستثنى من فحص "DLL غير موثوق".
+          std::vector<std::string> trusted;
+          if (const auto* list =
+                  std::get_if<flutter::EncodableList>(call.arguments())) {
+            for (const auto& v : *list) {
+              if (const auto* s = std::get_if<std::string>(&v)) {
+                trusted.push_back(*s);
+              }
+            }
+          }
+          const NativeCheckResult r = RunNativeChecks(trusted);
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("debugger")] =
+              flutter::EncodableValue(r.debugger);
+          map[flutter::EncodableValue("debuggerSignal")] =
+              flutter::EncodableValue(r.debugger_signal);
+          map[flutter::EncodableValue("frida")] =
+              flutter::EncodableValue(r.frida);
+          map[flutter::EncodableValue("fridaModule")] =
+              flutter::EncodableValue(r.frida_module);
+          map[flutter::EncodableValue("untrustedName")] =
+              flutter::EncodableValue(r.untrusted_name);
+          map[flutter::EncodableValue("untrustedPath")] =
+              flutter::EncodableValue(r.untrusted_path);
+          map[flutter::EncodableValue("moduleCount")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.module_count));
+          map[flutter::EncodableValue("vmSignal")] =
+              flutter::EncodableValue(r.vm_signal);
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "getHardwareFingerprint") {
+          // 🔒 [المرحلة 2 - بند 10] SHA-256 مملّح لكل عنصر عتاد (مفيش قيم خام).
+          const HardwareFingerprint fp = GetHardwareFingerprint();
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("machineGuid")] =
+              flutter::EncodableValue(fp.machine_guid);
+          map[flutter::EncodableValue("smbiosUuid")] =
+              flutter::EncodableValue(fp.smbios_uuid);
+          map[flutter::EncodableValue("diskSerial")] =
+              flutter::EncodableValue(fp.disk_serial);
+          map[flutter::EncodableValue("composite")] =
+              flutter::EncodableValue(fp.composite);
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "getHardeningStatus") {
+          // 🔒 [المرحلة 2 - بند 8] ملخص إعدادات التحصين اللي اتطبّقت.
+          result->Success(flutter::EncodableValue(LastHardeningSummary()));
         } else {
           result->NotImplemented();
         }

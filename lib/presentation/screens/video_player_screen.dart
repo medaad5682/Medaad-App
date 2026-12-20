@@ -714,6 +714,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _refreshStreamUrlsIfPossible() async {
     final lessonId = widget.lessonId;
     if (lessonId == null || lessonId.isEmpty) return;
+    // 🔒 [المرحلة 1 - بند 2] تجديد رابط الفيديو = طلب رابط جديد، فنفحص قبله.
+    if (!await SecurityMonitor.instance.guard('video_url')) return;
 
     try {
       final res = await ApiClient.instance.get(

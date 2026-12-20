@@ -40,19 +40,24 @@ class VmFingerprint {
     '52-54-00', // QEMU/KVM
   ];
 
-  static Future<bool> isDetected() async {
+  static Future<bool> isDetected() async => (await detectedSignal()) != null;
+
+  /// 🔒 [المرحلة 1 - بند 4] نفس الفحص لكن بيرجّع الإشارة اللي اتطابقت
+  /// (`smbios:<marker>` أو `mac`) عشان تتبعت في تقارير الأمان. null = مفيش VM.
+  static Future<String?> detectedSignal() async {
     try {
-      if (_checkSmbios()) return true;
+      final smbios = _checkSmbios();
+      if (smbios != null) return smbios;
     } catch (_) {
       // فشل قراءة الـ registry لأي سبب: fail-open، نكمل من غير حظر.
     }
     try {
-      if (await _checkMacAddresses()) return true;
+      if (await _checkMacAddresses()) return 'mac';
     } catch (_) {}
-    return false;
+    return null;
   }
 
-  static bool _checkSmbios() {
+  static String? _checkSmbios() {
     final manufacturer =
         Win32Bindings.readRegistryString(
                 Win32Bindings.hkeyLocalMachine, _bioKey, 'SystemManufacturer')
@@ -66,21 +71,24 @@ class VmFingerprint {
                 Win32Bindings.hkeyLocalMachine, _bioKey, 'SystemFamily')
             ?.toLowerCase();
 
-    bool containsAny(String? v) =>
-        v != null && _vendorMarkers.any(v.contains);
-
-    if (containsAny(manufacturer) ||
-        containsAny(product) ||
-        containsAny(family)) {
-      return true;
+    String? firstMarker(String? v) {
+      if (v == null) return null;
+      for (final m in _vendorMarkers) {
+        if (v.contains(m)) return m;
+      }
+      return null;
     }
+
+    final marker =
+        firstMarker(manufacturer) ?? firstMarker(product) ?? firstMarker(family);
+    if (marker != null) return 'smbios:$marker';
 
     if ((manufacturer?.contains(_hyperVManufacturer) ?? false) &&
         (product?.contains(_hyperVProduct) ?? false)) {
-      return true;
+      return 'smbios:hyperv';
     }
 
-    return false;
+    return null;
   }
 
   /// 🔒 [الجزء 1] نتيجة فحص الـ MAC بتتخزّن بعد أول تشغيل ناجح: عناوين الـ MAC

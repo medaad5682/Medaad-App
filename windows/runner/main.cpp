@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "flutter_window.h"
+#include "integrity_check.h"
+#include "process_hardening.h"
 #include "utils.h"
 
 namespace {
@@ -316,6 +318,51 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   ::SetUnhandledExceptionFilter(CrashHandler);
   Log("=== startup begin ===");
+  {
+    char cfg[400];
+    sprintf_s(cfg,
+              "build config: integrity_enforce=%d pubkey_len=%d harden(dll=%d img=%d ext=%d dacl=%d)",
+              INTEGRITY_ENFORCE, static_cast<int>(sizeof(INTEGRITY_PUBKEY_HEX)) - 1,
+              HARDEN_DLL_DIRS, HARDEN_IMAGE_LOAD, HARDEN_EXTENSION_POINTS,
+              HARDEN_PROCESS_DACL);
+    Log(cfg);
+  }
+
+  // 🔒 [المرحلة 2 - بند 8] تحصين العملية — لازم يبقى أول حاجة، قبل أي تحميل DLL
+  // بالاسم وقبل الـ engine. كل إعداد ليه مفتاح تفعيل (راجع process_hardening.h)،
+  // وأي فشل بيتسجّل بس ومبيوقفش التشغيل.
+  {
+    const std::string hardening = ApplyProcessHardening();
+    const std::string line = "hardening: " + hardening;
+    Log(line.c_str());
+  }
+
+  // 🔒 [المرحلة 1 - بند 1] فحص سلامة الملفات قبل ما أي كود Dart/engine يشتغل.
+  // INTEGRITY_ENFORCE=0 (الافتراضي): بنسجّل النتيجة بس، والتطبيق بيكمّل، وDart
+  // بيبلّغ عنها للسيرفر (getIntegrityStatus). =1: الفحص الفاشل بيقفل التطبيق.
+  {
+    const IntegrityResult integrity = VerifyAppIntegrity(ExeDirectory(ExeFullPath()));
+    char msg[320];
+    sprintf_s(msg, "integrity: status=%d reason=%s detail=%s enforce=%d",
+              static_cast<int>(integrity.status), integrity.reason.c_str(),
+              integrity.detail.c_str(), INTEGRITY_ENFORCE);
+    Log(msg);
+#if INTEGRITY_ENFORCE
+    if (integrity.status == IntegrityResult::Status::kFailed) {
+      // رسالة عامة عمدًا (مفيش تفاصيل بتفضح آلية الفحص). الكود 0xE2A1 ليك إنت.
+      ::MessageBoxW(
+          nullptr,
+          L"\u062A\u0639\u0630\u0651\u0631 \u062A\u0634\u063A\u064A\u0644 "
+          L"\u0627\u0644\u062A\u0637\u0628\u064A\u0642. \u0623\u0639\u062F "
+          L"\u062A\u062D\u0645\u064A\u0644\u0647 \u0645\u0646 "
+          L"\u0627\u0644\u0645\u0635\u062F\u0631 \u0627\u0644\u0631\u0633\u0645\u064A.\n"
+          L"Unable to start the app. Please re-download it from the official source.\n"
+          L"(0xE2A1)",
+          L"Medaad", MB_OK | MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
+      return EXIT_FAILURE;
+    }
+#endif
+  }
 
   int early_exit_code = EXIT_SUCCESS;
   if (EnsureUsableGraphics(&early_exit_code)) {

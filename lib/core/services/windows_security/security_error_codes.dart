@@ -14,6 +14,10 @@ enum SecurityBlockReason {
   // 🔒 [الجزء 2] DLL اتحمّل جوّه عمليتنا من مكان غير موثوق (مش مجلد التطبيق
   // ولا مجلد ويندوز) — حقن كود، سواء Frida أو أي أداة تانية.
   untrustedModule,
+  // 🔒 [المرحلة 1 - بند 3] فحوصات الأمان نفسها اتعطّلت بشكل مشبوه (مثلاً قايمة
+  // موديولات العملية رجعت فاضية عدة مرات ورا بعض — عملية حقيقية عمرها ما
+  // بتبقى كده). بيتفعّل بس لو SecurityPolicy.checkFailureEnforced = true.
+  checkFailure,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -23,4 +27,5 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.captureProtectionLost: '0xE1B2',
   SecurityBlockReason.knownTool: '0xE1B7',
   SecurityBlockReason.untrustedModule: '0xE1BC',
+  SecurityBlockReason.checkFailure: '0xE1C1',
 };
