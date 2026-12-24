@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "app_secret_channel.cpp"
+  "audio_device.cpp"
   "integrity_check.cpp"
   "native_checks.cpp"
   "process_hardening.cpp"

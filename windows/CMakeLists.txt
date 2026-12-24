@@ -57,6 +57,18 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# 🔒 تأخير تحميل DLLs لحد ما فحص السلامة (runner/main.cpp) يخلص، بدل ما ويندوز
+# يحمّلها قبل أول سطر في البرنامج.
+set(MEDAAD_DELAYLOAD_DLLS
+  "flutter_windows.dll" "dwmapi.dll" "bcrypt.dll" "wintrust.dll")
+foreach(plugin ${FLUTTER_PLUGIN_LIST})
+  list(APPEND MEDAAD_DELAYLOAD_DLLS "$<TARGET_FILE_NAME:${plugin}_plugin>")
+endforeach()
+foreach(dll ${MEDAAD_DELAYLOAD_DLLS})
+  target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:${dll}")
+endforeach()
+target_link_libraries(${BINARY_NAME} PRIVATE delayimp.lib)
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

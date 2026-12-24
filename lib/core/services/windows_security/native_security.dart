@@ -156,6 +156,18 @@ class NativeSecurity {
     }
   }
 
+  /// اسم جهاز إخراج الصوت الافتراضي. null = مش متاح (fail-open).
+  static Future<String?> defaultAudioOutput() async {
+    try {
+      final v = await _channel
+          .invokeMethod<String>('getDefaultAudioOutput')
+          .timeout(const Duration(seconds: 3));
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static HardwareFingerprint? _cachedFingerprint;
 
   /// بصمة العتاد بتتحسب مرة واحدة في الجلسة (العتاد ما بيتغيّرش أثناء التشغيل).

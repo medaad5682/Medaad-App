@@ -106,6 +106,24 @@ class SecurityPolicy {
   /// الضعيفة. false-positive نادر لأن الأسماء دي مش بتتستخدم في الدراسة العادية.
   static const Set<String> highConfidenceToolOps = <String>{'video_url'};
 
+  // ── حماية صوت المحاضرة ───────────────────────────────────────────────────
+  /// true = الصوت بيطلع بـ WASAPI Exclusive، فتسجيل الـ loopback العادي
+  /// (OBS / Audacity) ما يلتقطهوش.
+  static const bool exclusiveAudio = true;
+
+  /// false = لو الجهاز رفض الوضع الحصري: شغّل بالوضع العادي (قابل للتسجيل)
+  /// وابعت تقرير. true = امنع التشغيل واعرض رسالة للطالب.
+  static const bool requireExclusiveAudio = false;
+
+  /// true = امنع التشغيل لو جهاز الصوت الافتراضي كارت وهمي من القايمة دي.
+  static const bool blockVirtualAudioDevices = true;
+  static const List<String> virtualAudioMarkers = <String>[
+    'vb-audio',
+    'voicemeeter',
+    'virtual audio cable',
+    'virtual cable',
+  ];
+
   // ── لوج تشخيصي مفصّل (مؤقت) ──────────────────────────────────────────────
   /// ⚠️ مؤقت: true = كل قرارات الأمان (نتيجة كل فحص، التقارير، الحجب بكوده،
   /// البروكسي، السلامة، التحصين) بتتكتب في %LOCALAPPDATA%\Medaad\startup.log

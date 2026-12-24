@@ -234,6 +234,19 @@ typedef _GetWindowTextWNative = ffi.Int32 Function(
 typedef _GetWindowTextWDart = int Function(
     ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, int);
 
+// 🔒 [تشديد] DWORD GetWindowThreadProcessId(HWND, LPDWORD) — عشان نعرف أي
+// عملية بتملك نافذة معيّنة. BOOL GetClassNameW(HWND, LPWSTR, int) — عشان
+// نتأكد إنها نافذتنا تحديدًا (اسم الكلاس) مش أي نافذة تانية ملك نفس
+// العملية بالصدفة.
+typedef _GetWindowThreadProcessIdNative = ffi.Uint32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>);
+typedef _GetWindowThreadProcessIdDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>);
+typedef _GetClassNameWNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, ffi.Int32);
+typedef _GetClassNameWDart = int Function(
+    ffi.Pointer<ffi.Void>, ffi.Pointer<Utf16>, int);
+
 // 🔒 [الجزء 4] فرض ملء الشاشة + البقاء فوق كل النوافذ + رصد فقد التركيز،
 // لحظة تشغيل فيديو محمي.
 
@@ -329,6 +342,86 @@ class Win32Bindings {
   static ffi.DynamicLibrary? get _iphlp =>
       _iphlpapi ??= _open('iphlpapi.dll');
 
+  /// 🔒 [تشديد] مخزن نتيجة التعداد الحالي لـ [_findOwnWindowByPid] — نفس قيد
+  /// static بسبب [ffi.Pointer.fromFunction] اللي منع أي closure.
+  static ffi.Pointer<ffi.Void>? _ownWindowFound;
+
+  /// callback تعداد النوافذ لـ [_findOwnWindowByPid]. [lParam] هو PID
+  /// عمليتنا (ممرّر من المستدعي، مش متغيّر static منفصل). بيوقف التعداد أول
+  /// ما يلاقي نافذة مستوى أعلى ملك نفس الـ PID وباسم كلاس نافذتنا
+  /// ("MedaadWindowsAppWindow"، مُسجَّل في win32_window.cpp).
+  static int _findOwnWindowCallback(ffi.Pointer<ffi.Void> hwnd, int lParam) {
+    try {
+      final user32 = _enumUser32;
+      if (user32 == null) return 0;
+
+      final getWindowThreadProcessId = user32.lookupFunction<
+          _GetWindowThreadProcessIdNative,
+          _GetWindowThreadProcessIdDart>('GetWindowThreadProcessId');
+      final pidOut = calloc<ffi.Uint32>();
+      int pid;
+      try {
+        getWindowThreadProcessId(hwnd, pidOut);
+        pid = pidOut.value;
+      } finally {
+        calloc.free(pidOut);
+      }
+      if (pid != lParam) return 1; // نافذة عملية تانية — كمّل التعداد
+
+      final getClassNameW = user32
+          .lookupFunction<_GetClassNameWNative, _GetClassNameWDart>(
+              'GetClassNameW');
+      const bufLen = 256;
+      final buf = calloc<ffi.Uint16>(bufLen);
+      try {
+        final len = getClassNameW(hwnd, buf.cast<Utf16>(), bufLen);
+        if (len > 0 &&
+            _readUtf16Buffer(buf, len) == 'MedaadWindowsAppWindow') {
+          _ownWindowFound = hwnd;
+          return 0; // لقيناها — وقف التعداد
+        }
+      } finally {
+        calloc.free(buf);
+      }
+    } catch (_) {
+      // تجاهل أي خطأ في نافذة واحدة ونكمل الباقي.
+    }
+    return 1;
+  }
+
+  /// 🔒 [تشديد] نافذة التطبيق الرئيسية: أول نافذة مستوى أعلى (top-level)
+  /// بيملكها عمليتنا (بـ PID) وباسم الكلاس الصحيح — بدل [FindWindowW] القديم
+  /// اللي كان بيدوّر بالاسم والعنوان بس على مستوى الجهاز كله.
+  ///
+  /// ليه ده أهم: FindWindowW بيرجّع أول نافذة مطابقة في أي عملية، فأي عملية
+  /// تانية شغّالة على نفس الجهاز تقدر تعمل نافذة بنفس الاسم والعنوان (decoy)
+  /// بسهولة، وتخلّي الفحص القديم يطبّق أو يتحقق من الحماية على نافذة
+  /// الدخيل بدل نافذتنا الحقيقية — فتبقى نافذتنا الفعلية فاضية من غير حماية
+  /// من غير ما حد يلاحظ. مطابقة PID مع اسم الكلاس مش ممكن تتزوّر من عملية
+  /// تانية من غير ما تحقن كود جوّه عمليتنا هي نفسها (وده مغطّى بفحوصات
+  /// تانية: untrusted_module / Frida).
+  ///
+  /// null لو مقدرناش نحدد PID عمليتنا، أو مفيش نافذة مطابقة دلوقتي.
+  static ffi.Pointer<ffi.Void>? _findOwnWindowByPid(ffi.DynamicLibrary user32) {
+    final pid = currentProcessId();
+    if (pid == 0) return null;
+    _enumUser32 = user32;
+    _ownWindowFound = null;
+    try {
+      final enumWindows = user32
+          .lookupFunction<_EnumWindowsNative, _EnumWindowsDart>(
+              'EnumWindows');
+      final callback = ffi.Pointer.fromFunction<_EnumWindowsProcNative>(
+          _findOwnWindowCallback, 0 /* exceptionalReturn: وقف بأمان */);
+      enumWindows(callback, pid);
+      return _ownWindowFound;
+    } catch (_) {
+      return null;
+    } finally {
+      _ownWindowFound = null;
+    }
+  }
+
   /// يحاول يطبّق حماية استبعاد الشاشة من أي تسجيل (OBS / Game Bar / Zoom
   /// share / أي أداة) على نافذة التطبيق نفسها. بيرجع true لو نجح. الفشل
   /// (مثلًا بناء Windows أقدم من 2004) يترجم إلى false، ومفيش استثناء بيتكسر
@@ -337,28 +430,15 @@ class Win32Bindings {
     final user32 = _u32;
     if (user32 == null) return false;
     try {
-      final findWindow = user32
-          .lookupFunction<_FindWindowWNative, _FindWindowWDart>(
-              'FindWindowW');
       final setAffinity = user32
           .lookupFunction<_SetWindowDisplayAffinityNative,
               _SetWindowDisplayAffinityDart>('SetWindowDisplayAffinity');
 
-      // اسم الكلاس مُغيَّر عن قالب Flutter الافتراضي في win32_window.cpp
-      // تحديدًا عشان نتجنب أي تطابق مع تطبيق Flutter آخر شغّال على نفس
-      // الجهاز بنفس اسم الكلاس الافتراضي. العنوان "Medaad" من main.cpp.
-      final classNamePtr = 'MedaadWindowsAppWindow'.toNativeUtf16();
-      final titlePtr = 'Medaad'.toNativeUtf16();
-      try {
-        final hwnd = findWindow(classNamePtr, titlePtr);
-        if (hwnd == ffi.nullptr) return false;
-        final result = setAffinity(hwnd, wdaExcludeFromCapture);
-        if (result != 0) _captureProtectionEverApplied = true;
-        return result != 0;
-      } finally {
-        calloc.free(classNamePtr);
-        calloc.free(titlePtr);
-      }
+      final hwnd = _findOwnWindowByPid(user32);
+      if (hwnd == null) return false;
+      final result = setAffinity(hwnd, wdaExcludeFromCapture);
+      if (result != 0) _captureProtectionEverApplied = true;
+      return result != 0;
     } catch (_) {
       return false;
     }
@@ -387,9 +467,6 @@ class Win32Bindings {
     final user32 = _u32;
     if (user32 == null) return null;
     try {
-      final findWindow = user32
-          .lookupFunction<_FindWindowWNative, _FindWindowWDart>(
-              'FindWindowW');
       final setAffinity = user32
           .lookupFunction<_SetWindowDisplayAffinityNative,
               _SetWindowDisplayAffinityDart>('SetWindowDisplayAffinity');
@@ -397,12 +474,16 @@ class Win32Bindings {
           .lookupFunction<_GetWindowDisplayAffinityNative,
               _GetWindowDisplayAffinityDart>('GetWindowDisplayAffinity');
 
-      final classNamePtr = 'MedaadWindowsAppWindow'.toNativeUtf16();
-      final titlePtr = 'Medaad'.toNativeUtf16();
       final affinityPtr = calloc<ffi.Uint32>();
       try {
-        final hwnd = findWindow(classNamePtr, titlePtr);
-        if (hwnd == ffi.nullptr) return null;
+        final hwnd = _findOwnWindowByPid(user32);
+        // 🔒 [تشديد] من قبل كده كان بيرجّع null ("مفيش حكم") لو مش لاقي
+        // النافذة، وده بيتعامل كـ "سليم" في SecurityMonitor (بيصفّر عداد
+        // المحاولات). دلوقتي التطبيق أصلًا فاتح وشغّال وقت ما الفحص الدوري ده
+        // بيتنادى، فمش لاقيينها معناها الحماية ضاعت (اتشالت، أو اتبدّلت نافذة
+        // الدخيل بدل الحقيقية) — فبيترجم لـ false زي أي فشل تاني، وSecurityMonitor
+        // بيحجب بعد تكراره مرتين (زي أي إشارة قوية تانية).
+        if (hwnd == null) return false;
 
         bool isProtected() =>
             getAffinity(hwnd, affinityPtr) != 0 &&
@@ -425,8 +506,6 @@ class Win32Bindings {
         // زي ده يوصل هنا — راجع التعليق فوق).
         return false;
       } finally {
-        calloc.free(classNamePtr);
-        calloc.free(titlePtr);
         calloc.free(affinityPtr);
       }
     } catch (_) {

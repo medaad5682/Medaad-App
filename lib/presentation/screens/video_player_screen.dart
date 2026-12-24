@@ -14,6 +14,10 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/local_video_proxy.dart'; // 🔒 [الجزء 3]
+import '../../core/services/windows_security/native_security.dart';
+import '../../core/services/windows_security/security_policy.dart';
+import '../../core/services/windows_security/security_reporter.dart';
+import '../../core/utils/windows_texts.dart';
 import '../../core/services/watermark_repository.dart'; // 💧 إعدادات العلامة المائية (الكاش + النص)
 import '../../core/services/windows_security/security_monitor.dart'; // 🔒 [الجزء 1]
 import '../../data/models/watermark_config.dart';
@@ -141,6 +145,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _isDisposing = false;
   LocalVideoProxy? _videoProxy; // 🔒 [الجزء 3]
 
+  // 🔒 حماية الصوت (راجع SecurityPolicy).
+  bool _exclusiveAudio = SecurityPolicy.exclusiveAudio;
+  Timer? _audioDeviceTimer;
+
   // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
   WatermarkConfig _wm = WatermarkConfig.defaults;
   String _watermarkText = "";
@@ -265,12 +273,29 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       await (_player.platform as dynamic)
           .setProperty('audio-desync-correction', 'yes');
 
+      // 🔒 WASAPI فقط (من غير بدائل): أي بديل تلقائي بيكون وضع مشترك قابل للتسجيل.
+      if (_exclusiveAudio) {
+        await (_player.platform as dynamic).setProperty('ao', 'wasapi');
+        await (_player.platform as dynamic)
+            .setProperty('audio-exclusive', 'yes');
+      }
+      if (mounted) {
+        _audioDeviceTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+          if (!_isError && !_isDisposing) unawaited(_checkAudioDevice());
+        });
+      }
+
       _controller = VideoController(
         _player,
       );
 
       _playerErrorSubscription = _player.stream.error.listen((error) {
         final errorString = error.toString().toLowerCase();
+
+        if (errorString.contains('could not open/initialize audio')) {
+          unawaited(_onAudioOutputFailed());
+          return;
+        }
 
         // ✅ [CONSOLE-CLEANUP] Errors that are expected/transient on real
         // mobile networks (dropped wifi, weak signal, DNS blips, CDN
@@ -532,8 +557,61 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
   }
 
+  /// 🔒 false = الصوت رايح لكارت وهمي، فالتشغيل اتمنع.
+  Future<bool> _checkAudioDevice() async {
+    if (!SecurityPolicy.blockVirtualAudioDevices) return true;
+    final name = (await NativeSecurity.defaultAudioOutput())?.toLowerCase();
+    if (name == null ||
+        !SecurityPolicy.virtualAudioMarkers.any(name.contains)) {
+      return true;
+    }
+    SecurityReporter.report('virtual_audio_device', detail: name);
+    if (mounted && !_isDisposing) {
+      _blockForAudio(WindowsTexts.virtualAudioDevice(context));
+    }
+    return false;
+  }
+
+  void _blockForAudio(String message) {
+    _saveProgressNow();
+    setState(() {
+      _isError = true;
+      _errorPosition = _lastKnownPosition;
+      _errorMessage = message;
+      _isVideoLoading = false;
+    });
+    _player.stop().catchError((_) {});
+  }
+
+  /// 🔒 الجهاز رفض فتح الصوت (غالبًا رفض الوضع الحصري).
+  Future<void> _onAudioOutputFailed() async {
+    if (!_exclusiveAudio || _isDisposing || !mounted) return;
+    SecurityReporter.report('audio_exclusive_failed',
+        enforced: SecurityPolicy.requireExclusiveAudio);
+    if (SecurityPolicy.requireExclusiveAudio) {
+      _blockForAudio(WindowsTexts.exclusiveAudioUnavailable(context));
+      return;
+    }
+    // الرجوع للوضع العادي وإعادة فتح المصدر من نفس المكان.
+    _exclusiveAudio = false;
+    final resumeAt = _lastKnownPosition > Duration.zero
+        ? _lastKnownPosition
+        : _pendingResumePosition;
+    await (_player.platform as dynamic).setProperty('audio-exclusive', 'no');
+    final url = _streamsMap[_currentQuality];
+    if (url != null && mounted && !_isDisposing) {
+      await _playVideo(url, startAt: resumeAt);
+    }
+  }
+
   Future<void> _playVideo(String url, {Duration? startAt}) async {
     if (_isDisposing) return;
+    if (!await _checkAudioDevice()) {
+      // نحافظ على موضع الاستئناف لزر إعادة المحاولة.
+      if (startAt != null) _errorPosition = startAt;
+      return;
+    }
+    if (!mounted || _isDisposing) return;
     final int playGen = ++_playGeneration;
     _sourceOpened = false; // ✅ [AUTOPLAY-FIX-2] تجاهل أحداث buffering القديمة
 
@@ -1033,6 +1111,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _playerPositionSubscription?.cancel();
       _seekDebounceTimer?.cancel();
       _countdownTimer?.cancel();
+      _audioDeviceTimer?.cancel();
       _seekLockReleaseTimer?.cancel();
       _leftTapTimer?.cancel();
       _rightTapTimer?.cancel();

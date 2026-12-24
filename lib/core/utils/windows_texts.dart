@@ -12,4 +12,13 @@ class WindowsTexts {
       _isArabic(context)
           ? 'حسابات المدرسين غير مدعومة في نسخة Windows. استخدم تطبيق الهاتف أو لوحة التحكم.'
           : 'Teacher accounts are not supported in the Windows app. Please use the mobile app or the dashboard.';
+
+  static String virtualAudioDevice(BuildContext context) => _isArabic(context)
+      ? 'جهاز الصوت الحالي كارت صوت وهمي. اختر السماعات أو سماعة الأذن من إعدادات الصوت ثم اضغط إعادة المحاولة.'
+      : 'The current audio device is a virtual sound card. Select your speakers or headphones in Sound settings, then press Retry.';
+
+  static String exclusiveAudioUnavailable(BuildContext context) =>
+      _isArabic(context)
+          ? 'تعذّر تشغيل الصوت. اقفل البرامج التي تستخدم الصوت، وفعّل "السماح للتطبيقات بالتحكم الحصري" في خصائص جهاز الصوت، ثم أعد المحاولة.'
+          : 'Audio could not start. Close other apps using sound, enable "Allow applications to take exclusive control" in the sound device properties, then retry.';
 }

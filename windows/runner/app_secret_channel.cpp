@@ -1,5 +1,6 @@
 #include "app_secret_channel.h"
 
+#include "audio_device.h"
 #include "integrity_check.h"
 #include "native_checks.h"
 #include "process_hardening.h"
@@ -201,6 +202,8 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
           map[flutter::EncodableValue("composite")] =
               flutter::EncodableValue(fp.composite);
           result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "getDefaultAudioOutput") {
+          result->Success(flutter::EncodableValue(DefaultAudioOutputName()));
         } else if (call.method_name() == "getHardeningStatus") {
           // 🔒 [المرحلة 2 - بند 8] ملخص إعدادات التحصين اللي اتطبّقت.
           result->Success(flutter::EncodableValue(LastHardeningSummary()));

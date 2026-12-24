@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwctype>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -197,7 +198,8 @@ bool WriteWarpEntry(const std::wstring& name) {
 // for this exe, Windows hands back a WARP device (feature level 11_x) and this
 // returns true.
 bool HardwareIsUsable(char* detail, size_t detail_size) {
-  HMODULE mod = ::LoadLibraryW(L"d3d11.dll");
+  HMODULE mod = ::LoadLibraryExW(L"d3d11.dll", nullptr,
+                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!mod) {
     sprintf_s(detail, detail_size, "d3d11.dll could not be loaded");
     return false;
@@ -312,11 +314,20 @@ bool EnsureUsableGraphics(int* exit_code) {
   return true;
 }
 
+// 🔒 DLLs النظام المؤجّلة بتتحمّل من System32 بس، فأي نسخة بنفس الاسم جنب
+// الـ exe بتتجاهل. لازم قبل أول استخدام ليها (فحص السلامة بيستخدم bcrypt).
+void PreloadSystemDlls() {
+  for (const wchar_t* name : {L"bcrypt.dll", L"dwmapi.dll", L"wintrust.dll"}) {
+    ::LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  }
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   ::SetUnhandledExceptionFilter(CrashHandler);
+  PreloadSystemDlls();
   Log("=== startup begin ===");
   {
     char cfg[400];
