@@ -132,6 +132,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // (_ensureAutoPlay) كانت بتخرج من غير ما تعمل حاجة. الحل: المستمع
   // يتجاهل أي حدث قبل ما open() (وربط الصوت) يخلصوا فعلاً.
   bool _sourceOpened = false;
+  // 🛠 [STALE-ERROR-FIX] true طول ما بنقفل المصدر القديم (بروكسي + player.stop()).
+  // أخطاء tcp/EOF اللي بتطلع في الفترة دي ناتجة عن إقفالنا إحنا للمصدر القديم،
+  // مش عن مشكلة شبكة حقيقية — لازم تتجاهل.
+  bool _switchingSource = false;
+  // 🛠 خطأ tcp عابر وإحنا بنشغّل: مانعرضش شاشة الخطأ فورًا، نستنى نشوف هل mpv
+  // اتعافى لوحده (بيعمل reconnect تلقائي)؛ لو لأ نعرض الخطأ.
+  Timer? _transientErrorTimer;
 
   // ✅ [RESUME] حفظ تقدّم المشاهدة: لو الطالب قفل الفيديو ورجع فتحه يكمّل
   // من نفس النقطة. _progressHoldUntil بيمنع الحفظ لحظات قصيرة بعد الـ seek
@@ -326,7 +333,31 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         final isExpectedNonError = errorString.contains('failed to open');
 
         if (isTransientNetworkError) {
-          if (mounted && !_isDisposing) {
+          // 🛠 [STALE-ERROR-FIX] خطأ جاي من المصدر القديم اللي لسه بنقفله
+          // (إعادة محاولة / تغيير جودة) → تجاهله بدل ما يظهر "مشكلة شبكة" تاني.
+          if (_switchingSource || !mounted || _isDisposing) {
+            SecurityLog.write('player',
+                'ignored stale transient error during source switch');
+            return;
+          }
+          // 🛠 [TRANSIENT-FIX] mpv/ffmpeg بيعمل reconnect تلقائي لوحده
+          // ("retrying with new connection"). بدل ما نوقّف المشغّل ونعرض
+          // الخطأ فورًا، نستنى 6 ثواني؛ لو الموضع اتقدّم يبقى اتعافى.
+          final int errGen = _playGeneration;
+          final Duration posAtError = _player.state.position;
+          _transientErrorTimer?.cancel();
+          _transientErrorTimer = Timer(const Duration(seconds: 6), () {
+            if (!mounted || _isDisposing || _isError) return;
+            if (errGen != _playGeneration) return; // اتبدّل المصدر في الأثناء
+            final st = _player.state;
+            final recovered =
+                st.position > posAtError + const Duration(milliseconds: 800) ||
+                    (!st.playing && !st.buffering && !_isVideoLoading);
+            if (recovered) {
+              SecurityLog.write('player',
+                  'transient error self-recovered -> no error UI');
+              return;
+            }
             // ✅ [RETRY-SEEK-FIX] نستخدم _lastKnownPosition بدلاً من
             // _player.state.position لأن MediaKit قد يُصفّر الموضع
             // الداخلي قبل وصول هذا الـ callback عند انقطاع الشبكة.
@@ -337,7 +368,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               _isVideoLoading = false;
             });
             _player.pause();
-          }
+          });
           // Breadcrumb only — shows up attached to any *later* fatal event
           // for context, but doesn't create its own console entry.
           CrashReporter.instance
@@ -700,6 +731,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted || _isDisposing) return;
     final int playGen = ++_playGeneration;
     _sourceOpened = false; // ✅ [AUTOPLAY-FIX-2] تجاهل أحداث buffering القديمة
+    _switchingSource = true; // 🛠 [STALE-ERROR-FIX]
+    _transientErrorTimer?.cancel();
     SecurityLog.write('player',
         'playVideo gen=$playGen START quality=$_currentQuality startAt=${startAt?.inSeconds}s exclusiveAudio=$_exclusiveAudio'); // 🩺 [DIAG]
 
@@ -751,6 +784,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       }
 
       await _player.stop();
+      // 🛠 [STALE-ERROR-FIX] أحداث الخطأ من المصدر القديم بتوصل بعد stop() بشوية.
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (playGen == _playGeneration) _switchingSource = false;
 
       final bool isYoutubeSource = playUrl.contains('googlevideo.com');
       final headers = isYoutubeSource ? _youtubeHeaders : _serverHeaders;
@@ -839,6 +875,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (playGen == _playGeneration) _sourceOpened = true;
       unawaited(_ensureAutoPlay(playGen));
     } catch (e, stack) {
+      if (playGen == _playGeneration) _switchingSource = false;
       SecurityLog.write('player', 'gen=$playGen playVideo EXCEPTION: ${LocalVideoProxy.scrub(e.toString())}'); // 🩺 [DIAG]
       CrashReporter.instance
           .recordError(e, stack, reason: 'PlayVideo Function Failed');
@@ -1208,6 +1245,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _playerPositionSubscription?.cancel();
       _playerLogSubscription?.cancel(); // 🩺 [DIAG]
       _loadHeartbeat?.cancel(); // 🩺 [DIAG]
+      _transientErrorTimer?.cancel();
       _seekDebounceTimer?.cancel();
       _countdownTimer?.cancel();
       _audioDeviceTimer?.cancel();
