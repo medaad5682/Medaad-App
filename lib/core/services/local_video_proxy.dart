@@ -170,7 +170,9 @@ class LocalVideoProxy {
       final tokenBytes = List<int>.generate(24, (_) => _rng.nextInt(256));
       final token = base64Url.encode(tokenBytes).replaceAll('=', '');
 
-      final httpClient = ApiClient.createPinnedHttpClient();
+      // 🎬 الفيديو على Bunny (شهادته من SSL.com) → نضيف جذور SSL.com لعميل البروكسي بس.
+      final httpClient =
+          ApiClient.createPinnedHttpClient(extraRoots: videoCdnExtraRoots);
       httpClient.connectionTimeout = const Duration(seconds: 20);
       // 🩺 أهم سطر تشخيصي: لو شهادة الـ CDN مش متسلسلة على الجذور المثبّتة هيتسجل
       // هنا مين اللي أصدرها بالظبط. (لسه بيرفض — مفيش تخفيف للأمان.)

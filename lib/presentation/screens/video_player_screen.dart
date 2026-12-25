@@ -348,6 +348,19 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         if (isExpectedNonError) {
           CrashReporter.instance
               .log('ℹ️ Media "failed to open" (expected, handled): $error');
+          // 🎬 [FIX] لو المصدر فشل يتفتح والشاشة لسه في التحميل → كان بيفضل
+          // الـ spinner لف للأبد. دلوقتي بنعرض رسالة خطأ + زر إعادة المحاولة.
+          // (_sourceOpened بيمنع أخطاء المصدر القديم أثناء تبديل الجودة.)
+          if (mounted && !_isDisposing && _isVideoLoading && _sourceOpened) {
+            SecurityLog.write('player',
+                'failed-to-open while loading -> showing error UI (was infinite spinner)');
+            setState(() {
+              _isError = true;
+              _errorPosition = _lastKnownPosition;
+              _errorMessage = AppLocalizations.of(context)!.videoLoadFailedMessage;
+              _isVideoLoading = false;
+            });
+          }
           return;
         }
 
