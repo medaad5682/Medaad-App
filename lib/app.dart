@@ -6,6 +6,7 @@ import 'package:Medaad/core/theme/app_theme.dart';
 import 'package:Medaad/l10n/generated/app_localizations.dart';
 import 'package:Medaad/main.dart';
 import 'package:Medaad/presentation/screens/splash_screen.dart';
+import 'package:Medaad/presentation/widgets/app_close_button.dart'; // 🚪 زرار الإغلاق
 import 'package:Medaad/presentation/widgets/security_block_overlay.dart';
 import 'package:flutter/material.dart';
 
@@ -50,7 +51,17 @@ class EduVantageApp extends StatelessWidget {
                   builder: (context, reason, _) {
                     return Stack(
                       children: [
-                        if (child != null) child,
+                        // بنحجز مساحة فوق للزرار عشان ما يغطيش أزرار الشاشات
+                        // (AppBar و SafeArea بينزلوا تلقائيًا).
+                        if (child != null)
+                          MediaQuery(
+                            data: MediaQuery.of(context).copyWith(
+                              padding: MediaQuery.of(context)
+                                  .padding
+                                  .copyWith(top: 40),
+                            ),
+                            child: child,
+                          ),
                         if (reason != null)
                           Positioned.fill(
                             child: SecurityBlockOverlay(reason: reason),
@@ -95,6 +106,9 @@ class EduVantageApp extends StatelessWidget {
                             );
                           },
                         ),
+                        // 🚪 زرار إغلاق آمن (بديل Alt+F4). آخر عنصر في الـ Stack
+                        // عشان يفضل ظاهر فوق أي شاشة، حتى شاشة الحظر الأمني.
+                        const AppCloseButton(),
                       ],
                     );
                   },
