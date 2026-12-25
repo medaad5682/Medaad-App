@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/services/crash_reporter.dart'; // 🪟 بديل Crashlytics
+import '../../core/services/windows_security/security_log.dart'; // 🩺 [DIAG]
 
 import '../../core/constants/app_colors.dart';
 import '../../core/services/app_state.dart';
@@ -109,8 +110,24 @@ class _SubjectMaterialsScreenState extends State<SubjectMaterialsScreen> {
         });
       }
     } catch (e, stack) {
-      CrashReporter.instance
-          .recordError(e, stack, reason: 'Fetching Subject Content Failed');
+      // 🩺 [DIAG] 403 هنا = رفض صلاحية من السيرفر (expired / not_owned) مش كراش.
+      // بنسجّل السبب في startup.log وفي الـ breadcrumbs، ونبلّغ كخطأ بس لو مش 403.
+      final int? httpStatus = (e is DioException) ? e.response?.statusCode : null;
+      if (httpStatus == 403) {
+        final body = (e as DioException).response?.data;
+        final denyReason = body is Map ? body['reason']?.toString() : null;
+        final denyMsg =
+            body is Map ? (body['message'] ?? body['error'])?.toString() : null;
+        SecurityLog.write('subject',
+            'get-subject-content 403 subjectId=${widget.subjectId} reason=$denyReason message=$denyMsg');
+        CrashReporter.instance.log(
+            '403 access denied subjectId=${widget.subjectId} reason=$denyReason');
+      } else {
+        SecurityLog.write('subject',
+            'get-subject-content FAILED subjectId=${widget.subjectId} status=$httpStatus error=${e.runtimeType}');
+        CrashReporter.instance
+            .recordError(e, stack, reason: 'Fetching Subject Content Failed');
+      }
 
       // ⏳ [Feature B] get-subject-content يُرجع 403 مع { reason: 'expired' |
       // 'not_owned' } عند رفض الوصول (راجع authHelper.js/checkUserAccess).

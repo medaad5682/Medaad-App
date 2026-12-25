@@ -15,6 +15,7 @@ import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/local_video_proxy.dart'; // 🔒 [الجزء 3]
 import '../../core/services/windows_security/native_security.dart';
+import '../../core/services/windows_security/security_log.dart'; // 🩺 [DIAG]
 import '../../core/services/windows_security/security_config.dart';
 import '../../core/services/windows_security/security_policy.dart';
 import '../../core/services/windows_security/security_reporter.dart';
@@ -82,6 +83,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   StreamSubscription? _playerErrorSubscription;
   StreamSubscription? _playerBufferingSubscription;
   StreamSubscription? _playerPositionSubscription;
+  StreamSubscription? _playerLogSubscription; // 🩺 [DIAG] mpv logs
+  Timer? _loadHeartbeat; // 🩺 [DIAG] حالة المشغّل كل 3 ثواني أثناء التحميل
+  int _mpvLogCount = 0; // 🩺 [DIAG]
   late final VideoController _controller;
 
   // ✅ نسخة قابلة للتعديل من widget.streams. تبدأ بنفس القيم الممرَّرة من
@@ -263,8 +267,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         configuration: PlayerConfiguration(
           bufferSize: 16 * 1024 * 1024,
           vo: 'gpu',
+          logLevel: MPVLogLevel.v, // 🩺 [DIAG] مؤقت: رسائل mpv/ffmpeg التفصيلية
         ),
       );
+      _playerLogSubscription = _player.stream.log.listen(_onMpvLog); // 🩺 [DIAG]
 
       await (_player.platform as dynamic).setProperty('hwdec', 'auto');
       await (_player.platform as dynamic).setProperty('video-sync', 'audio');
@@ -295,6 +301,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       _playerErrorSubscription = _player.stream.error.listen((error) {
         final errorString = error.toString().toLowerCase();
+        SecurityLog.write('player',
+            'ERROR event: ${LocalVideoProxy.scrub(error.toString())} (isVideoLoading=$_isVideoLoading sourceOpened=$_sourceOpened)'); // 🩺 [DIAG]
 
         if (errorString.contains('could not open/initialize audio')) {
           unawaited(_onAudioOutputFailed());
@@ -389,8 +397,62 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// (المستمع + _ensureAutoPlay) — آمنة للتكرار لأن أول سطر بيخرج لو
   /// _isVideoLoading خلص بالفعل. وكمان بنستنى الـ seek يخلص قبل play()
   /// عشان الـ seek ما يسيبش المشغّل واقف.
+  // ───────────────────────── 🩺 [DIAG] أدوات التشخيص ─────────────────────────
+  static final RegExp _mpvKeep = RegExp(
+      r'tls|ssl|http|hls|playlist|opening|failed|cannot|could not|timeout|connect|ffmpeg|lavf|demux|wasapi|audio|stream',
+      caseSensitive: false);
+
+  void _onMpvLog(PlayerLog l) {
+    try {
+      final isProblem =
+          l.level == 'error' || l.level == 'fatal' || l.level == 'warn';
+      if (!isProblem) {
+        if (_mpvLogCount >= 300) return;
+        if (!_mpvKeep.hasMatch('${l.prefix} ${l.text}')) return;
+      }
+      _mpvLogCount++;
+      var text = LocalVideoProxy.scrub(l.text.trim().replaceAll('\n', ' '));
+      if (text.length > 400) text = '${text.substring(0, 400)}…';
+      SecurityLog.write('mpv', '[${l.level}] ${l.prefix}: $text');
+    } catch (_) {}
+  }
+
+  void _startLoadHeartbeat(int gen) {
+    _loadHeartbeat?.cancel();
+    final sw = Stopwatch()..start();
+    _loadHeartbeat = Timer.periodic(const Duration(seconds: 3), (t) {
+      if (!mounted ||
+          _isDisposing ||
+          gen != _playGeneration ||
+          !_isVideoLoading) {
+        t.cancel();
+        return;
+      }
+      if (sw.elapsed > const Duration(seconds: 90)) {
+        SecurityLog.write('player',
+            'gen=$gen STILL LOADING after 90s -> heartbeat stopped');
+        t.cancel();
+        return;
+      }
+      try {
+        final st = _player.state;
+        SecurityLog.write(
+            'player',
+            'gen=$gen loading ${sw.elapsed.inSeconds}s: buffering=${st.buffering} '
+            'duration=${st.duration.inSeconds}s position=${st.position.inSeconds}s '
+            'buffer=${st.buffer.inSeconds}s playing=${st.playing} '
+            'size=${st.width}x${st.height} sourceOpened=$_sourceOpened '
+            'isError=$_isError');
+      } catch (e) {
+        SecurityLog.write('player', 'heartbeat read failed: $e');
+      }
+    });
+  }
+  // ───────────────────────────────────────────────────────────────────────────
+
   Future<void> _onSourceReady() async {
     if (!_isVideoLoading) return;
+    SecurityLog.write('player', 'source READY (spinner off) position=${_player.state.position.inSeconds}s duration=${_player.state.duration.inSeconds}s');
     if (!mounted || _isDisposing) return;
 
     setState(() => _isVideoLoading = false);
@@ -625,6 +687,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted || _isDisposing) return;
     final int playGen = ++_playGeneration;
     _sourceOpened = false; // ✅ [AUTOPLAY-FIX-2] تجاهل أحداث buffering القديمة
+    SecurityLog.write('player',
+        'playVideo gen=$playGen START quality=$_currentQuality startAt=${startAt?.inSeconds}s exclusiveAudio=$_exclusiveAudio'); // 🩺 [DIAG]
 
     // 🔒 [الجزء 3] أي بروكسي محلي من مصدر سابق (جودة مختلفة/محاولة سابقة)
     // بقى مصادره قديمة — اقفله قبل ما نبدأ مصدر جديد. بنمسح المتغيّر فورًا
@@ -677,6 +741,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       final bool isYoutubeSource = playUrl.contains('googlevideo.com');
       final headers = isYoutubeSource ? _youtubeHeaders : _serverHeaders;
+      SecurityLog.write('player',
+          'gen=$playGen source host=${Uri.tryParse(playUrl)?.host} youtube=$isYoutubeSource hasExternalAudio=${audioUrl != null} isHls=${playUrl.toLowerCase().contains('.m3u8')}'); // 🩺 [DIAG]
 
       // 🔒 [الجزء 3] يوتيوب مش محتوانا (وروابطه مربوطة بالـ IP بتاع الطالب
       // وقت الطلب، فتمريرها عبر بروكسي محلي غالبًا هيكسرها) — نسيبها زي ما
@@ -695,6 +761,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           // البدء — في الحالتين اقفل أي بروكسي اتعمل ومايتسيبش معلّق.
           unawaited(proxy?.stop());
         }
+        SecurityLog.write('player',
+            'gen=$playGen proxy=${_videoProxy == null ? 'NONE (direct URL to mpv)' : (_videoProxy!.isSecure ? 'HTTPS loopback' : 'HTTP loopback')} stale=${proxy != null && _videoProxy == null}'); // 🩺 [DIAG]
       }
 
       // 🔒 الوصلة المحلية بالبروكسي بـ TLS بشهادة self-signed، فمحتاجين نوقف
@@ -719,7 +787,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         );
       } catch (_) {}
 
+      _startLoadHeartbeat(playGen); // 🩺 [DIAG]
+      final openSw = Stopwatch()..start(); // 🩺 [DIAG]
+      SecurityLog.write('player', 'gen=$playGen open() begin -> ${LocalVideoProxy.scrub(playUrl)}');
       await _player.open(Media(playUrl, httpHeaders: headers), play: false);
+      SecurityLog.write('player', 'gen=$playGen open() returned in ${openSw.elapsedMilliseconds}ms'); // 🩺 [DIAG]
 
 
       if (audioUrl != null) {
@@ -754,6 +826,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (playGen == _playGeneration) _sourceOpened = true;
       unawaited(_ensureAutoPlay(playGen));
     } catch (e, stack) {
+      SecurityLog.write('player', 'gen=$playGen playVideo EXCEPTION: ${LocalVideoProxy.scrub(e.toString())}'); // 🩺 [DIAG]
       CrashReporter.instance
           .recordError(e, stack, reason: 'PlayVideo Function Failed');
       if (mounted && !_isDisposing) {
@@ -1120,6 +1193,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _playerErrorSubscription?.cancel();
       _playerBufferingSubscription?.cancel();
       _playerPositionSubscription?.cancel();
+      _playerLogSubscription?.cancel(); // 🩺 [DIAG]
+      _loadHeartbeat?.cancel(); // 🩺 [DIAG]
       _seekDebounceTimer?.cancel();
       _countdownTimer?.cancel();
       _audioDeviceTimer?.cancel();
