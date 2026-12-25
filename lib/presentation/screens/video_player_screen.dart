@@ -340,35 +340,48 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 'ignored stale transient error during source switch');
             return;
           }
-          // 🛠 [TRANSIENT-FIX] mpv/ffmpeg بيعمل reconnect تلقائي لوحده
-          // ("retrying with new connection"). بدل ما نوقّف المشغّل ونعرض
-          // الخطأ فورًا، نستنى 6 ثواني؛ لو الموضع اتقدّم يبقى اتعافى.
-          final int errGen = _playGeneration;
-          final Duration posAtError = _player.state.position;
-          _transientErrorTimer?.cancel();
-          _transientErrorTimer = Timer(const Duration(seconds: 6), () {
-            if (!mounted || _isDisposing || _isError) return;
-            if (errGen != _playGeneration) return; // اتبدّل المصدر في الأثناء
-            final st = _player.state;
-            final recovered =
-                st.position > posAtError + const Duration(milliseconds: 800) ||
-                    (!st.playing && !st.buffering && !_isVideoLoading);
-            if (recovered) {
-              SecurityLog.write('player',
-                  'transient error self-recovered -> no error UI');
-              return;
-            }
-            // ✅ [RETRY-SEEK-FIX] نستخدم _lastKnownPosition بدلاً من
-            // _player.state.position لأن MediaKit قد يُصفّر الموضع
-            // الداخلي قبل وصول هذا الـ callback عند انقطاع الشبكة.
-            setState(() {
-              _isError = true;
-              _errorPosition = _lastKnownPosition;
-              _errorMessage = AppLocalizations.of(context)!.networkConnectionProblemMessage;
-              _isVideoLoading = false;
+          // 🛠 [TRANSIENT-FIX] mpv بيعمل reconnect لوحده، فمانعرضش الخطأ إلا
+          // لو عدّت 15 ثانية من غير أي تقدم (لا تشغيل ولا تحميل).
+          // لو فيه مراقبة شغالة بالفعل مانبدأهاش من الأول مع كل خطأ جديد.
+          if (!(_transientErrorTimer?.isActive ?? false)) {
+            final int errGen = _playGeneration;
+            final Duration posAtError = _player.state.position;
+            final int bytesAtError = _videoProxy?.bytesServed ?? 0;
+            int ticks = 0;
+            _transientErrorTimer =
+                Timer.periodic(const Duration(seconds: 3), (timer) {
+              if (!mounted ||
+                  _isDisposing ||
+                  _isError ||
+                  errGen != _playGeneration) {
+                timer.cancel();
+                return;
+              }
+              final st = _player.state;
+              final progressed = st.position >
+                      posAtError + const Duration(milliseconds: 800) ||
+                  (_videoProxy?.bytesServed ?? 0) > bytesAtError ||
+                  (!st.playing && !st.buffering && !_isVideoLoading);
+              if (progressed) {
+                timer.cancel();
+                SecurityLog.write('player',
+                    'transient error self-recovered -> no error UI');
+                return;
+              }
+              if (++ticks < 5) return; // 5 × 3 = 15 ثانية
+              timer.cancel();
+              // ✅ [RETRY-SEEK-FIX] نستخدم _lastKnownPosition لأن MediaKit قد
+              // يُصفّر الموضع الداخلي عند انقطاع الشبكة.
+              setState(() {
+                _isError = true;
+                _errorPosition = _lastKnownPosition;
+                _errorMessage = AppLocalizations.of(context)!
+                    .networkConnectionProblemMessage;
+                _isVideoLoading = false;
+              });
+              _player.pause();
             });
-            _player.pause();
-          });
+          }
           // Breadcrumb only — shows up attached to any *later* fatal event
           // for context, but doesn't create its own console entry.
           CrashReporter.instance
@@ -742,7 +755,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // مصدر الجلسة الجديدة بالغلط.
     final staleProxy = _videoProxy;
     _videoProxy = null;
-    if (staleProxy != null) unawaited(staleProxy.stop());
 
     // ✅ [QUALITY-SWITCH RESUME FIX] نخزّن الهدف هنا فقط. الـ seek الفعلي
     // يحدث لاحقًا داخل مستمع buffering أعلاه، بعد أن يصبح المصدر الجديد
@@ -783,7 +795,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         }
       }
 
+      // المشغّل يقفل اتصالاته الأول، وبعدين نقفل البروكسي القديم.
       await _player.stop();
+      await staleProxy?.stop();
       // 🛠 [STALE-ERROR-FIX] أحداث الخطأ من المصدر القديم بتوصل بعد stop() بشوية.
       await Future.delayed(const Duration(milliseconds: 400));
       if (playGen == _playGeneration) _switchingSource = false;
