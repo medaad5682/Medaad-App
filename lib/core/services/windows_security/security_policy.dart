@@ -8,16 +8,17 @@
 //  • إشارات ضعيفة (اسم عملية / عنوان نافذة لأداة معروفة): بتتسجّل أول ما تظهر،
 //    وما بتحجبش غير لو اتكرّرت [weakWindowHits] مرات خلال [weakWindowMinutes]
 //    دقايق (مش لازم ورا بعض)، وبعدها بتأخير عشوائي أطول.
-//  • فحص صحة الفحوصات (check failure): تقارير فقط في الأول.
+//  • كل مفاتيح التفعيل/التقارير لكل فحص بتيجي من السيرفر (security_config.dart).
 library;
 
 class SecurityPolicy {
   SecurityPolicy._();
 
-  /// 🧪 مفتاح الطوارئ/الاختبار: true = كل الفحوصات بتسجّل وتبلّغ بس ومفيش أي
-  /// حجب (استخدمه في أسبوع المراقبة الأول لأي مرحلة جديدة). false = الوضع
-  /// العادي.
-  static const bool reportOnly = false;
+  // 🛡️ المفاتيح اللي بتحدد "يحجب ولا لأ" و"يبلّغ ولا لأ" لكل فحص (وكمان وضع
+  // المراقبة الشامل reportOnly) اتنقلت للوحة التحكم: صفحة «فحوصات أمان Windows»
+  // في الداشبورد، والتطبيق بيسأل عنها السيرفر في كل فتحة
+  // (security_config.dart). الافتراضي لو السيرفر مردّش: كله مفعّل. هنا فضلت
+  // الأرقام والعتبات بس.
 
   // ── إشارات قوية ──────────────────────────────────────────────────────────
   /// تأخير الحجب بعد اكتشاف إشارة قوية (ثواني، عشوائي بين الحدّين).
@@ -32,9 +33,6 @@ class SecurityPolicy {
   static const int weakWindowHits = 3;
   static const int weakWindowMinutes = 5;
 
-  /// false = الإشارات الضعيفة تتسجّل وتتبلّغ بس ومابتحجبش أبدًا.
-  static const bool weakSignalsEnforced = true;
-
   /// تأخير الحجب بعد تأكيد إشارة ضعيفة (ثواني، عشوائي بين الحدّين).
   static const int weakDelayMinSec = 20;
   static const int weakDelayMaxSec = 90;
@@ -43,36 +41,6 @@ class SecurityPolicy {
   /// عدد مرات الفشل المتتالية (فحص دوري كل مرة) اللي نعتبرها تعطيل مشبوه.
   static const int checkFailureThreshold = 5;
 
-  /// false (الافتراضي) = بنبلّغ بس. اقلبها true بعد ما تتأكد من التقارير إن
-  /// مفيش أجهزة سليمة بتفشل فيها الفحوصات.
-  static const bool checkFailureEnforced = true;
-
-  // ── فحوصات native (المرحلة 2) ───────────────────────────────────────────
-  /// true = إشارات VM الجديدة من الـ runner (CPUID لاسم الـ hypervisor + أسماء
-  /// كروت الشاشة زي VMware SVGA / VirtualBox Graphics) بتحجب. false = بتتبلّغ بس
-  /// (`vm` بـ enforced=false). مفيش "Microsoft Hv" عمدًا (WSL2/Core Isolation).
-  static const bool nativeVmEnforced = true;
-
-  // ── بصمة العتاد (المرحلة 2 - بند 10) ─────────────────────────────────────
-  /// true = بنبعت `device_fp` (hashes فقط) جوّه deviceInfo مع تسجيل الدخول. ده
-  /// بيانات إضافية فقط، ومعرّف الجهاز الحالي ما بيتغيّرش. اقفلها (false) لو
-  /// السيرفر بيرفض أي مفتاح غير معروف في deviceInfo.
-  static const bool sendDeviceFingerprint = true;
-
-  // ── بروكسي الفيديو المحلي (بند 6) ────────────────────────────────────────
-  /// true = البروكسي بيرفض (403) أي اتصال جاي من عملية غير عمليتنا.
-  /// false (الافتراضي) = بيبلّغ بس (`proxy_foreign_caller`) من غير رفض. شغّله
-  /// أسبوع تقارير، وطالما مفيش بلاغات على أجهزة سليمة، اقلبها true.
-  /// (المشغّل libmpv بيشتغل جوّه نفس عمليتنا عبر media_kit، فالمفروض كل
-  /// الاتصالات الشرعية PID بتاعها = PID بتاعنا.)
-  static const bool proxyPidEnforced = true;
-
-  /// true = الوصلة المحلية بين المشغّل والبروكسي بتتشفّر بـ TLS (ECDHE)، فالتقاط
-  /// حزم loopback (Wireshark/Npcap) بيشوف بيانات مشفّرة. لو فشل تشغيل TLS
-  /// بيرجع البروكسي تلقائيًا لـ HTTP. اقفلها (false) لو الفيديو وقف بعد التفعيل
-  /// على جهاز معيّن (راجع startup.log: `[sec:proxy]`).
-  static const bool proxyTls = true;
-
   // ── تشديد المرحلة 2 ──────────────────────────────────────────────────────
   /// 🔒 [٥] true = الحجب القوي (debugger / Frida / DLL غير موثوق / hook / كود
   /// محقون / سلامة ملفات / تعطيل فحوصات) يفضل لحد إعادة تشغيل التطبيق، وزر
@@ -80,18 +48,10 @@ class SecurityPolicy {
   /// (VM / أداة معروفة / حماية التسجيل مش ثابتة: ممكن تتشال بإعادة المحاولة.)
   static const bool stickyStrongBlock = true;
 
-  /// 🔒 [٢] كشف الـ hooks على دوال الأمان. false (الافتراضي) = تقارير فقط
-  /// (`api_hook` بـ enforced=false). ⚠️ مضادات فيروسات/EDR كتير بتعمل hooks جوّه
-  /// كل العمليات — شغّله أسبوع تقارير وبعدين اقلبها true لو مفيش بلاغات على
-  /// أجهزة سليمة.
-  static const bool apiHookEnforced = false;
-
-  /// 🔒 [٣] كشف نمو مناطق ذاكرة RWX الخاصة (كود محقون/محمّل يدويًا). false
-  /// (الافتراضي) = تقارير فقط (`code_injection`). التعريفات وlibmpv وWARP ممكن
-  /// يحجزوا RWX بشكل شرعي، فالمقياس هو النمو عن أول فحص مش العدد المطلق.
-  static const bool execMemoryEnforced = false;
-
-  /// النمو (عدد مناطق RWX زيادة عن أول فحص) اللي بعده نعتبره مشبوه.
+  /// 🔒 [٣] نمو مناطق ذاكرة RWX الخاصة (كود محقون/محمّل يدويًا): التعريفات
+  /// وlibmpv وWARP ممكن يحجزوا RWX بشكل شرعي، فالمقياس هو النمو عن أول فحص مش
+  /// العدد المطلق. النمو (عدد مناطق RWX زيادة عن أول فحص) اللي بعده نعتبره
+  /// مشبوه. (التفعيل والحجب من لوحة التحكم: code_injection.)
   static const int rwxGrowthThreshold = 8;
 
   /// 🔒 [٦] إعادة فحص سلامة الملفات (حجم/وقت + hash للمتغيّر) قبل العمليات دي.
@@ -107,16 +67,7 @@ class SecurityPolicy {
   static const Set<String> highConfidenceToolOps = <String>{'video_url'};
 
   // ── حماية صوت المحاضرة ───────────────────────────────────────────────────
-  /// true = الصوت بيطلع بـ WASAPI Exclusive، فتسجيل الـ loopback العادي
-  /// (OBS / Audacity) ما يلتقطهوش.
-  static const bool exclusiveAudio = true;
-
-  /// false = لو الجهاز رفض الوضع الحصري: شغّل بالوضع العادي (قابل للتسجيل)
-  /// وابعت تقرير. true = امنع التشغيل واعرض رسالة للطالب.
-  static const bool requireExclusiveAudio = false;
-
-  /// true = امنع التشغيل لو جهاز الصوت الافتراضي كارت وهمي من القايمة دي.
-  static const bool blockVirtualAudioDevices = true;
+  /// أسماء أجهزة الصوت الوهمية اللي بتتمنع (التفعيل من لوحة التحكم: virtual_audio).
   static const List<String> virtualAudioMarkers = <String>[
     'vb-audio',
     'voicemeeter',
@@ -131,14 +82,12 @@ class SecurityPolicy {
   /// (false) قبل النسخة النهائية.
   static const bool verboseLog = true;
 
-  /// ملخّص القيم الحالية للوج.
+  /// ملخّص القيم الحالية للوج (الأرقام والعتبات بس — مفاتيح التفعيل والتقارير
+  /// بتتسجّل من SecurityConfig.describe()).
   static String describe() =>
-      'reportOnly=$reportOnly strongDelay=$strongDelayMinSec-${strongDelayMaxSec}s '
-      'weakWindow=$weakWindowHits/${weakWindowMinutes}min weakEnforced=$weakSignalsEnforced '
+      'strongDelay=$strongDelayMinSec-${strongDelayMaxSec}s '
+      'weakWindow=$weakWindowHits/${weakWindowMinutes}min '
       'weakDelay=$weakDelayMinSec-${weakDelayMaxSec}s '
-      'checkFailure(threshold=$checkFailureThreshold,enforced=$checkFailureEnforced) '
-      'nativeVmEnforced=$nativeVmEnforced sendDeviceFingerprint=$sendDeviceFingerprint '
-      'proxyPidEnforced=$proxyPidEnforced proxyTls=$proxyTls '
-      'sticky=$stickyStrongBlock hookEnforced=$apiHookEnforced '
-      'execMemEnforced=$execMemoryEnforced rwxGrowth=$rwxGrowthThreshold';
+      'checkFailureThreshold=$checkFailureThreshold '
+      'sticky=$stickyStrongBlock rwxGrowth=$rwxGrowthThreshold';
 }

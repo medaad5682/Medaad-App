@@ -1,0 +1,214 @@
+// 🛡️ إعدادات فحوصات الأمان القابلة للتحكم من لوحة السوبر أدمن (صفحة «فحوصات
+// أمان Windows») من غير تحديث للتطبيق.
+//
+// الترتيب (أي مستوى يفشل ننزل للي تحته، ولا شيء هنا يرمي استثناء):
+//   1) آخر رد ناجح من السيرفر (/api/windows/public/get-security-config)
+//   2) الافتراضي المدمج [_defaults]: كل الفحوصات مفعّلة وتقاريرها شغّالة
+//      (الاستثناء الوحيد: «منع التشغيل لو الجهاز رفض الوضع الحصري» مقفول).
+//
+// 🔒 عمدًا مفيش كاش محلي على الديسك: ملف قابل للتعديل على جهاز الطالب كان
+// هيبقى أسهل طريقة لتعطيل الفحوصات. لو السيرفر مردّش في أول فتحة، الافتراضي
+// (كله مفعّل) هو اللي بيشتغل، وبعدين التحديث الدوري بيصلّحها لما السيرفر يرد.
+//
+// كل فحص له مفتاحين مستقلين:
+//   enabled → true: الفحص شغّال ويحجب لو اكتشف. false: ما بيحجبش.
+//   report  → true: بيبعت تقرير عند الاكتشاف.
+//   enabled=✗ + report=✓ = «مراقبة فقط» (الفحص بيشتغل ويبلّغ من غير حجب).
+//   enabled=✗ + report=✗ = الفحص مبيتنفّذش أصلًا.
+// ومفتاحين عامين: reportOnly (لا حجب إطلاقًا) و reportsEnabled (لا تقارير إطلاقًا).
+//
+// ⚠️ الـ ids لازم تطابق lib/content/windowsSecurityConfigHelper.js في الباك إند.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../constants/api_constants.dart';
+import '../api_client.dart';
+import 'security_log.dart';
+
+class SecurityConfig {
+  SecurityConfig._();
+  static final SecurityConfig instance = SecurityConfig._();
+
+  static const Duration _requestTimeout = Duration(seconds: 5);
+
+  /// أقصى انتظار للجلب الأول قبل ما الفحوصات تكمّل بالافتراضي.
+  static const Duration _firstLoadMaxWait = Duration(seconds: 6);
+
+  /// تحديث دوري أثناء التشغيل (عشان أي تعديل من اللوحة يوصل من غير إعادة فتح).
+  static const Duration _refreshEvery = Duration(minutes: 15);
+
+  /// الافتراضي المدمج: (enabled, report). لازم يطابق defaults في الباك إند.
+  static const Map<String, (bool, bool)> _defaults = <String, (bool, bool)>{
+    'vm_dart': (true, true),
+    'vm_native': (true, true),
+    'debugger': (true, true),
+    'frida': (true, true),
+    'untrusted_module': (true, true),
+    'api_hook': (true, true),
+    'code_injection': (true, true),
+    'check_failure': (true, true),
+    'capture_protection': (true, true),
+    'known_tool': (true, true),
+    'known_tool_hc': (true, true),
+    'integrity_recheck': (true, true),
+    'virtual_audio': (true, true),
+    'exclusive_audio': (true, true),
+    // الاستثناء الوحيد من «كله مفعّل»: منع التشغيل عند رفض الوضع الحصري.
+    'exclusive_audio_required': (false, false),
+    'focus_guard': (true, false),
+    'proxy_pid': (true, true),
+    'proxy_tls': (true, false),
+    'device_fingerprint': (true, false),
+  };
+
+  Map<String, bool> _enabled = <String, bool>{
+    for (final e in _defaults.entries) e.key: e.value.$1,
+  };
+  Map<String, bool> _report = <String, bool>{
+    for (final e in _defaults.entries) e.key: e.value.$2,
+  };
+  bool _reportOnly = false;
+  bool _reportsEnabled = true;
+  int _version = -1;
+  bool _loadedFromServer = false;
+
+  /// بيزيد كل ما الإعدادات الفعّالة تتغيّر فعلًا (SecurityMonitor بيسمعه عشان
+  /// يفك الحجب اللاصق لو الفحص اتقفل).
+  final ValueNotifier<int> changes = ValueNotifier<int>(0);
+
+  final Completer<void> _firstLoad = Completer<void>();
+  Future<void>? _inflight;
+  Timer? _timer;
+  bool _started = false;
+
+  // ── القراءة ──────────────────────────────────────────────────────────────
+
+  /// الفحص مفعّل (يحجب)؟ — الـ id غير المعروف = مفعّل (الافتراضي الآمن).
+  bool enabled(String id) => _enabled[id] ?? true;
+
+  /// التقارير شغّالة للفحص ده (مع المفتاح العام)؟
+  bool reports(String id) => _reportsEnabled && (_report[id] ?? true);
+
+  /// المفتاح العام للتقارير (للأحداث اللي مش تابعة لفحص معيّن).
+  bool get reportsEnabled => _reportsEnabled;
+
+  /// الوضع الشامل «بدون حجب».
+  bool get reportOnly => _reportOnly;
+
+  /// هل الفحص ده بيحجب فعلًا (مفعّل + مفيش وضع مراقبة شامل)؟
+  bool enforce(String id) => enabled(id) && !_reportOnly;
+
+  /// هل الفحص بيتنفّذ أصلًا (للحجب أو للمراقبة)؟ false = متوقف تمامًا.
+  bool runs(String id) => enabled(id) || reports(id);
+
+  /// تخلص بعد أول محاولة جلب (نجحت أو فشلت أو انتهت مهلتها). مفيش انتظار أكتر
+  /// من [_firstLoadMaxWait] أبدًا. بتبدأ الجلب لو لسه ما بدأش.
+  Future<void> get ready {
+    start();
+    return _firstLoad.future.timeout(_firstLoadMaxWait, onTimeout: () {});
+  }
+
+  // ── الجلب ────────────────────────────────────────────────────────────────
+
+  /// بيبدأ الجلب الأول فورًا + التحديث الدوري. آمن للاستدعاء أكتر من مرة.
+  void start() {
+    if (_started) return;
+    _started = true;
+    unawaited(refresh());
+    _timer = Timer.periodic(_refreshEvery, (_) => unawaited(refresh()));
+  }
+
+  /// يجيب الإعدادات من السيرفر. لا يرمي أبدًا. نداء واحد في المرة.
+  Future<void> refresh() {
+    final running = _inflight;
+    if (running != null) return running;
+    final f = _fetch().whenComplete(() => _inflight = null);
+    _inflight = f;
+    return f;
+  }
+
+  Future<void> _fetch() async {
+    try {
+      final response = await ApiClient.bare
+          .get(
+            '${ApiConstants.apiUrl}/public/get-security-config',
+            queryParameters: {'t': DateTime.now().millisecondsSinceEpoch},
+            options: Options(
+              sendTimeout: _requestTimeout,
+              receiveTimeout: _requestTimeout,
+            ),
+          )
+          .timeout(_requestTimeout);
+
+      dynamic data = response.data;
+      if (data is String) data = jsonDecode(data);
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
+        _apply(data);
+      } else {
+        SecurityLog.write('config',
+            'fetch rejected status=${response.statusCode} -> keeping ${_loadedFromServer ? 'last server config' : 'built-in defaults'}');
+      }
+    } catch (e) {
+      SecurityLog.write('config',
+          'fetch failed ($e) -> keeping ${_loadedFromServer ? 'last server config' : 'built-in defaults'}');
+    } finally {
+      if (!_firstLoad.isCompleted) _firstLoad.complete();
+    }
+  }
+
+  void _apply(Map data) {
+    final checks = data['checks'];
+    final en = <String, bool>{};
+    final rp = <String, bool>{};
+    for (final entry in _defaults.entries) {
+      final c = checks is Map ? checks[entry.key] : null;
+      final e = c is Map ? c['enabled'] : null;
+      final r = c is Map ? c['report'] : null;
+      en[entry.key] = e is bool ? e : entry.value.$1;
+      rp[entry.key] = r is bool ? r : entry.value.$2;
+    }
+    final reportOnly = data['report_only'] == true;
+    final reportsEnabled = data['reports_enabled'] != false;
+    final v = data['version'];
+    final version = v is num ? v.toInt() : 0;
+
+    final changed = !_loadedFromServer ||
+        reportOnly != _reportOnly ||
+        reportsEnabled != _reportsEnabled ||
+        !mapEquals(en, _enabled) ||
+        !mapEquals(rp, _report);
+
+    _enabled = en;
+    _report = rp;
+    _reportOnly = reportOnly;
+    _reportsEnabled = reportsEnabled;
+    _version = version;
+    _loadedFromServer = true;
+
+    SecurityLog.write('config', 'loaded ${describe()}');
+    if (changed) changes.value++;
+  }
+
+  // ── للوج ─────────────────────────────────────────────────────────────────
+
+  /// ملخّص الإعدادات الفعّالة (بس اللي مختلف عن الافتراضي، عشان اللوج يفضل قصير).
+  String describe() {
+    final enabledDiff = <String>[];
+    final reportDiff = <String>[];
+    for (final entry in _defaults.entries) {
+      final id = entry.key;
+      final en = _enabled[id] ?? true;
+      final rp = _report[id] ?? true;
+      if (en != entry.value.$1) enabledDiff.add('$id=$en');
+      if (rp != entry.value.$2) reportDiff.add('$id=$rp');
+    }
+    return 'source=${_loadedFromServer ? 'server' : 'defaults'} version=$_version '
+        'reportOnly=$_reportOnly reportsEnabled=$_reportsEnabled '
+        'enabledDiff=[${enabledDiff.join(',')}] reportDiff=[${reportDiff.join(',')}]';
+  }
+}

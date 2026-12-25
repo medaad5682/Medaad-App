@@ -10,6 +10,7 @@
 library;
 
 import '../crash_reporter.dart';
+import 'security_config.dart';
 import 'security_log.dart';
 
 class SecurityReporter {
@@ -20,12 +21,24 @@ class SecurityReporter {
   /// [event] اسم قصير ثابت (مثال: `known_tool`, `untrusted_module`).
   /// [detail] اسم الأداة/الملف فقط — بدون مسارات كاملة (فيها اسم المستخدم).
   /// [enforced] false = الحدث اتسجّل بس (وضع تقارير فقط) ومحدّش اتحظر بسببه.
+  /// [checkId] الفحص التابع له الحدث (من لوحة التحكم): لو التقارير مقفولة له، أو
+  /// المفتاح العام للتقارير مقفول، مفيش بلاغ بيتبعت. بدون checkId = المفتاح
+  /// العام بس.
   static void report(
     String event, {
     String? detail,
     bool enforced = true,
+    String? checkId,
   }) {
     try {
+      final cfg = SecurityConfig.instance;
+      final allowed =
+          checkId == null ? cfg.reportsEnabled : cfg.reports(checkId);
+      if (!allowed) {
+        SecurityLog.write('report',
+            'suppressed by server config event=$event check=${checkId ?? '-'}');
+        return;
+      }
       final safeDetail = detail == null ? null : sanitize(detail);
       final key = '$event|${safeDetail ?? ''}|$enforced';
       final firstTime = _sent.add(key);

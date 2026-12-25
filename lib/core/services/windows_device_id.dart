@@ -5,8 +5,8 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'windows_security/native_security.dart';
+import 'windows_security/security_config.dart';
 import 'windows_security/security_log.dart';
-import 'windows_security/security_policy.dart';
 import 'windows_security/win32_bindings.dart';
 
 /// معرّف الجهاز لنسخة Windows (القيمة اللي بتتبعت مع تسجيل الدخول وبتتربط
@@ -127,8 +127,9 @@ class WindowsDeviceId {
       // الجهاز الحالي (`win_...`) ما اتغيّرش خالص — دي بيانات إضافية بس، عشان
       // السيرفر يبدأ يجمّعها ويقارن (مثلاً "2 من 3 عناصر متطابقين") قبل أي
       // ترحيل. لو السيرفر بيرفض مفتاح غير معروف في deviceInfo، اقفلها من
-      // SecurityPolicy.sendDeviceFingerprint.
-      if (SecurityPolicy.sendDeviceFingerprint) {
+      // لوحة التحكم (device_fingerprint).
+      await SecurityConfig.instance.ready;
+      if (SecurityConfig.instance.enabled('device_fingerprint')) {
         try {
           final fp = await NativeSecurity.hardwareFingerprint();
           if (fp != null && fp.composite != null) out['device_fp'] = fp.toJson();

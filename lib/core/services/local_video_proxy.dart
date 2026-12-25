@@ -36,8 +36,8 @@ import 'dart:math';
 
 import 'api_client.dart';
 import 'windows_security/loopback_tls.dart';
+import 'windows_security/security_config.dart';
 import 'windows_security/security_log.dart';
-import 'windows_security/security_policy.dart';
 import 'windows_security/security_reporter.dart';
 import 'windows_security/win32_bindings.dart';
 
@@ -75,7 +75,8 @@ class LocalVideoProxy {
       }
 
       var secure = false;
-      if (SecurityPolicy.proxyTls) {
+      await SecurityConfig.instance.ready;
+      if (SecurityConfig.instance.enabled('proxy_tls')) {
         try {
           server = await HttpServer.bindSecure(
               InternetAddress.loopbackIPv4, 0, LoopbackTls.serverContext());
@@ -140,6 +141,9 @@ class LocalVideoProxy {
   /// الفحص ما يوقفش فيديو طالب سليم. المرفوض فعلاً بس لو PID مختلف بوضوح.
   bool _callerIsThisProcess(HttpRequest request) {
     try {
+      final cfg = SecurityConfig.instance;
+      // 🛡️ مقفول تمامًا من لوحة التحكم (لا رفض ولا مراقبة): ماننفّذش الفحص.
+      if (!cfg.runs('proxy_pid')) return true;
       final info = request.connectionInfo;
       if (info == null) return true;
       final own = Win32Bindings.currentProcessId();
@@ -151,16 +155,18 @@ class LocalVideoProxy {
       if (pid == null) {
         SecurityLog.write('proxy',
             'caller PID lookup failed (port ${info.remotePort}->${info.localPort}) -> ALLOW (fail-open)');
-        SecurityReporter.report('proxy_caller_unknown', enforced: false);
+        SecurityReporter.report('proxy_caller_unknown',
+            enforced: false, checkId: 'proxy_pid');
         return true;
       }
       if (pid == own) return true;
+      final enforce = cfg.enforce('proxy_pid');
       SecurityLog.write('proxy',
-          'FOREIGN caller pid=$pid own=$own enforced=${SecurityPolicy.proxyPidEnforced} -> '
-          '${SecurityPolicy.proxyPidEnforced ? '403 DENY' : 'allow (report only)'}');
+          'FOREIGN caller pid=$pid own=$own enforced=$enforce -> '
+          '${enforce ? '403 DENY' : 'allow (report only)'}');
       SecurityReporter.report('proxy_foreign_caller',
-          detail: 'pid=$pid', enforced: SecurityPolicy.proxyPidEnforced);
-      return !SecurityPolicy.proxyPidEnforced;
+          detail: 'pid=$pid', enforced: enforce, checkId: 'proxy_pid');
+      return !enforce;
     } catch (e) {
       SecurityLog.write('proxy', 'caller check threw: $e -> ALLOW');
       return true;

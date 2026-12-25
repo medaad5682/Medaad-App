@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'native_security.dart';
+import 'security_config.dart';
 import 'security_error_codes.dart';
 import 'security_log.dart';
 import 'security_policy.dart';
@@ -29,11 +30,15 @@ import 'win32_bindings.dart';
 
 /// نتيجة اكتشاف واحد: السبب اللي بيظهر ككود، واسم الحدث/التفصيلة للتقارير.
 class _Detection {
-  const _Detection(this.reason, this.event, this.detail, {required this.strong});
+  const _Detection(this.reason, this.event, this.detail,
+      {required this.strong, required this.checkId});
   final SecurityBlockReason reason;
   final String event;
   final String? detail;
   final bool strong;
+
+  /// 🛡️ الفحص التابع له الاكتشاف في لوحة التحكم (security_config.dart).
+  final String checkId;
 }
 
 class SecurityMonitor {
@@ -100,10 +105,50 @@ class SecurityMonitor {
   /// (راجع [_scheduleNext] للتوقيت العشوائي).
   void start() {
     SecurityLog.write('monitor', 'start | ${SecurityPolicy.describe()}');
-    unawaited(_reportIntegrity());
-    unawaited(_reportHardening());
+    // 🛡️ إعدادات الفحوصات من السيرفر: الجلب بيبدأ هنا (لو ما بدأش أصلًا من
+    // main.dart)، والفحص الأول بيستنى نتيجته (بحد أقصى ثواني قليلة، وبعدها
+    // الافتراضي كله مفعّل). أي تغيّر لاحق في الإعدادات بيفك الحجب اللاصق للفحص
+    // اللي اتقفل ويعيد الفحص فورًا.
+    SecurityConfig.instance.changes.addListener(_onConfigChanged);
+    SecurityConfig.instance.start();
+    unawaited(() async {
+      await SecurityConfig.instance.ready;
+      SecurityLog.write('monitor', 'config ${SecurityConfig.instance.describe()}');
+      await _reportIntegrity();
+      await _reportHardening();
+    }());
     unawaited(_runChecks());
     _scheduleNext();
+  }
+
+  /// 🛡️ لما إعدادات الفحوصات تتغيّر من اللوحة: فك أي حجب (لاصق أو مجدول) تابع
+  /// لفحص بقى مقفول، وبعدين فحص فوري (الحجب غير اللاصق بيتشال لوحده لو الفحص
+  /// بقى نظيف).
+  void _onConfigChanged() {
+    final cfg = SecurityConfig.instance;
+    final sticky = _sticky;
+    if (sticky != null) {
+      final id = securityCheckIds[sticky];
+      if (id != null && !cfg.enforce(id)) {
+        SecurityLog.write('block',
+            'sticky released: check=$id is no longer enforced by server config');
+        _sticky = null;
+        if (blocked.value == sticky) blocked.value = null;
+      }
+    }
+    final pending = _pendingReason;
+    if (pending != null) {
+      final id = securityCheckIds[pending];
+      if (id != null && !cfg.enforce(id)) {
+        SecurityLog.write('block',
+            'pending block cancelled: check=$id is no longer enforced');
+        _pendingTimer?.cancel();
+        _pendingTimer = null;
+        _pendingStrong = false;
+        _pendingReason = null;
+      }
+    }
+    unawaited(_runChecks());
   }
 
   /// 🔒 [الجزء 2] Timer واحد يعيد جدولة نفسه بمدة عشوائية مختلفة كل مرة، بدل
@@ -117,8 +162,14 @@ class SecurityMonitor {
     });
   }
 
-  /// بيتنادى من زر "إعادة المحاولة" في شاشة الحظر.
-  Future<void> retry() => _runChecks();
+  /// بيتنادى من زر "إعادة المحاولة" في شاشة الحظر. بيجيب أحدث إعدادات
+  /// للفحوصات الأول (لو اتقفل الفحص اللي حاجبك من اللوحة، الحجب بيتفك هنا).
+  Future<void> retry() async {
+    try {
+      await SecurityConfig.instance.refresh();
+    } catch (_) {}
+    await _runChecks();
+  }
 
   /// 🔒 [المرحلة 1 - بند 2] فحص فوري قبل عملية حساسة. بيرجّع `true` لو مسموح
   /// تكمّل، و`false` لو لا (وقتها شاشة الحظر بتظهر لوحدها عبر [blocked]، فمش
@@ -130,6 +181,7 @@ class SecurityMonitor {
   /// الصحة الدوري (checkFailure).
   Future<bool> guard(String operation) async {
     try {
+      await SecurityConfig.instance.ready;
       // لو فحص دوري شغال حاليًا، استنى يخلص (عشان ما نشغّلش اتنين مع بعض).
       final running = _inflight;
       if (running != null) {
@@ -138,7 +190,8 @@ class SecurityMonitor {
         } catch (_) {}
       }
       // 🔒 [المرحلة 2 - ٦] إعادة فحص سلامة الملفات قبل العمليات الحساسة.
-      if (SecurityPolicy.integrityRecheckOps.contains(operation)) {
+      if (SecurityPolicy.integrityRecheckOps.contains(operation) &&
+          SecurityConfig.instance.runs('integrity_recheck')) {
         if (!await _recheckIntegrity(operation)) {
           SecurityLog.write('guard', 'op=$operation -> DENY (integrity recheck)');
           return false;
@@ -182,6 +235,9 @@ class SecurityMonitor {
   }
 
   Future<bool> _evaluateCore({String? sensitiveOperation}) async {
+    // 🛡️ مفيش فحص بيشتغل قبل ما إعدادات الفحوصات توصل (أو تنتهي مهلتها
+    // وتتحوّل للافتراضي)، عشان فحص مقفول من اللوحة ما يحجبش طالب في أول ثواني.
+    await SecurityConfig.instance.ready;
     final detection = await _scan(operation: sensitiveOperation);
 
     if (detection == null) {
@@ -219,8 +275,7 @@ class SecurityMonitor {
       // 🔒 [المرحلة 2 - ٤] في عملية حساسة: لو إشارة ضعيفة اتكرّرت كفاية خلال
       // النافذة (حتى لو الأداة اتقفلت قبل الفحص ده) نمنع العملية.
       if (sensitiveOperation != null &&
-          SecurityPolicy.weakSignalsEnforced &&
-          !SecurityPolicy.reportOnly) {
+          SecurityConfig.instance.enforce('known_tool')) {
         final weak = _recentWeakReason();
         if (weak != null) {
           SecurityLog.write('scan',
@@ -238,29 +293,30 @@ class SecurityMonitor {
         'scan',
         'DETECTED event=${detection.event} reason=${detection.reason.name} '
         'code=${securityErrorCodes[detection.reason]} strong=${detection.strong} '
-        'detail=${detection.detail ?? '-'}'
+        'check=${detection.checkId} detail=${detection.detail ?? '-'}'
         '${immediate ? ' op=$sensitiveOperation' : ''}');
 
     if (!detection.strong) {
       final n = _recordWeakHit(detection.reason);
       // أول ظهور: تسجيل بس (enforced=false) — عشان تشوف الـ false positives.
       SecurityReporter.report(detection.event,
-          detail: detection.detail, enforced: false);
+          detail: detection.detail,
+          enforced: false,
+          checkId: detection.checkId);
       SecurityLog.write('scan',
           'weak signal ${detection.reason.name} hits=$n/${SecurityPolicy.weakWindowHits} in ${SecurityPolicy.weakWindowMinutes}min');
       if (n < SecurityPolicy.weakWindowHits) return true;
-      if (!SecurityPolicy.weakSignalsEnforced || SecurityPolicy.reportOnly) {
-        SecurityLog.write('scan', 'weak signal confirmed but NOT enforced (policy) -> allow');
+      if (!SecurityConfig.instance.enforce(detection.checkId)) {
+        SecurityLog.write('scan',
+            'weak signal confirmed but NOT enforced (server config) -> allow');
         return true;
       }
-    } else if (SecurityPolicy.reportOnly) {
-      SecurityLog.write('scan', 'strong signal but reportOnly=true -> allow');
-      SecurityReporter.report(detection.event,
-          detail: detection.detail, enforced: false);
-      return true;
     }
+    // (الإشارات القوية هنا جاية من _scan بعد ما اتأكدنا إن فحصها مفعّل
+    // ومفيش وضع مراقبة شامل — راجع [_gate].)
 
-    SecurityReporter.report(detection.event, detail: detection.detail);
+    SecurityReporter.report(detection.event,
+        detail: detection.detail, checkId: detection.checkId);
     if (immediate) {
       _applyBlock(detection.reason);
     } else {
@@ -296,8 +352,10 @@ class SecurityMonitor {
   }
 
   void _applyBlock(SecurityBlockReason reason) {
-    if (SecurityPolicy.reportOnly) {
-      SecurityLog.write('block', 'skipped (reportOnly) reason=${reason.name}');
+    final checkId = securityCheckIds[reason];
+    if (checkId != null && !SecurityConfig.instance.enforce(checkId)) {
+      SecurityLog.write('block',
+          'skipped (check=$checkId not enforced by server config) reason=${reason.name}');
       return;
     }
     SecurityLog.write('block',
@@ -350,11 +408,11 @@ class SecurityMonitor {
     }
     if (!r.failed) return true;
     final detail = r.detail.isEmpty ? r.reason : '${r.reason}: ${r.detail}';
-    final enforce = r.enforced && !SecurityPolicy.reportOnly;
+    final enforce = r.enforced && SecurityConfig.instance.enforce('integrity_recheck');
     SecurityLog.write('integrity',
         'recheck FAILED op=$operation $detail enforced=$enforce');
     SecurityReporter.report('integrity_recheck_failed',
-        detail: detail, enforced: enforce);
+        detail: detail, enforced: enforce, checkId: 'integrity_recheck');
     if (!enforce) return true;
     _applyBlock(SecurityBlockReason.integrityFailed);
     return false;
@@ -362,8 +420,22 @@ class SecurityMonitor {
 
   // ── الفحوصات ─────────────────────────────────────────────────────────────
 
+  /// 🛡️ بيطبّق إعداد الفحص على اكتشاف: لو الفحص بيحجب (مفعّل ومفيش وضع مراقبة
+  /// شامل) بيرجّع الاكتشاف عشان يتحجب. غير كده (مراقبة فقط) بيبلّغ لو تقارير
+  /// الفحص شغّالة وبيرجّع null (والفحص التالي يكمّل عادي).
+  _Detection? _gate(_Detection d) {
+    if (SecurityConfig.instance.enforce(d.checkId)) return d;
+    SecurityReporter.report(d.event,
+        detail: d.detail, enforced: false, checkId: d.checkId);
+    SecurityLog.write('scan',
+        'monitor-only check=${d.checkId} event=${d.event} detail=${d.detail ?? '-'} (not enforced)');
+    return null;
+  }
+
   /// بيشغّل كل الفحوصات بالترتيب (قوية ثم ضعيفة) ويرجّع أول اكتشاف، أو null.
+  /// كل فحص بيتنفّذ بس لو مفعّل أو تقاريره شغّالة (SecurityConfig.runs).
   Future<_Detection?> _scan({String? operation}) async {
+    final cfg = SecurityConfig.instance;
     var debuggerCheckThrew = false;
 
     // 🔒 [المرحلة 2 - بند 7] فحوصات native من الـ runner (C++): debugger +
@@ -378,90 +450,106 @@ class SecurityMonitor {
     }
 
     // ── قوية ──
-    try {
-      final vm = await VmFingerprint.detectedSignal();
-      if (vm != null) {
-        return _Detection(SecurityBlockReason.virtualMachine, 'vm', vm,
-            strong: true);
-      }
-    } catch (_) {}
+    if (cfg.runs('vm_dart')) {
+      try {
+        final vm = await VmFingerprint.detectedSignal();
+        if (vm != null) {
+          final d = _gate(_Detection(SecurityBlockReason.virtualMachine, 'vm', vm,
+              strong: true, checkId: 'vm_dart'));
+          if (d != null) return d;
+        }
+      } catch (_) {}
+    }
 
     // 🔒 [المرحلة 2 - بند 9] إشارات VM native (CPUID + كروت الشاشة).
-    if (native != null && native.vmSignal.isNotEmpty) {
-      if (SecurityPolicy.nativeVmEnforced) {
-        return _Detection(
-            SecurityBlockReason.virtualMachine, 'vm', native.vmSignal,
-            strong: true);
-      }
-      SecurityReporter.report('vm', detail: native.vmSignal, enforced: false);
+    if (native != null && native.vmSignal.isNotEmpty && cfg.runs('vm_native')) {
+      final d = _gate(_Detection(
+          SecurityBlockReason.virtualMachineNative, 'vm', native.vmSignal,
+          strong: true, checkId: 'vm_native'));
+      if (d != null) return d;
     }
 
-    if (native != null && native.debugger) {
-      return _Detection(SecurityBlockReason.debugger, 'debugger',
-          'native:${native.debuggerSignal}',
-          strong: true);
-    }
-    try {
-      if (TamperGuard.isDebuggerAttached()) {
-        return const _Detection(
-            SecurityBlockReason.debugger, 'debugger', 'dart', strong: true);
+    if (cfg.runs('debugger')) {
+      if (native != null && native.debugger) {
+        final d = _gate(_Detection(SecurityBlockReason.debugger, 'debugger',
+            'native:${native.debuggerSignal}',
+            strong: true, checkId: 'debugger'));
+        if (d != null) return d;
       }
-    } catch (_) {
-      debuggerCheckThrew = true;
+      try {
+        if (TamperGuard.isDebuggerAttached()) {
+          final d = _gate(const _Detection(
+              SecurityBlockReason.debugger, 'debugger', 'dart',
+              strong: true, checkId: 'debugger'));
+          if (d != null) return d;
+        }
+      } catch (_) {
+        debuggerCheckThrew = true;
+      }
     }
 
-    if (native != null && native.frida) {
-      return _Detection(SecurityBlockReason.instrumentation,
-          'instrumentation', 'module:${native.fridaModule}',
-          strong: true);
-    }
-    try {
-      // (الفحص ده بيدوّر على موديولات frida + منفذ 27042؛ الموديولات متغطّية
-      // native فوق، فبيفضل هنا أساسًا لفحص المنفذ.)
-      if (await TamperGuard.isFridaDetected()) {
-        return const _Detection(
-            SecurityBlockReason.instrumentation, 'instrumentation', 'dart',
-            strong: true);
+    if (cfg.runs('frida')) {
+      if (native != null && native.frida) {
+        final d = _gate(_Detection(SecurityBlockReason.instrumentation,
+            'instrumentation', 'module:${native.fridaModule}',
+            strong: true, checkId: 'frida'));
+        if (d != null) return d;
       }
-    } catch (_) {}
+      try {
+        // (الفحص ده بيدوّر على موديولات frida + منفذ 27042؛ الموديولات متغطّية
+        // native فوق، فبيفضل هنا أساسًا لفحص المنفذ.)
+        if (await TamperGuard.isFridaDetected()) {
+          final d = _gate(const _Detection(
+              SecurityBlockReason.instrumentation, 'instrumentation', 'dart',
+              strong: true, checkId: 'frida'));
+          if (d != null) return d;
+        }
+      } catch (_) {}
+    }
 
     // 🔒 [الجزء 2] بترجّع (اسم، مسار) أول DLL غير موثوق، أو null لو مفيش.
     // بنبلّغ بالاسم + المسار بعد إزالة اسم مستخدم ويندوز منه
     // ([SecurityReporter.sanitize])، عشان لو طلع false positive كتير يبان أنهي
     // DLL بالظبط وتضيفه لقايمة الاستثناءات في TamperGuard بدل ما تتخمّن.
-    if (native != null) {
-      if (native.untrustedName.isNotEmpty) {
-        return _Detection(SecurityBlockReason.untrustedModule,
-            'untrusted_module', '${native.untrustedName} @ ${native.untrustedPath}',
-            strong: true);
-      }
-    } else {
-      try {
-        final untrusted = TamperGuard.hasUntrustedModule();
-        if (untrusted != null) {
-          return _Detection(SecurityBlockReason.untrustedModule,
-              'untrusted_module', '${untrusted.$1} @ ${untrusted.$2}',
-              strong: true);
+    if (cfg.runs('untrusted_module')) {
+      if (native != null) {
+        if (native.untrustedName.isNotEmpty) {
+          final d = _gate(_Detection(
+              SecurityBlockReason.untrustedModule,
+              'untrusted_module',
+              '${native.untrustedName} @ ${native.untrustedPath}',
+              strong: true,
+              checkId: 'untrusted_module'));
+          if (d != null) return d;
         }
-      } catch (_) {}
-    }
-
-    // 🔒 [المرحلة 2 - ٢] hook على دوال الأمان (تقارير فقط لحد
-    // SecurityPolicy.apiHookEnforced).
-    if (native != null && native.hookSignal.isNotEmpty) {
-      if (SecurityPolicy.apiHookEnforced) {
-        return _Detection(
-            SecurityBlockReason.apiHook, 'api_hook', native.hookSignal,
-            strong: true);
+      } else {
+        try {
+          final untrusted = TamperGuard.hasUntrustedModule();
+          if (untrusted != null) {
+            final d = _gate(_Detection(
+                SecurityBlockReason.untrustedModule,
+                'untrusted_module',
+                '${untrusted.$1} @ ${untrusted.$2}',
+                strong: true,
+                checkId: 'untrusted_module'));
+            if (d != null) return d;
+          }
+        } catch (_) {}
       }
-      SecurityReporter.report('api_hook',
-          detail: native.hookSignal, enforced: false);
     }
 
-    // 🔒 [المرحلة 2 - ٣] نمو مناطق RWX الخاصة عن أول فحص (تقارير فقط لحد
-    // SecurityPolicy.execMemoryEnforced). التفاصيل الدقيقة في اللوج بس؛ التقرير
-    // بيتبعت بحزمة (bucket) عشان ما نبعتش بلاغ جديد مع كل تغيّر رقم.
-    if (native != null) {
+    // 🔒 [المرحلة 2 - ٢] hook على دوال الأمان.
+    if (native != null && native.hookSignal.isNotEmpty && cfg.runs('api_hook')) {
+      final d = _gate(_Detection(
+          SecurityBlockReason.apiHook, 'api_hook', native.hookSignal,
+          strong: true, checkId: 'api_hook'));
+      if (d != null) return d;
+    }
+
+    // 🔒 [المرحلة 2 - ٣] نمو مناطق RWX الخاصة عن أول فحص. التفاصيل الدقيقة في
+    // اللوج بس؛ التقرير بيتبعت بحزمة (bucket) عشان ما نبعتش بلاغ جديد مع كل
+    // تغيّر رقم.
+    if (native != null && cfg.runs('code_injection')) {
       final base = _execBaselineRwx ??= native.rwxPrivate;
       final growth = native.rwxPrivate - base;
       final step = SecurityPolicy.rwxGrowthThreshold;
@@ -469,71 +557,80 @@ class SecurityMonitor {
         final bucket = (growth ~/ step) * step;
         SecurityLog.write('xmem',
             'rwx growth=$growth base=$base now=${native.rwxPrivate} kb=${native.rwxPrivateKb} exec=${native.execPrivate}');
-        if (SecurityPolicy.execMemoryEnforced) {
-          return _Detection(SecurityBlockReason.codeInjection,
-              'code_injection', 'rwx_growth>=$bucket',
-              strong: true);
-        }
-        SecurityReporter.report('code_injection',
-            detail: 'rwx_growth>=$bucket', enforced: false);
+        final d = _gate(_Detection(SecurityBlockReason.codeInjection,
+            'code_injection', 'rwx_growth>=$bucket',
+            strong: true, checkId: 'code_injection'));
+        if (d != null) return d;
       }
     }
 
     // 🔒 [بند 3] فحص صحة الفحوصات: عملية حقيقية ليها دايمًا موديولات محمّلة
     // (على الأقل الـ exe و ntdll). لو القايمة رجعت فاضية بشكل متكرر، يبقى حد
     // بيعطّل/يعمل hook على الفحص نفسه.
-    if (_checkHealthTripped(debuggerCheckThrew,
-        nativeModuleCount: native?.moduleCount)) {
-      return const _Detection(
-          SecurityBlockReason.checkFailure, 'check_failure', null,
-          strong: true);
+    if (cfg.runs('check_failure') &&
+        _checkHealthTripped(debuggerCheckThrew,
+            nativeModuleCount: native?.moduleCount)) {
+      final d = _gate(_Detection(SecurityBlockReason.checkFailure,
+          'check_failure', 'streak=$_checkFailStreak',
+          strong: true, checkId: 'check_failure'));
+      if (d != null) return d;
     }
 
     // 🔒 [الجزء 1] التأكد إن حماية منع التسجيل لسه شغالة (وإعادة تطبيقها لو
     // اتشالت). null = مفيش حكم → fail-open زي باقي الفحوصات.
-    try {
-      final protected = Win32Bindings.verifyScreenCaptureProtection();
-      if (protected == false) {
-        _captureLostStreak++;
-        if (_captureLostStreak >= 2) {
-          return const _Detection(
-              SecurityBlockReason.captureProtectionLost,
-              'capture_protection_lost',
-              null,
-              strong: true);
+    if (cfg.runs('capture_protection')) {
+      try {
+        final protected = Win32Bindings.verifyScreenCaptureProtection();
+        if (protected == false) {
+          _captureLostStreak++;
+          if (_captureLostStreak >= 2) {
+            final d = _gate(const _Detection(
+                SecurityBlockReason.captureProtectionLost,
+                'capture_protection_lost',
+                null,
+                strong: true,
+                checkId: 'capture_protection'));
+            if (d != null) return d;
+          }
+        } else {
+          _captureLostStreak = 0;
         }
-      } else {
-        _captureLostStreak = 0;
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     // 🔒 [المرحلة 2 - ٧] أداة عالية الثقة (debugger/اعتراض) شغّالة وإحنا في عملية
     // حساسة: حجب فوري بالاسم، من غير ما نستنى تأكيد الإشارة الضعيفة.
     if (operation != null &&
-        SecurityPolicy.highConfidenceToolOps.contains(operation)) {
+        SecurityPolicy.highConfidenceToolOps.contains(operation) &&
+        cfg.runs('known_tool_hc')) {
       try {
         final hc = TamperGuard.detectHighConfidenceTool();
         if (hc != null) {
-          return _Detection(SecurityBlockReason.knownTool, 'known_tool_hc', hc,
-              strong: true);
+          final d = _gate(_Detection(SecurityBlockReason.knownToolHighConfidence,
+              'known_tool_hc', hc,
+              strong: true, checkId: 'known_tool_hc'));
+          if (d != null) return d;
         }
       } catch (_) {}
     }
 
     // ── ضعيفة ──
-    try {
-      final tool = TamperGuard.detectKnownTool();
-      if (tool != null) {
-        return _Detection(SecurityBlockReason.knownTool, 'known_tool', tool,
-            strong: false);
-      }
-    } catch (_) {}
+    // (الحجب/المراقبة للإشارة الضعيفة بيتقرّر في _evaluateCore بعد عدّ التكرار.)
+    if (cfg.runs('known_tool')) {
+      try {
+        final tool = TamperGuard.detectKnownTool();
+        if (tool != null) {
+          return _Detection(SecurityBlockReason.knownTool, 'known_tool', tool,
+              strong: false, checkId: 'known_tool');
+        }
+      } catch (_) {}
+    }
 
     return null;
   }
 
-  /// true لو التعطيل المشبوه اتأكد وكان مفعّل في السياسة. وفي كل الأحوال بيبلّغ
-  /// مرة لما العتبة تتعدّى (حتى في وضع التقارير فقط).
+  /// true لو التعطيل المشبوه اتأكد (وصلنا لعتبة الفشل المتتالي). الحجب/المراقبة/
+  /// التقرير بيتقرّروا بعدها حسب إعداد check_failure (راجع [_gate]).
   bool _checkHealthTripped(bool debuggerCheckThrew, {int? nativeModuleCount}) {
     var broken = debuggerCheckThrew;
     if (nativeModuleCount != null) {
@@ -556,12 +653,7 @@ class SecurityMonitor {
     SecurityLog.write('health',
         'checks broken streak=$_checkFailStreak/${SecurityPolicy.checkFailureThreshold} '
         '(debuggerCheckThrew=$debuggerCheckThrew nativeModules=$nativeModuleCount)');
-    if (_checkFailStreak < SecurityPolicy.checkFailureThreshold) return false;
-
-    SecurityReporter.report('check_failure',
-        detail: 'streak=$_checkFailStreak',
-        enforced: SecurityPolicy.checkFailureEnforced);
-    return SecurityPolicy.checkFailureEnforced;
+    return _checkFailStreak >= SecurityPolicy.checkFailureThreshold;
   }
 
   /// 🔒 [المرحلة 2 - بند 8] لو أي إعداد تحصين فشل في الـ runner (`fail:<كود>`)،

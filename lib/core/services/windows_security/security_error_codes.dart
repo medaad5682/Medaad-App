@@ -4,6 +4,9 @@ library;
 
 enum SecurityBlockReason {
   virtualMachine,
+  // 🔒 كشف الـ VM الـ native (CPUID + كارت الشاشة) — كود مستقل عن فحص SMBIOS
+  // عشان تعرف أنهي فحص حجب من الكود اللي الطالب بيبلّغ بيه.
+  virtualMachineNative,
   debugger,
   instrumentation,
   // 🔒 [الجزء 1] حماية منع التسجيل كانت شغالة وبعدين اتشالت من برّه.
@@ -11,18 +14,20 @@ enum SecurityBlockReason {
   // 🔒 [الجزء 2] أداة تحليل/اعتراض معروفة شغّالة على الجهاز (بالاسم أو بعنوان
   // النافذة) — مش بالضرورة محقونة جوّه عمليتنا، بس موجودة على الجهاز.
   knownTool,
+  // 🔒 أداة "عالية الثقة" وقت طلب الفيديو (كود مستقل عن الإشارة الضعيفة).
+  knownToolHighConfidence,
   // 🔒 [الجزء 2] DLL اتحمّل جوّه عمليتنا من مكان غير موثوق (مش مجلد التطبيق
   // ولا مجلد ويندوز) — حقن كود، سواء Frida أو أي أداة تانية.
   untrustedModule,
   // 🔒 [المرحلة 1 - بند 3] فحوصات الأمان نفسها اتعطّلت بشكل مشبوه (مثلاً قايمة
   // موديولات العملية رجعت فاضية عدة مرات ورا بعض — عملية حقيقية عمرها ما
-  // بتبقى كده). بيتفعّل بس لو SecurityPolicy.checkFailureEnforced = true.
+  // بتبقى كده). بيتفعّل حسب إعداد check_failure من لوحة التحكم.
   checkFailure,
   // 🔒 [المرحلة 2 - ٢] hook على دالة أمان حساسة (NtQueryInformationProcess،
-  // SetWindowDisplayAffinity...). بيتفعّل بس لو SecurityPolicy.apiHookEnforced.
+  // SetWindowDisplayAffinity...). بيتفعّل حسب إعداد api_hook من لوحة التحكم.
   apiHook,
   // 🔒 [المرحلة 2 - ٣] نمو غير طبيعي في مناطق الذاكرة RWX الخاصة (كود محقون).
-  // بيتفعّل بس لو SecurityPolicy.execMemoryEnforced.
+  // بيتفعّل حسب إعداد code_injection من لوحة التحكم.
   codeInjection,
   // 🔒 [المرحلة 2 - ٦] ملف من ملفات التطبيق اتغيّر أو اتزرع جنبه DLL بعد التشغيل
   // (إعادة فحص السلامة قبل العمليات الحساسة).
@@ -31,13 +36,32 @@ enum SecurityBlockReason {
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.virtualMachine: '0xE1A3',
+  SecurityBlockReason.virtualMachineNative: '0xE1A4',
   SecurityBlockReason.debugger: '0xE1A7',
   SecurityBlockReason.instrumentation: '0xE1AC',
   SecurityBlockReason.captureProtectionLost: '0xE1B2',
   SecurityBlockReason.knownTool: '0xE1B7',
+  SecurityBlockReason.knownToolHighConfidence: '0xE1B8',
   SecurityBlockReason.untrustedModule: '0xE1BC',
   SecurityBlockReason.checkFailure: '0xE1C1',
   SecurityBlockReason.apiHook: '0xE1C6',
   SecurityBlockReason.codeInjection: '0xE1CB',
   SecurityBlockReason.integrityFailed: '0xE1D0',
+};
+
+/// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
+/// (الـ ids مطابقة لصفحة «فحوصات أمان Windows» في الداشبورد.)
+const Map<SecurityBlockReason, String> securityCheckIds = {
+  SecurityBlockReason.virtualMachine: 'vm_dart',
+  SecurityBlockReason.virtualMachineNative: 'vm_native',
+  SecurityBlockReason.debugger: 'debugger',
+  SecurityBlockReason.instrumentation: 'frida',
+  SecurityBlockReason.captureProtectionLost: 'capture_protection',
+  SecurityBlockReason.knownTool: 'known_tool',
+  SecurityBlockReason.knownToolHighConfidence: 'known_tool_hc',
+  SecurityBlockReason.untrustedModule: 'untrusted_module',
+  SecurityBlockReason.checkFailure: 'check_failure',
+  SecurityBlockReason.apiHook: 'api_hook',
+  SecurityBlockReason.codeInjection: 'code_injection',
+  SecurityBlockReason.integrityFailed: 'integrity_recheck',
 };

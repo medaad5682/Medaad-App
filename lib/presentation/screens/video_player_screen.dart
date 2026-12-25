@@ -15,6 +15,7 @@ import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/local_video_proxy.dart'; // 🔒 [الجزء 3]
 import '../../core/services/windows_security/native_security.dart';
+import '../../core/services/windows_security/security_config.dart';
 import '../../core/services/windows_security/security_policy.dart';
 import '../../core/services/windows_security/security_reporter.dart';
 import '../../core/utils/windows_texts.dart';
@@ -145,8 +146,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _isDisposing = false;
   LocalVideoProxy? _videoProxy; // 🔒 [الجزء 3]
 
-  // 🔒 حماية الصوت (راجع SecurityPolicy).
-  bool _exclusiveAudio = SecurityPolicy.exclusiveAudio;
+  // 🔒 حماية الصوت: التفعيل من لوحة التحكم (exclusive_audio) — بيتحدد وقت تهيئة
+  // المشغّل بعد ما إعدادات السيرفر توصل (راجع _initializePlayerScreen).
+  bool _exclusiveAudio = false;
   Timer? _audioDeviceTimer;
 
   // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
@@ -274,6 +276,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           .setProperty('audio-desync-correction', 'yes');
 
       // 🔒 WASAPI فقط (من غير بدائل): أي بديل تلقائي بيكون وضع مشترك قابل للتسجيل.
+      await SecurityConfig.instance.ready;
+      _exclusiveAudio = SecurityConfig.instance.enabled('exclusive_audio');
       if (_exclusiveAudio) {
         await (_player.platform as dynamic).setProperty('ao', 'wasapi');
         await (_player.platform as dynamic)
@@ -559,13 +563,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   /// 🔒 false = الصوت رايح لكارت وهمي، فالتشغيل اتمنع.
   Future<bool> _checkAudioDevice() async {
-    if (!SecurityPolicy.blockVirtualAudioDevices) return true;
+    final cfg = SecurityConfig.instance;
+    // 🛡️ مقفول تمامًا من لوحة التحكم (لا حجب ولا مراقبة): ماننفّذش الفحص أصلًا.
+    if (!cfg.runs('virtual_audio')) return true;
     final name = (await NativeSecurity.defaultAudioOutput())?.toLowerCase();
     if (name == null ||
         !SecurityPolicy.virtualAudioMarkers.any(name.contains)) {
       return true;
     }
-    SecurityReporter.report('virtual_audio_device', detail: name);
+    final enforce = cfg.enforce('virtual_audio');
+    SecurityReporter.report('virtual_audio_device',
+        detail: name, enforced: enforce, checkId: 'virtual_audio');
+    if (!enforce) return true; // مراقبة فقط
     if (mounted && !_isDisposing) {
       _blockForAudio(WindowsTexts.virtualAudioDevice(context));
     }
@@ -586,9 +595,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// 🔒 الجهاز رفض فتح الصوت (غالبًا رفض الوضع الحصري).
   Future<void> _onAudioOutputFailed() async {
     if (!_exclusiveAudio || _isDisposing || !mounted) return;
+    final requireExclusive =
+        SecurityConfig.instance.enforce('exclusive_audio_required');
     SecurityReporter.report('audio_exclusive_failed',
-        enforced: SecurityPolicy.requireExclusiveAudio);
-    if (SecurityPolicy.requireExclusiveAudio) {
+        enforced: requireExclusive, checkId: 'exclusive_audio');
+    if (requireExclusive) {
       _blockForAudio(WindowsTexts.exclusiveAudioUnavailable(context));
       return;
     }

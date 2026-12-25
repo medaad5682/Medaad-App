@@ -11,6 +11,7 @@ import 'core/services/app_state.dart';
 import 'core/services/crash_reporter.dart';
 import 'core/services/platform_headers.dart';
 import 'core/services/storage_service.dart';
+import 'core/services/windows_security/security_config.dart';
 import 'core/services/windows_security/security_monitor.dart';
 import 'core/services/windows_security/security_policy.dart';
 import 'core/services/windows_security/focus_guard.dart'; // 🔒 [الجزء 5]
@@ -159,6 +160,17 @@ void main() async {
     };
     await PlatformHeaders.initFromNative();
     _startupLog('native secret length=${PlatformHeaders.appSecret.length}');
+    // 🛡️ إعدادات فحوصات الأمان من السيرفر (لوحة السوبر أدمن): بنسأل في كل فتحة،
+    // بالتوازي مع باقي التهيئة. الفحوصات بتستنى نتيجتها (بحد أقصى ثواني)،
+    // ولو السيرفر مردّش الافتراضي كله مفعّل.
+    SecurityConfig.instance.start();
+    // 🔓 رقم تشغيل البناء (بيتحط من الـ CI عبر --dart-define=BUILD_RUN=...) بيتبعت مع
+    // كل بلاغ كـ custom key، عشان تعرف أنهي symbols تستخدم لفك الـ stack بالظبط
+    // (workflow: Symbolize Stack Trace). فاضي لو البناء محلي.
+    const buildRun = String.fromEnvironment('BUILD_RUN');
+    if (buildRun.isNotEmpty) {
+      unawaited(CrashReporter.instance.setCustomKey('build_run', buildRun));
+    }
     if (PlatformHeaders.appSecret.isEmpty) {
       debugPrint('⚠️ APP_SECRET is empty (native channel returned nothing) '
           '— the server will reject every request.');

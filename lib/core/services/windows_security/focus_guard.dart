@@ -30,6 +30,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'security_config.dart';
 import 'win32_bindings.dart';
 
 class FocusGuard {
@@ -69,6 +70,14 @@ class FocusGuard {
     if (foreground == null) return; // مقدرناش نحدد — fail-open، من غير قفل.
 
     if (foreground) {
+      _lostAt = null;
+      if (warningVisible.value) warningVisible.value = false;
+      return;
+    }
+
+    // 🛡️ مقفول من لوحة التحكم (focus_guard) أو وضع المراقبة الشامل: مفيش تحذير
+    // ولا قفل.
+    if (!SecurityConfig.instance.enforce('focus_guard')) {
       _lostAt = null;
       if (warningVisible.value) warningVisible.value = false;
       return;
