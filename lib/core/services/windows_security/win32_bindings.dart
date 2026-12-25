@@ -308,6 +308,12 @@ typedef _GetMonitorInfoWDart = int Function(
 typedef _GetForegroundWindowNative = ffi.Pointer<ffi.Void> Function();
 typedef _GetForegroundWindowDart = ffi.Pointer<ffi.Void> Function();
 
+// 🚪 [زرار الإغلاق] PostMessageW(hwnd, WM_CLOSE, 0, 0)
+typedef _PostMessageWNative = ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>, ffi.Uint32, ffi.UintPtr, ffi.IntPtr);
+typedef _PostMessageWDart = int Function(
+    ffi.Pointer<ffi.Void>, int, int, int);
+
 /// غلاف صامت حول مكتبات Windows: لو التحميل نفسه فشل لأي سبب (بيئة غير
 /// متوقعة)، كل الدوال العامة هنا بترجع "فشل آمن" بدل ما تكسّر التطبيق.
 class Win32Bindings {
@@ -1172,6 +1178,26 @@ class Win32Bindings {
       return foreground.address == hwnd.address;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// 🚪 [زرار الإغلاق] بيبعت WM_CLOSE لنافذة التطبيق نفسها — نفس اللي Alt+F4
+  /// وزرار X العادي بيعملوه بالظبط، فالـ engine بيقفل بشكل نضيف (الـ runner
+  /// بيطلع من الـ message loop عند WM_DESTROY). ده أنضف من exit(0) اللي بيقتل
+  /// العملية فجأة. بيرجّع true لو الرسالة اتبعتت، false لو مقدرناش.
+  static bool requestCloseOwnWindow() {
+    final user32 = _u32;
+    if (user32 == null) return false;
+    try {
+      final hwnd = _findOwnWindow(user32);
+      if (hwnd == null) return false;
+      final postMessage = user32
+          .lookupFunction<_PostMessageWNative, _PostMessageWDart>(
+              'PostMessageW');
+      const wmClose = 0x0010;
+      return postMessage(hwnd, wmClose, 0, 0) != 0;
+    } catch (_) {
+      return false;
     }
   }
 
