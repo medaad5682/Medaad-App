@@ -71,6 +71,9 @@ class LocalVideoProxy {
   int _reqSeq = 0;
   int _errCount = 0;
   int _bytesServed = 0;
+
+  /// إجمالي البايتات اللي اتبعتت للمشغّل (لمعرفة هل التحميل لسه ماشي).
+  int get bytesServed => _bytesServed;
   Timer? _noRequestWatchdog;
   Timer? _summaryTimer;
   static const int _maxDetailedLines = 80; // أسطر النجاح التفصيلية؛ الأخطاء دايمًا بتتسجل.
