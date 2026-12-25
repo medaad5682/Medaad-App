@@ -5,6 +5,7 @@
 #include "integrity_check.h"
 #include "native_checks.h"
 #include "process_hardening.h"
+#include "remote_control_check.h"
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -117,6 +118,23 @@ void ZeroStringsIn(flutter::EncodableMap* m) {
   for (auto& kv : *m) {
     if (auto* s = std::get_if<std::string>(&kv.second)) ZeroString(s);
   }
+}
+
+bool MapBool(const flutter::EncodableMap& m, const char* key, bool fallback) {
+  auto it = m.find(flutter::EncodableValue(std::string(key)));
+  if (it == m.end()) return fallback;
+  if (const auto* b = std::get_if<bool>(&it->second)) return *b;
+  return fallback;
+}
+
+int MapInt(const flutter::EncodableMap& m, const char* key, int fallback) {
+  auto it = m.find(flutter::EncodableValue(std::string(key)));
+  if (it == m.end()) return fallback;
+  if (const auto* i = std::get_if<int32_t>(&it->second)) return *i;
+  if (const auto* l = std::get_if<int64_t>(&it->second)) {
+    return static_cast<int>(*l);
+  }
+  return fallback;
 }
 
 std::string MapString(const flutter::EncodableMap& m, const char* key) {
@@ -296,6 +314,33 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(static_cast<int32_t>(r.rwx_private_regions));
           map[flutter::EncodableValue("rwxPrivateKb")] =
               flutter::EncodableValue(static_cast<int32_t>(r.rwx_private_kb));
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "getRemoteControlStatus") {
+          // 🔒 كشف التحكم عن بُعد: جلسة Remote Desktop + الإدخال المحقون
+          // (راجع remote_control_check.h). الأرجومنت: {monitorInput: bool,
+          // windowMs: int}. monitorInput=false بيشيل مراقبة الإدخال (الفحص
+          // اتقفل من لوحة التحكم).
+          bool monitor_input = false;
+          int window_ms = 60000;
+          if (const auto* m =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            monitor_input = MapBool(*m, "monitorInput", false);
+            window_ms = MapInt(*m, "windowMs", 60000);
+          }
+          if (window_ms < 1000) window_ms = 1000;
+          if (window_ms > 600000) window_ms = 600000;
+          const RemoteControlStatus r = QueryRemoteControl(monitor_input, window_ms);
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("remoteSession")] =
+              flutter::EncodableValue(r.remote_session);
+          map[flutter::EncodableValue("sessionProtocol")] =
+              flutter::EncodableValue(r.session_protocol);
+          map[flutter::EncodableValue("inputMonitorActive")] =
+              flutter::EncodableValue(r.input_monitor_active);
+          map[flutter::EncodableValue("injectedRecent")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.injected_recent));
+          map[flutter::EncodableValue("injectedTotal")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.injected_total));
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "getHardwareFingerprint") {
           // 🔒 [المرحلة 2 - بند 10] SHA-256 مملّح لكل عنصر عتاد (مفيش قيم خام).

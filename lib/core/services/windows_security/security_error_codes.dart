@@ -32,6 +32,13 @@ enum SecurityBlockReason {
   // 🔒 [المرحلة 2 - ٦] ملف من ملفات التطبيق اتغيّر أو اتزرع جنبه DLL بعد التشغيل
   // (إعادة فحص السلامة قبل العمليات الحساسة).
   integrityFailed,
+  // 🔒 التطبيق شغّال جوّه جلسة Remote Desktop (RDP / Hyper-V Enhanced Session /
+  // Citrix). بيتفعّل حسب إعداد remote_session من لوحة التحكم.
+  remoteSession,
+  // 🔒 إدخال ماوس محقون (SendInput) متكرر وإحنا النافذة الأمامية — بصمة أدوات
+  // التحكم عن بُعد (AnyDesk / TeamViewer ...). إشارة ضعيفة: بتحجب بس لو اتكررت.
+  // بيتفعّل حسب إعداد remote_input من لوحة التحكم.
+  injectedInput,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -47,6 +54,8 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.apiHook: '0xE1C6',
   SecurityBlockReason.codeInjection: '0xE1CB',
   SecurityBlockReason.integrityFailed: '0xE1D0',
+  SecurityBlockReason.remoteSession: '0xE1D9',
+  SecurityBlockReason.injectedInput: '0xE1DE',
 };
 
 /// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
@@ -64,4 +73,6 @@ const Map<SecurityBlockReason, String> securityCheckIds = {
   SecurityBlockReason.apiHook: 'api_hook',
   SecurityBlockReason.codeInjection: 'code_injection',
   SecurityBlockReason.integrityFailed: 'integrity_recheck',
+  SecurityBlockReason.remoteSession: 'remote_session',
+  SecurityBlockReason.injectedInput: 'remote_input',
 };

@@ -37,6 +37,16 @@ class SecurityPolicy {
   static const int weakDelayMinSec = 20;
   static const int weakDelayMaxSec = 90;
 
+  // ── التحكم عن بُعد (الإدخال المحقون) ─────────────────────────────────────
+  /// نافذة عدّ الإدخال المحقون (ملّي ثانية) في الـ runner.
+  static const int injectedWindowMs = 60000;
+
+  /// عدد ضغطات/عجلة الماوس المحقونة (وإحنا النافذة الأمامية) خلال النافذة اللي
+  /// نعتبرها مشبوهة. كل فحص دوري يعدّ كإشارة ضعيفة واحدة، والحجب (لو الفحص مفعّل)
+  /// بيحتاج [weakWindowHits] إشارات خلال [weakWindowMinutes] دقايق، يعني الإدخال
+  /// المحقون لازم يستمر، مش مجرد ضغطتين عابرتين.
+  static const int injectedClicksThreshold = 6;
+
   // ── صحة الفحوصات نفسها (fail-closed للإشارات القوية) ─────────────────────
   /// عدد مرات الفشل المتتالية (فحص دوري كل مرة) اللي نعتبرها تعطيل مشبوه.
   static const int checkFailureThreshold = 5;
@@ -89,5 +99,6 @@ class SecurityPolicy {
       'weakWindow=$weakWindowHits/${weakWindowMinutes}min '
       'weakDelay=$weakDelayMinSec-${weakDelayMaxSec}s '
       'checkFailureThreshold=$checkFailureThreshold '
+      'injected=$injectedClicksThreshold/${injectedWindowMs ~/ 1000}s '
       'sticky=$stickyStrongBlock rwxGrowth=$rwxGrowthThreshold';
 }

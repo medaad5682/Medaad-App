@@ -60,6 +60,11 @@ class SecurityConfig {
     'exclusive_audio': (true, true),
     // الاستثناء الوحيد من «كله مفعّل»: منع التشغيل عند رفض الوضع الحصري.
     'exclusive_audio_required': (false, false),
+    // 🔒 جلسة Remote Desktop: إشارة قطعية، مفعّل افتراضيًا.
+    'remote_session': (true, true),
+    // 🔒 إدخال محقون: إشارة ضعيفة (ممكن تعريفات ماوس/touchpad شرعية تحقن إدخال)،
+    // فمراقبة فقط افتراضيًا (مفعّل ✗ + تقارير ✓) لحد ما تراجع التقارير وتفعّله.
+    'remote_input': (false, true),
     'focus_guard': (true, false),
     'proxy_pid': (true, true),
     'proxy_tls': (true, false),

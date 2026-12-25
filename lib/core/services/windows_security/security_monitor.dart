@@ -92,6 +92,11 @@ class SecurityMonitor {
   /// 🔒 [بند 3] كام فحص ورا بعض كانت فيه الفحوصات نفسها معطّلة.
   int _checkFailStreak = 0;
 
+  /// 🔒 مراقبة الإدخال المحقون متركّبة في الـ runner دلوقتي؟ (عشان نشيلها لو
+  /// الفحص اتقفل من لوحة التحكم.)
+  bool _inputMonitorOn = false;
+  String? _lastRemoteSummary;
+
   /// عدّاد الفحوصات النظيفة (للوج فقط).
   int _cleanScans = 0;
   String? _lastNativeSummary;
@@ -274,8 +279,9 @@ class SecurityMonitor {
       }
       // 🔒 [المرحلة 2 - ٤] في عملية حساسة: لو إشارة ضعيفة اتكرّرت كفاية خلال
       // النافذة (حتى لو الأداة اتقفلت قبل الفحص ده) نمنع العملية.
-      if (sensitiveOperation != null &&
-          SecurityConfig.instance.enforce('known_tool')) {
+      if (sensitiveOperation != null) {
+        // (_recentWeakReason بيتخطّى الإشارات اللي فحصها مش بيحجب، فمفيش منع
+        // بدون شاشة حجب.)
         final weak = _recentWeakReason();
         if (weak != null) {
           SecurityLog.write('scan',
@@ -386,11 +392,14 @@ class SecurityMonitor {
     return hits.length;
   }
 
-  /// أول إشارة ضعيفة وصلت حد التكرار في النافذة الحالية، أو null.
+  /// أول إشارة ضعيفة وصلت حد التكرار في النافذة الحالية وفحصها بيحجب (حسب
+  /// لوحة التحكم)، أو null.
   SecurityBlockReason? _recentWeakReason() {
     final now = DateTime.now();
     for (final e in _weakHits.entries) {
       _pruneWeak(e.value, now);
+      final id = securityCheckIds[e.key];
+      if (id != null && !SecurityConfig.instance.enforce(id)) continue;
       if (e.value.length >= SecurityPolicy.weakWindowHits) return e.key;
     }
     return null;
@@ -598,6 +607,30 @@ class SecurityMonitor {
       } catch (_) {}
     }
 
+    // 🔒 التحكم عن بُعد: (١) جلسة Remote Desktop = إشارة قوية (حجب على التطبيق
+    // كله بكود خطأ، زي باقي الفحوصات). (٢) الإدخال المحقون بيتقيّم تحت كإشارة
+    // ضعيفة. مفيش حكم لو الـ runner قديم (null → fail-open).
+    final runSession = cfg.runs('remote_session');
+    final runInput = cfg.runs('remote_input');
+    RemoteControlStatus? remote;
+    if (runSession || runInput || _inputMonitorOn) {
+      remote = await NativeSecurity.remoteControl(
+          monitorInput: runInput,
+          windowMs: SecurityPolicy.injectedWindowMs);
+      _inputMonitorOn = runInput && (remote?.inputMonitorActive ?? false);
+      final summary = remote == null ? 'unavailable' : remote.toString();
+      if (summary != _lastRemoteSummary) {
+        _lastRemoteSummary = summary;
+        SecurityLog.write('remote', summary);
+      }
+    }
+    if (runSession && remote != null && remote.remoteSession) {
+      final d = _gate(_Detection(SecurityBlockReason.remoteSession,
+          'remote_session', remote.sessionProtocol,
+          strong: true, checkId: 'remote_session'));
+      if (d != null) return d;
+    }
+
     // 🔒 [المرحلة 2 - ٧] أداة عالية الثقة (debugger/اعتراض) شغّالة وإحنا في عملية
     // حساسة: حجب فوري بالاسم، من غير ما نستنى تأكيد الإشارة الضعيفة.
     if (operation != null &&
@@ -624,6 +657,23 @@ class SecurityMonitor {
               strong: false, checkId: 'known_tool');
         }
       } catch (_) {}
+    }
+
+    // 🔒 إدخال ماوس محقون متكرر (بصمة AnyDesk / TeamViewer ...). إشارة ضعيفة:
+    // التقرير والحجب والعدّ بيتقرّروا في _evaluateCore. التفصيلة ثابتة (مش الرقم
+    // الفعلي) عشان التقرير يتبعت مرة واحدة في الجلسة مش مع كل تغيّر في العدد.
+    if (runInput &&
+        remote != null &&
+        remote.inputMonitorActive &&
+        remote.injectedRecent >= SecurityPolicy.injectedClicksThreshold) {
+      SecurityLog.write('remote',
+          'injected input recent=${remote.injectedRecent} total=${remote.injectedTotal}');
+      return _Detection(
+          SecurityBlockReason.injectedInput,
+          'remote_input',
+          'injected_clicks>=${SecurityPolicy.injectedClicksThreshold}/${SecurityPolicy.injectedWindowMs ~/ 1000}s',
+          strong: false,
+          checkId: 'remote_input');
     }
 
     return null;

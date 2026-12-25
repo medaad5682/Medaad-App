@@ -56,6 +56,35 @@ class NativeCheckResult {
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB)';
 }
 
+/// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
+class RemoteControlStatus {
+  const RemoteControlStatus({
+    required this.remoteSession,
+    required this.sessionProtocol,
+    required this.inputMonitorActive,
+    required this.injectedRecent,
+    required this.injectedTotal,
+  });
+
+  /// التطبيق شغّال جوّه جلسة ويندوز بعيدة (RDP / Citrix / Enhanced Session).
+  final bool remoteSession;
+
+  /// console / rdp / ica / other:<n> / unknown
+  final String sessionProtocol;
+
+  /// مراقبة الإدخال المحقون شغّالة فعلًا (لو false مفيش حكم على الإدخال).
+  final bool inputMonitorActive;
+
+  /// ضغطات/عجلة ماوس محقونة في آخر نافذة العدّ (وإحنا النافذة الأمامية).
+  final int injectedRecent;
+  final int injectedTotal;
+
+  @override
+  String toString() =>
+      'remote=$remoteSession($sessionProtocol) inputMonitor=$inputMonitorActive '
+      'injected=$injectedRecent(total=$injectedTotal)';
+}
+
 /// 🔒 [المرحلة 2 - ٦] نتيجة إعادة فحص سلامة الملفات أثناء التشغيل.
 class IntegrityRecheck {
   const IntegrityRecheck({
@@ -144,6 +173,34 @@ class NativeSecurity {
         execPrivate: _int(raw['execPrivate']),
         rwxPrivate: _int(raw['rwxPrivate']),
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🔒 التحكم عن بُعد: جلسة Remote Desktop + الإدخال المحقون.
+  /// [monitorInput] false = الـ runner بيشيل مراقبة الإدخال (الفحص مقفول من
+  /// لوحة التحكم). null = مش متاح (runner قديم / timeout) → مفيش حكم (fail-open).
+  static Future<RemoteControlStatus?> remoteControl({
+    required bool monitorInput,
+    required int windowMs,
+  }) async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>(
+              'getRemoteControlStatus', <String, Object>{
+            'monitorInput': monitorInput,
+            'windowMs': windowMs,
+          })
+          .timeout(const Duration(seconds: 3));
+      if (raw == null) return null;
+      return RemoteControlStatus(
+        remoteSession: raw['remoteSession'] == true,
+        sessionProtocol: _str(raw['sessionProtocol']),
+        inputMonitorActive: raw['inputMonitorActive'] == true,
+        injectedRecent: _int(raw['injectedRecent']),
+        injectedTotal: _int(raw['injectedTotal']),
       );
     } catch (_) {
       return null;

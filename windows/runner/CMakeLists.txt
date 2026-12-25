@@ -13,6 +13,7 @@ add_executable(${BINARY_NAME} WIN32
   "integrity_check.cpp"
   "native_checks.cpp"
   "process_hardening.cpp"
+  "remote_control_check.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -83,6 +84,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "crypt32.lib")
 # 🔒 [المرحلة 2 - ١] WinVerifyTrust (فحص توقيع الموديولات في native_checks.cpp)
 target_link_libraries(${BINARY_NAME} PRIVATE "wintrust.lib")
+# 🔒 WTSQuerySessionInformation (بروتوكول الجلسة: RDP/ICA — remote_control_check.cpp)
+target_link_libraries(${BINARY_NAME} PRIVATE "wtsapi32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
