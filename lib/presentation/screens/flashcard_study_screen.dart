@@ -100,6 +100,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   @override
   void dispose() {
     _nextReviewTimer?.cancel();
+    // 🔒 [حماية الذاكرة - بند 1] مسح نسخة السر المحفوظة لعمر الشاشة.
+    _imageHeaders = const {};
     super.dispose();
   }
 
@@ -116,13 +118,16 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       final token = box.get('jwt_token');
       final deviceId =
           WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
+      // 🔒 [حماية الذاكرة - بند 1] السر طازة من native مرة واحدة وقت فتح
+      // الشاشة، مش من كاش بعمر التطبيق — يتخزن في instance field بيتمسح مع
+      // الشاشة نفسها عند إغلاقها.
       _imageHeaders = {
         'Authorization': 'Bearer $token',
         'x-device-id': (deviceId ?? '').toString(),
-        ...PlatformHeaders.base,
+        ...await PlatformHeaders.fresh(),
       };
     } catch (_) {
-      _imageHeaders = {...PlatformHeaders.base};
+      _imageHeaders = {...await PlatformHeaders.fresh()};
     }
 
     try {

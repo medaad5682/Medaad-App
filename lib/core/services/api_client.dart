@@ -233,8 +233,9 @@ class ApiClient {
     ..httpClientAdapter = _pinnedAdapter()
     ..interceptors.add(
       InterceptorsWrapper(
-        onRequest: (options, handler) {
-          options.headers.addAll(PlatformHeaders.base);
+        onRequest: (options, handler) async {
+          // 🔒 [حماية الذاكرة - بند 1] طازة من native لكل طلب، مش من كاش.
+          options.headers.addAll(await PlatformHeaders.fresh());
           return handler.next(options);
         },
       ),
@@ -248,7 +249,8 @@ class ApiClient {
         onRequest: (options, handler) async {
           // 1. مفتاح التطبيق + المنصة (x-app-secret و x-platform: windows)
           //    يُرسلان مع كل الطلبات. لا يوجد إثبات (Attestation) على Windows.
-          options.headers.addAll(PlatformHeaders.base);
+          // 🔒 [حماية الذاكرة - بند 1] طازة من native لكل طلب، مش من كاش.
+          options.headers.addAll(await PlatformHeaders.fresh());
 
           // 2. توكن المستخدم (JWT) ومعرف الجهاز
           try {

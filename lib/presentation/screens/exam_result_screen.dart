@@ -39,6 +39,9 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
   String? _deviceId;
   String? _token;
   final String _baseUrl = ApiConstants.baseUrl;
+  // 🔒 [حماية الذاكرة - بند 1] هيدرز الصور (فيها x-app-secret) بتتخزن هنا
+  // بعمر الشاشة بس، مش بعمر التطبيق — راجع platform_headers.dart.
+  Map<String, String> _imageHeaders = const {};
 
   @override
   void initState() {
@@ -47,12 +50,20 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
     _initData();
   }
 
+  @override
+  void dispose() {
+    // 🔒 [حماية الذاكرة - بند 1] مسح نسخة السر المحفوظة لعمر الشاشة.
+    _imageHeaders = const {};
+    super.dispose();
+  }
+
   Future<void> _initData() async {
     try {
       var box = await StorageService.openBox('auth_box');
       _userId = box.get('user_id');
       _deviceId = WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
       _token = box.get('jwt_token');
+      _imageHeaders = await PlatformHeaders.fresh();
 
     } catch (e) {
       debugPrint("Error loading auth tokens: $e");
@@ -122,7 +133,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                   httpHeaders: {
                     'Authorization': 'Bearer $_token',
                     'x-device-id': _deviceId ?? '',
-                    ...PlatformHeaders.base,
+                    ..._imageHeaders,
                   },
                   placeholder: (context, url) => Center(
                       child: CircularProgressIndicator(
@@ -269,7 +280,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                     httpHeaders: {
                       'Authorization': 'Bearer $_token',
                       'x-device-id': _deviceId ?? '',
-                      ...PlatformHeaders.base,
+                      ..._imageHeaders,
                     },
                     placeholder: (context, url) => Center(
                         child: CircularProgressIndicator(
@@ -750,7 +761,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                                 httpHeaders: {
                                   'Authorization': 'Bearer $_token',
                                   'x-device-id': _deviceId ?? '',
-                                  ...PlatformHeaders.base,
+                                  ..._imageHeaders,
                                 },
                                 placeholder: (context, url) => Center(
                                     child: CircularProgressIndicator(

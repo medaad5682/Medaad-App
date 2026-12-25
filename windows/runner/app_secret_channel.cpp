@@ -8,6 +8,8 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <windows.h>  // SecureZeroMemory
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -81,12 +83,25 @@ std::string DecodeAppSecret() {
   std::vector<unsigned char> bytes;
   if (!HexToBytes(hex, &bytes)) return "";  // hex تالف
 
-  const std::vector<unsigned char> key = ActiveXorKey();
+  std::vector<unsigned char> key = ActiveXorKey();
   std::string result;
   result.reserve(bytes.size());
   for (size_t i = 0; i < bytes.size(); i++) {
     result.push_back(static_cast<char>(bytes[i] ^ key[i % key.size()]));
   }
+
+  // 🔒 [حماية الذاكرة - بند 2] مسح النسخ الوسيطة الحساسة (مفتاح الـ XOR
+  // الفعّال لهذا البناء + البايتات المُعمّاة) فورًا بعد استخدامها.
+  // SecureZeroMemory (بعكس memset العادي) بيضمن إن المترجم مايحذفش
+  // العملية دي كـ "غير مجدية" وقت التحسين (optimization) لمجرد إن محدش
+  // بيقرا القيمة تاني بعدها.
+  if (!key.empty()) {
+    SecureZeroMemory(key.data(), key.size());
+  }
+  if (!bytes.empty()) {
+    SecureZeroMemory(bytes.data(), bytes.size());
+  }
+
   return result;
 }
 
@@ -107,7 +122,16 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
         if (call.method_name() == "getAppSecret") {
-          result->Success(flutter::EncodableValue(DecodeAppSecret()));
+          std::string secret = DecodeAppSecret();
+          result->Success(flutter::EncodableValue(secret));
+          // 🔒 [حماية الذاكرة - بند 2] مسح نسخة السر المحلية فورًا بعد
+          // إرسالها لـ Dart — بيقلل الوقت اللي يقعد فيه نص صريح في ذاكرة
+          // عملية C++ (الناتج اللي اتبعت فعلاً لـ Dart، والسلسلة اللي
+          // الـ codec عمل منها نسخته، برّه سيطرتنا هنا — ده تحصين للنسخة
+          // المحلية بس، مش ضمان شامل).
+          if (!secret.empty()) {
+            SecureZeroMemory(&secret[0], secret.size());
+          }
         } else if (call.method_name() == "getIntegrityStatus") {
           // 🔒 [المرحلة 1 - بند 1] نتيجة فحص السلامة اللي main.cpp عملها عند
           // البداية — Dart بيبلّغ بيها للسيرفر ومحدّش بيعدّلها من برّه.

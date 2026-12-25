@@ -158,8 +158,12 @@ void main() async {
       _startupLog('PLATFORM STACK:\n${_trim(st)}');
       return false;
     };
-    await PlatformHeaders.initFromNative();
-    _startupLog('native secret length=${PlatformHeaders.appSecret.length}');
+    // 🔒 [حماية الذاكرة - بند 1] فحص تشخيصي بس وقت الإقلاع — بيتأكد إن
+    // القناة شغّالة ومعاها قيمة، من غير ما يخزّن السر نفسه في أي مكان. كل
+    // طلب API بعد كده بيجيب السر طازة من native وقت إرساله (راجع
+    // platform_headers.dart و api_client.dart).
+    final nativeSecretOk = await PlatformHeaders.verifyNativeChannel();
+    _startupLog('native secret channel ok=$nativeSecretOk');
     // 🛡️ إعدادات فحوصات الأمان من السيرفر (لوحة السوبر أدمن): بنسأل في كل فتحة،
     // بالتوازي مع باقي التهيئة. الفحوصات بتستنى نتيجتها (بحد أقصى ثواني)،
     // ولو السيرفر مردّش الافتراضي كله مفعّل.
@@ -171,7 +175,7 @@ void main() async {
     if (buildRun.isNotEmpty) {
       unawaited(CrashReporter.instance.setCustomKey('build_run', buildRun));
     }
-    if (PlatformHeaders.appSecret.isEmpty) {
+    if (!nativeSecretOk) {
       debugPrint('⚠️ APP_SECRET is empty (native channel returned nothing) '
           '— the server will reject every request.');
     }

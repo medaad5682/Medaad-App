@@ -59,6 +59,9 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
   String? _token;
 
   final String _baseUrl = ApiConstants.baseUrl;
+  // 🔒 [حماية الذاكرة - بند 1] هيدرز الصور (فيها x-app-secret) بتتخزن هنا
+  // بعمر الشاشة بس، مش بعمر التطبيق — راجع platform_headers.dart.
+  Map<String, String> _imageHeaders = const {};
 
   @override
   void initState() {
@@ -73,6 +76,8 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
     for (final ctrl in _essayControllers.values) {
       ctrl.dispose();
     }
+    // 🔒 [حماية الذاكرة - بند 1] مسح نسخة السر المحفوظة لعمر الشاشة.
+    _imageHeaders = const {};
     super.dispose();
   }
 
@@ -117,6 +122,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
       _userId = box.get('user_id');
       _deviceId = WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
       _token = box.get('jwt_token');
+      _imageHeaders = await PlatformHeaders.fresh();
       final name = box.get('first_name') ?? 'Student';
 
 
@@ -335,7 +341,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                 httpHeaders: {
                   'Authorization': 'Bearer $_token',
                   'x-device-id': _deviceId ?? '',
-                  ...PlatformHeaders.base,
+                  ..._imageHeaders,
                 },
                 placeholder: (context, url) => Center(
                     child: CircularProgressIndicator(
@@ -716,7 +722,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                                     httpHeaders: {
                                       'Authorization': 'Bearer $_token',
                                       'x-device-id': _deviceId ?? '',
-                                      ...PlatformHeaders.base,
+                                      ..._imageHeaders,
                                     },
                                     placeholder: (context, url) => Center(
                                         child: CircularProgressIndicator(

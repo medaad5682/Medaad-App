@@ -1,16 +1,30 @@
 import 'package:flutter/services.dart';
 
-/// الهيدرز الثابتة التي ترسلها نسخة Windows مع كل طلب إلى السيرفر.
+/// الهيدرز اللي نسخة Windows ترسلها مع كل طلب إلى السيرفر.
 ///
 /// - `x-app-secret`: القيمة بتوصل من كود native (windows/runner/
 ///   app_secret_channel.cpp) عبر MethodChannel، مش من Dart خالص. الـ secret
 ///   المُعمّى (hex بعد XOR) ومفتاح الفك **موجودان في الكود الأصلي native
-///   بس**، ومبيوصلوش لأي ملف Dart ولا حتى في صورة مُعمّاة. القيمة المُعمّاة
-///   نفسها بتتولد بتشغيل `tool/encode_secret.dart` محليًا مرة واحدة،
-///   وناتجها هو اللي يتحط في GitHub Secret باسم WINDOWS_APP_SECRET، واللي
-///   بدوره بيوصل لكود الـ C++ وقت البناء عبر CMake (راجع
-///   windows/runner/CMakeLists.txt) — مش عبر --dart-define خالص.
-/// - `x-platform`: دائماً `windows` ليميّز السيرفر هذه النسخة عن الموبايل.
+///   بس**، ومبيوصلوش لأي ملف Dart ولا حتى في صورة مُعمّاة.
+///
+/// 🔒 [حماية الذاكرة - بند 1] القيمة **متتخزنش في أي static field طويل
+/// العمر**. قبل كده كانت بتتجاب مرة واحدة عند `initFromNative()` وتقعد في
+/// `_cachedSecret` نص صريح في الـ Dart heap طول عمر التطبيق — أي memory
+/// dump في أي لحظة كان هياخدها فورًا. دلوقتي كل مستهلك (ApiClient
+/// interceptor، أو شاشة محتاجة هيدرز صور) بيطلب [fresh] وقت الحاجة بس،
+/// بيستخدم الناتج فورًا، ومبيحتفظش بيه بعد كده. التكلفة: round-trip إضافي
+/// على الـ MethodChannel لكل استدعاء — رخيص جدًا مقارنة بالفايدة. ده بيقلل
+/// "النافذة الزمنية" اللي ممكن تتصطاد فيها القيمة (من "طول عمر التطبيق"
+/// لـ "لحظة الطلب نفسه")، مش بيقفلها خالص: أي قيمة بتستخدمها Dio فعليًا
+/// لازم تتحول نص صريح في اللحظة اللي بتتحط فيها في الـ HTTP header، وده حد
+/// مش ممكن نتجاوزه من غير ما السر يسيب الـ native layer خالص (تغيير
+/// معماري أكبر — راجع ملاحظة main.dart).
+///
+/// شاشات زي exam_result_screen / exam_view_screen / flashcard_study_screen
+/// بتحتاج الهيدرز sync (CachedNetworkImage.httpHeaders مش بتاخد Future)،
+/// فبتجيبها [fresh] مرة واحدة وقت فتح الشاشة (مش عند كل API call) وتخزّنها
+/// في instance field بيتمسح مع الشاشة نفسها عند الإغلاق — نافذة زمنية
+/// بعمر الشاشة، مش بعمر التطبيق كله.
 class PlatformHeaders {
   PlatformHeaders._();
 
@@ -18,28 +32,33 @@ class PlatformHeaders {
       MethodChannel('medaad/windows_security');
   static const String platform = 'windows';
 
-  static String? _cachedSecret;
-
-  /// تُستدعى مرة واحدة عند بدء التطبيق (main.dart) قبل أي طلب API. بتاخد
-  /// القيمة من native وتخزّنها في الذاكرة عشان `appSecret` تفضل متزامنة
-  /// (sync) زي ما كانت، من غير ما كل استدعاء API ينتظر رحلة MethodChannel.
-  static Future<void> initFromNative() async {
+  /// فحص تشخيصي وقت الإقلاع فقط (main.dart): يتأكد إن القناة شغّالة ومعاها
+  /// قيمة، ويرجّع النتيجة للّوج بس. **مابيخزنش** السر نفسه في أي مكان.
+  static Future<bool> verifyNativeChannel() async {
     try {
       final result = await _channel.invokeMethod<String>('getAppSecret');
-      _cachedSecret = result ?? '';
+      return result != null && result.isNotEmpty;
     } catch (_) {
-      // فشل القناة الأصلية لأي سبب: fail-open بقيمة فاضية (بدل ما نوقف
-      // تهيئة التطبيق كله) — الطلبات هتفشل بخطأ مصادقة عادي من السيرفر،
-      // وده بيبين المشكلة بوضوح بدل ما يكسر الإقلاع.
-      _cachedSecret = '';
+      return false;
     }
   }
 
-  static String get appSecret => _cachedSecret ?? '';
+  /// تجيب `x-app-secret` طازة من native كل مرة تتنادى فيها. من غير أي
+  /// تخزين وسيط. فشل القناة لأي سبب → "" (fail-open، زي قبل كده: الطلب
+  /// هيترفض بخطأ مصادقة عادي من السيرفر بدل ما يوقف التطبيق).
+  static Future<String> _freshSecret() async {
+    try {
+      final result = await _channel.invokeMethod<String>('getAppSecret');
+      return result ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
 
-  /// تُدمج في أي طلب (Dio أو CachedNetworkImage.httpHeaders).
-  static Map<String, String> get base => <String, String>{
-        'x-app-secret': appSecret,
+  /// الهيدرز الأساسية (x-app-secret + x-platform) طازة من native. **لازم
+  /// تُستخدم فورًا** (تتضاف لهيدرز الطلب) ومتتخزنش في متغيّر طويل العمر.
+  static Future<Map<String, String>> fresh() async => <String, String>{
+        'x-app-secret': await _freshSecret(),
         'x-platform': platform,
       };
 }
