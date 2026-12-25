@@ -1,4 +1,3 @@
-import 'dart:math';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -12,85 +11,127 @@ import 'windows_security/win32_bindings.dart';
 /// معرّف الجهاز لنسخة Windows (القيمة اللي بتتبعت مع تسجيل الدخول وبتتربط
 /// بالحساب على السيرفر — لازم تفضل ثابتة لنفس الجهاز).
 ///
-/// 🔒 المعرّف **مش بيتخزّن على الجهاز خالص** (لا Hive ولا ملف). بيتحسب من العتاد
-/// عن طريق الـ runner (C++) وبيتحط في ذاكرة العملية بس طول التشغيل، وبيتحسب من
-/// جديد في كل تشغيل:
+/// 🔒 المعرّف **مش بيتخزّن على الجهاز خالص** (لا Hive ولا ملف)، و**مش بيتخزّن
+/// في Dart كمان**. بيتحسب من العتاد جوّه الـ runner (C++) مرة واحدة في الجلسة
+/// وبيتحفظ هناك **مشفّر في الذاكرة** (device_id_store.cpp: CryptProtectMemory،
+/// واحتياطيًا XOR بمفتاح عشوائي). Dart بيطلبه من native وقت الحاجة بس
+/// (`getRequestHeaders` مع كل طلب، أو [resolve] وقت تسجيل الدخول) ومابيحتفظش
+/// بنسخة طويلة العمر:
 ///   • `win_v2_<16 hex MachineGuid><16 hex SMBIOS UUID>` — الحالة العادية
 ///     (SHA-256 مملّح لكل عنصر؛ مفيش قيم خام).
 ///   • `win_v2g_<16 hex MachineGuid>` — لو الـ SMBIOS UUID مش متاح/placeholder.
-/// لو قراءة العتاد فشلت: المسار القديم `win_<WindowsDeviceInfo.deviceId>`، وآخر
-/// حل معرّف عشوائي لهذه الجلسة بس (مش بيتخزّن، فتسجيل الدخول بيه هيتعامل كجهاز
-/// جديد — حالة نادرة جدًا).
+/// لو قراءة العتاد فشلت: المسار القديم `win_<WindowsDeviceInfo.deviceId>`
+/// (بيتحسب في Dart مرة واحدة وبيتبعت لـ native `setFallbackId` عشان يتخزّن
+/// مشفّر زيّ الباقي). ولو ده كمان فشل: `win_p_<32 hex>` معرّف عشوائي بيتولّد
+/// **مرة واحدة** في native، مشفّر بـ DPAPI ومحفوظ في HKCU، وبيتقرا في كل
+/// تشغيل بعد كده.
+///
+/// 🔒 **مفيش أي معرّف عشوائي لكل تشغيل**: المعرّف لازم يفضل ثابت لنفس الحساب
+/// على نفس الجهاز، وإلا كل فتحة للتطبيق هتتعامل كجهاز جديد. لو مفيش ولا
+/// مصدر ثابت متاح، [resolve]/[ensure] بيرموا [DeviceIdUnavailableException]
+/// (مفيش تخمين).
 ///
 /// ⚠️ حدّ لازم تعرفه: المعرّف بيتبعت للسيرفر مع كل طلب، فأي حد يقدر يعمل hook
-/// جوّه العملية يقدر يشوفه. التخزين بيتشال عشان نسخ ملفات التطبيق ما يكفيش.
+/// جوّه العملية (على الـ MethodChannel أو الـ interceptor أو دالة فك التشفير
+/// في native) يقدر يشوفه. التشفير بيقلّل نافذة ظهوره في الذاكرة (memory dump /
+/// سكان للـ heap)، مش بيمنع الـ hooking. التخزين على القرص بيتشال عشان نسخ
+/// ملفات التطبيق ما يكفيش.
+/// اتّرمت لما مفيش مصدر ثابت لمعرّف الجهاز (لا عتاد ولا registry ولا تخزين
+/// DPAPI). مابنستخدمش معرّف عشوائي بدالها.
+class DeviceIdUnavailableException implements Exception {
+  const DeviceIdUnavailableException();
+
+  @override
+  String toString() => 'DeviceIdUnavailableException: no stable device id source';
+}
+
 class WindowsDeviceId {
   WindowsDeviceId._();
 
   static const String prefix = 'win_';
-  static const String _v2 = 'win_v2';
 
-  static String? _current;
-  static Future<String>? _pending;
+  static Future<void>? _ensuring;
 
-  /// المعرّف الحالي لو اتحسب في الجلسة دي، وإلا null (في الذاكرة فقط).
-  static String? get current => _current;
+  /// ⚠️ مسار طوارئ فقط: لو قناة native نفسها مش متاحة (مش المفروض يحصل على
+  /// runner سليم) والمعرّف الثابت (legacy من registry) اتحسب في Dart. في
+  /// الحالة العادية دي دايمًا null.
+  static String? _degraded;
 
-  /// بيحسب المعرّف (مرة واحدة في الجلسة) ويحتفظ بيه في الذاكرة بس.
-  static Future<String> resolve() {
-    final c = _current;
-    if (c != null) return Future<String>.value(c);
-    return _pending ??= _compute().then((v) {
-      _current = v;
-      _pending = null;
-      return v;
-    });
+  /// المعرّف الحالي لو اتفعّل في الجلسة دي (من native)، وإلا null.
+  /// (كانت `current` sync؛ بقت async لأن القيمة مابقتش في Dart.)
+  static Future<String?> peek() async {
+    final d = _degraded;
+    if (d != null) return d;
+    return NativeSecurity.deviceId();
   }
 
-  /// المعرّف المشتق من العتاد، أو null لو الـ runner/القراءة مش متاحين.
-  static Future<String?> _fromHardware() async {
+  /// بيتأكد إن المعرّف اتحسب واتخزّن (مشفّر) في native، **من غير ما يرجّعه**.
+  /// مرة واحدة في الجلسة. بعدها `PlatformHeaders.fresh(withDeviceId: true)`
+  /// بيجيب المعرّف مع الهيدرز.
+  /// بيرمي [DeviceIdUnavailableException] لو مفيش مصدر ثابت (ومابيكاشيش الفشل،
+  /// فالنداء الجاي بيحاول من جديد).
+  static Future<void> ensure() async {
+    if (_degraded != null) return;
     try {
-      final fp = await NativeSecurity.hardwareFingerprint();
-      final g = fp?.machineGuid;
-      if (g == null || g.length < 16) return null;
-      final u = fp?.smbiosUuid;
-      if (u != null && u.length >= 16) {
-        return '${_v2}_${g.substring(0, 16)}${u.substring(0, 16)}';
-      }
-      return '${_v2}g_${g.substring(0, 16)}';
+      await (_ensuring ??= _ensure());
     } catch (_) {
-      return null;
+      _ensuring = null;
+      rethrow;
     }
   }
 
-  static Future<String> _compute() async {
-    var source = 'hardware';
-    String? id = await _fromHardware();
-
-    if (id == null) {
-      try {
-        final info = await DeviceInfoPlugin().windowsInfo;
-        final raw = info.deviceId.replaceAll(RegExp(r'[{}\s]'), '');
-        if (raw.isNotEmpty) {
-          id = '$prefix$raw';
-          source = 'legacy-registry';
-        }
-      } catch (_) {
-        // نكمل بالمسار الاحتياطي أدناه
-      }
-    }
-
-    if (id == null) {
-      id =
-          '${prefix}fallback_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(100000)}';
-      source = 'random-session';
-    }
-
-    SecurityLog.write('device_id', 'source=$source len=${id.length} (memory only)');
-    return id;
+  /// بيرجّع المعرّف (فك تشفير لحظي من native). للاستخدام العابر فقط (جسم طلب
+  /// تسجيل الدخول مثلًا) — **ماتحتفظش بالنتيجة** في field طويل العمر.
+  static Future<String> resolve() async {
+    await ensure();
+    final d = _degraded;
+    if (d != null) return d;
+    final id = await NativeSecurity.deviceId();
+    if (id != null && id.isNotEmpty) return id;
+    throw const DeviceIdUnavailableException();
   }
 
-  /// بيرجّع المعرّف (محسوب من العتاد) ومش بيخزّنه. الاسم قديم عشان شاشة الدخول
+  static Future<void> _ensure() async {
+    // 1) من العتاد داخل native (الحالة العادية).
+    final st = await NativeSecurity.ensureDeviceId();
+    if (st != null && st.active) {
+      SecurityLog.write(
+          'device_id', 'source=${st.source} (native, encrypted in memory)');
+      return;
+    }
+
+    // 2) المسار القديم من الـ registry (ثابت لنفس الجهاز). بيتحسب في Dart مرة
+    //    واحدة وبيتبعت لـ native عشان يتخزّن مشفّر.
+    String? legacy;
+    try {
+      final info = await DeviceInfoPlugin().windowsInfo;
+      final raw = info.deviceId.replaceAll(RegExp(r'[{}\s]'), '');
+      if (raw.isNotEmpty) legacy = '$prefix$raw';
+    } catch (_) {
+      // نكمل للمسار التالي
+    }
+    if (legacy != null) {
+      final stored =
+          st != null && await NativeSecurity.setFallbackDeviceId(legacy, 'legacy-registry');
+      if (!stored) _degraded = legacy; // native مش متاح — المعرّف برضو ثابت
+      SecurityLog.write('device_id',
+          'source=legacy-registry len=${legacy.length} (${stored ? 'native, encrypted' : 'dart, degraded'})');
+      return;
+    }
+
+    // 3) آخر حل ثابت: معرّف بيتولّد مرة واحدة ويتحفظ مشفّر (DPAPI) في HKCU.
+    if (st != null && await NativeSecurity.ensurePersistedDeviceId()) {
+      SecurityLog.write(
+          'device_id', 'source=persisted-dpapi (native, encrypted in memory)');
+      return;
+    }
+
+    // مفيش مصدر ثابت: مابنخترعش معرّف عشوائي (هيتغيّر كل تشغيل).
+    SecurityLog.write('device_id', 'source=none (no stable source)');
+    throw const DeviceIdUnavailableException();
+  }
+
+  /// بيرجّع المعرّف (من native) ومش بيخزّنه. الاسم قديم عشان شاشة الدخول
   /// تفضل زي ما هي. بيمسح أي معرّف كان متخزّن من نسخ قديمة.
   static Future<String> getAndSave(Box box) async {
     final id = await resolve();

@@ -224,7 +224,8 @@ class _SplashScreenState extends State<SplashScreen>
 
       bool isGuest = box.get('is_guest', defaultValue: false);
       String? userId = box.get('user_id');
-      String? deviceId = isGuest ? box.get('device_id') : WindowsDeviceId.current;
+      String? deviceId =
+          isGuest ? box.get('device_id') : await WindowsDeviceId.peek();
       // 🔒 [المرحلة 2 - بند 10] المعرّف مش متخزّن على الجهاز: بيتحسب من عتاد
       // الجهاز الحالي في كل تشغيل ويتحفظ في الذاكرة بس. كده نسخ بيانات التطبيق
       // (Hive) لجهاز تاني ما بينقلش الهوية. (مش بنعمل ده للضيف.)

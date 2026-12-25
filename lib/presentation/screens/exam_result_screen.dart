@@ -36,7 +36,6 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
   Map<String, dynamic>? _resultData;
 
   String? _userId;
-  String? _deviceId;
   String? _token;
   final String _baseUrl = ApiConstants.baseUrl;
   // 🔒 [حماية الذاكرة - بند 1] هيدرز الصور (فيها x-app-secret) بتتخزن هنا
@@ -61,9 +60,11 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
     try {
       var box = await StorageService.openBox('auth_box');
       _userId = box.get('user_id');
-      _deviceId = WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
+      // 🔒 [حماية الذاكرة - device id] المعرّف متخزّن مشفّر في native؛ هنا
+      // بنتأكد بس إنه اتفعّل، وبيجي مع هيدرز الصور (x-device-id) في _imageHeaders.
+      await WindowsDeviceId.ensure();
       _token = box.get('jwt_token');
-      _imageHeaders = await PlatformHeaders.fresh();
+      _imageHeaders = await PlatformHeaders.fresh(withDeviceId: true);
 
     } catch (e) {
       debugPrint("Error loading auth tokens: $e");
@@ -132,7 +133,6 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                       '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                   httpHeaders: {
                     'Authorization': 'Bearer $_token',
-                    'x-device-id': _deviceId ?? '',
                     ..._imageHeaders,
                   },
                   placeholder: (context, url) => Center(
@@ -279,7 +279,6 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                         '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                     httpHeaders: {
                       'Authorization': 'Bearer $_token',
-                      'x-device-id': _deviceId ?? '',
                       ..._imageHeaders,
                     },
                     placeholder: (context, url) => Center(
@@ -760,7 +759,6 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                                     '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
                                 httpHeaders: {
                                   'Authorization': 'Bearer $_token',
-                                  'x-device-id': _deviceId ?? '',
                                   ..._imageHeaders,
                                 },
                                 placeholder: (context, url) => Center(

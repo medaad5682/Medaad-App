@@ -60,6 +60,9 @@ struct HardwareFingerprint {
   std::string composite;
 };
 
-HardwareFingerprint GetHardwareFingerprint();
+// [include_disk=false] بيتخطّى فتح \\.\PhysicalDrive0 (أبطأ خطوة، ومعرّف الجهاز
+// ما بيستخدمش رقم القرص). في الحالة دي disk_serial فاضي و composite بيتحسب من
+// غير القرص (ما تستخدمهوش للمقارنة مع composite الكامل).
+HardwareFingerprint GetHardwareFingerprint(bool include_disk = true);
 
 #endif  // RUNNER_NATIVE_CHECKS_H_

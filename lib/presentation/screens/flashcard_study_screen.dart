@@ -116,18 +116,17 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     try {
       final box = await StorageService.openBox('auth_box');
       final token = box.get('jwt_token');
-      final deviceId =
-          WindowsDeviceId.current ?? await WindowsDeviceId.resolve();
+      await WindowsDeviceId.ensure();
       // 🔒 [حماية الذاكرة - بند 1] السر طازة من native مرة واحدة وقت فتح
       // الشاشة، مش من كاش بعمر التطبيق — يتخزن في instance field بيتمسح مع
-      // الشاشة نفسها عند إغلاقها.
+      // الشاشة نفسها عند إغلاقها. x-device-id بيجي مع الهيدرز في نفس النداء
+      // (المعرّف متخزّن مشفّر في native، مش في Dart).
       _imageHeaders = {
         'Authorization': 'Bearer $token',
-        'x-device-id': (deviceId ?? '').toString(),
-        ...await PlatformHeaders.fresh(),
+        ...await PlatformHeaders.fresh(withDeviceId: true),
       };
     } catch (_) {
-      _imageHeaders = {...await PlatformHeaders.fresh()};
+      _imageHeaders = {...await PlatformHeaders.fresh(withDeviceId: true)};
     }
 
     try {

@@ -685,13 +685,13 @@ NativeCheckResult RunNativeChecks(
   return r;
 }
 
-HardwareFingerprint GetHardwareFingerprint() {
+HardwareFingerprint GetHardwareFingerprint(bool include_disk) {
   HardwareFingerprint fp;
   // ملح ثابت: يمنع مقارنة الـ hash بجداول جاهزة لقيم معروفة، وبيفصل مجالنا عن أي
   // استخدام تاني. (مش سر — الهدف عدم كشف القيمة الخام للسيرفر).
   const std::string guid = ReadMachineGuid();
   const std::string uuid = ReadSmbiosUuid();
-  const std::string disk = ReadDiskSerial();
+  const std::string disk = include_disk ? ReadDiskSerial() : std::string();
 
   if (!guid.empty()) fp.machine_guid = Sha256Hex16("medaad-fp-v1|guid|" + guid);
   if (!uuid.empty()) fp.smbios_uuid = Sha256Hex16("medaad-fp-v1|uuid|" + uuid);

@@ -1,6 +1,7 @@
 #include "app_secret_channel.h"
 
 #include "audio_device.h"
+#include "device_id_store.h"
 #include "integrity_check.h"
 #include "native_checks.h"
 #include "process_hardening.h"
@@ -105,6 +106,26 @@ std::string DecodeAppSecret() {
   return result;
 }
 
+void ZeroString(std::string* s) {
+  if (s && !s->empty()) SecureZeroMemory(&(*s)[0], s->size());
+}
+
+// بيمسح محتوى كل الـ strings الموجودة كقيم في الـ map (النسخة اللي الـ codec
+// خلص منها بعد Success). النسخ اللي الـ codec بيعملها داخليًا برّه سيطرتنا.
+void ZeroStringsIn(flutter::EncodableMap* m) {
+  if (m == nullptr) return;
+  for (auto& kv : *m) {
+    if (auto* s = std::get_if<std::string>(&kv.second)) ZeroString(s);
+  }
+}
+
+std::string MapString(const flutter::EncodableMap& m, const char* key) {
+  auto it = m.find(flutter::EncodableValue(std::string(key)));
+  if (it == m.end()) return std::string();
+  if (const auto* s = std::get_if<std::string>(&it->second)) return *s;
+  return std::string();
+}
+
 }  // namespace
 
 void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
@@ -132,6 +153,69 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
           if (!secret.empty()) {
             SecureZeroMemory(&secret[0], secret.size());
           }
+        } else if (call.method_name() == "getRequestHeaders") {
+          // 🔒 [حماية الذاكرة] نداء واحد بيرجّع x-app-secret (+ x-device-id لو
+          // اتطلب واتفعّل) بدل نداءات منفصلة. كل نسخة محلية بنمسحها فورًا.
+          // الأرجومنت: bool withDeviceId.
+          bool with_device_id = false;
+          if (const auto* b = std::get_if<bool>(call.arguments())) {
+            with_device_id = *b;
+          }
+          flutter::EncodableMap map;
+          std::string secret = DecodeAppSecret();
+          map[flutter::EncodableValue(std::string("x-app-secret"))] =
+              flutter::EncodableValue(secret);
+          ZeroString(&secret);
+          if (with_device_id) {
+            std::string id;
+            if (device_id_store::Get(&id) && !id.empty()) {
+              map[flutter::EncodableValue(std::string("x-device-id"))] =
+                  flutter::EncodableValue(id);
+            }
+            ZeroString(&id);
+          }
+          flutter::EncodableValue payload(map);
+          result->Success(payload);
+          if (auto* m = std::get_if<flutter::EncodableMap>(&payload)) {
+            ZeroStringsIn(m);
+          }
+          ZeroStringsIn(&map);
+        } else if (call.method_name() == "ensureDeviceId") {
+          // 🔒 بيحسب معرّف الجهاز من العتاد (مرة واحدة) ويخزّنه مشفّر هنا.
+          // مابيرجّعش المعرّف نفسه — بس هل هو فعّال ومصدره.
+          device_id_store::EnsureFromHardware();
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue(std::string("active"))] =
+              flutter::EncodableValue(device_id_store::HasId());
+          map[flutter::EncodableValue(std::string("source"))] =
+              flutter::EncodableValue(device_id_store::Source());
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "getDeviceId") {
+          // بيرجّع المعرّف (نص صريح لحظة النداء بس) أو "" لو مش متاح.
+          std::string id;
+          if (!device_id_store::Get(&id)) id.clear();
+          flutter::EncodableValue payload(id);
+          result->Success(payload);
+          if (auto* s = std::get_if<std::string>(&payload)) ZeroString(s);
+          ZeroString(&id);
+        } else if (call.method_name() == "setFallbackId") {
+          // معرّف احتياطي حسبته Dart (legacy / عشوائي) — بيتخزّن مشفّر لو مفيش
+          // معرّف من العتاد. الأرجومنت: {id, source}.
+          std::string id;
+          std::string source;
+          if (const auto* m =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            id = MapString(*m, "id");
+            source = MapString(*m, "source");
+          }
+          const bool ok = device_id_store::SetFallback(id, source);
+          ZeroString(&id);
+          result->Success(flutter::EncodableValue(ok));
+        } else if (call.method_name() == "ensurePersistedId") {
+          // 🔒 آخر حل ثابت لمعرّف الجهاز (DPAPI + HKCU) لو العتاد والـ registry
+          // فشلوا. بدل أي معرّف عشوائي لكل تشغيل. بيرجّع bool.
+          result->Success(flutter::EncodableValue(
+              device_id_store::EnsurePersistedFallback()));
         } else if (call.method_name() == "getIntegrityStatus") {
           // 🔒 [المرحلة 1 - بند 1] نتيجة فحص السلامة اللي main.cpp عملها عند
           // البداية — Dart بيبلّغ بيها للسيرفر ومحدّش بيعدّلها من برّه.

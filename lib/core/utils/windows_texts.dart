@@ -17,6 +17,10 @@ class WindowsTexts {
       ? 'جهاز الصوت الحالي كارت صوت وهمي. اختر السماعات أو سماعة الأذن من إعدادات الصوت ثم اضغط إعادة المحاولة.'
       : 'The current audio device is a virtual sound card. Select your speakers or headphones in Sound settings, then press Retry.';
 
+  static String deviceIdUnavailable(BuildContext context) => _isArabic(context)
+      ? 'تعذّر تحديد هوية هذا الجهاز بشكل ثابت. أعد تشغيل التطبيق، وإن استمرت المشكلة تواصل مع الدعم.'
+      : 'Could not determine a stable identity for this device. Restart the app, and contact support if the problem persists.';
+
   static String exclusiveAudioUnavailable(BuildContext context) =>
       _isArabic(context)
           ? 'تعذّر تشغيل الصوت. اقفل البرامج التي تستخدم الصوت، وفعّل "السماح للتطبيقات بالتحكم الحصري" في خصائص جهاز الصوت، ثم أعد المحاولة.'

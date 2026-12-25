@@ -2,6 +2,8 @@
 //  • runSecurityChecks    — debugger + الموديولات (DLL غريب / Frida) + VM (CPUID/GPU)
 //  • getHardwareFingerprint — بصمة عتاد (SHA-256 مملّح، مفيش قيم خام)
 //  • getHardeningStatus   — ملخّص إعدادات تحصين العملية اللي اتطبّقت
+//  • ensureDeviceId / getDeviceId / setFallbackId — معرّف الجهاز بيتخزّن مشفّر
+//    جوّه الـ runner (C++) ومابيتحفظش في Dart (راجع windows_device_id.dart)
 //
 // كل الدوال بترجّع null عند أي فشل (runner قديم من غير الـ method، أو timeout)،
 // والمستدعي بيرجع لفحوصات Dart القديمة (fail-open) بدل ما يوقف حاجة.
@@ -98,6 +100,17 @@ class HardwareFingerprint {
       };
 }
 
+/// 🔒 حالة معرّف الجهاز المخزّن (مشفّر) في الـ runner. مابتحتويش المعرّف نفسه.
+class DeviceIdStatus {
+  const DeviceIdStatus({required this.active, required this.source});
+
+  /// true = فيه معرّف متخزّن في native.
+  final bool active;
+
+  /// hardware / legacy-registry / random-session (أو فاضي).
+  final String source;
+}
+
 class NativeSecurity {
   NativeSecurity._();
 
@@ -168,12 +181,10 @@ class NativeSecurity {
     }
   }
 
-  static HardwareFingerprint? _cachedFingerprint;
-
-  /// بصمة العتاد بتتحسب مرة واحدة في الجلسة (العتاد ما بيتغيّرش أثناء التشغيل).
+  /// بصمة العتاد (بتتحسب في native كل مرة). 🔒 مفيش كاش في Dart: القيمتين
+  /// الأولانيين هما نفس مادة معرّف الجهاز، فتخزينهم هنا كان هيسرّبه. بتتنادى
+  /// مرة واحدة عند تسجيل الدخول بس (collectInfo)، فمفيش تكلفة تُذكر.
   static Future<HardwareFingerprint?> hardwareFingerprint() async {
-    final cached = _cachedFingerprint;
-    if (cached != null) return cached;
     try {
       final raw = await _channel
           .invokeMethod<Map<Object?, Object?>>('getHardwareFingerprint')
@@ -186,9 +197,66 @@ class NativeSecurity {
         diskSerial: nz(raw['diskSerial']),
         composite: nz(raw['composite']),
       );
-      return _cachedFingerprint = fp;
+      return fp;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// 🔒 بيخلّي native يحسب معرّف الجهاز من العتاد (مرة واحدة) ويخزّنه مشفّر.
+  /// مابيرجّعش المعرّف. null = القناة مش متاحة / timeout.
+  static Future<DeviceIdStatus?> ensureDeviceId() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('ensureDeviceId')
+          .timeout(const Duration(seconds: 5));
+      if (raw == null) return null;
+      return DeviceIdStatus(
+        active: raw['active'] == true,
+        source: _str(raw['source']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🔒 آخر حل ثابت: native بيولّد معرّف مرة واحدة، يشفّره (DPAPI) ويحفظه في
+  /// HKCU، وبيقراه في كل تشغيل بعد كده. true = فيه معرّف متخزّن بعد النداء.
+  static Future<bool> ensurePersistedDeviceId() async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('ensurePersistedId')
+          .timeout(const Duration(seconds: 5));
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 🔒 المعرّف (فكّ تشفير لحظي في native). null = مفيش معرّف متخزّن / فشل.
+  /// المستدعي مايحتفظش بالقيمة في متغيّر طويل العمر.
+  static Future<String?> deviceId() async {
+    try {
+      final v = await _channel
+          .invokeMethod<String>('getDeviceId')
+          .timeout(const Duration(seconds: 3));
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🔒 بيخزّن معرّف احتياطي (حسبته Dart: legacy / عشوائي) مشفّر في native.
+  /// true = فيه معرّف متخزّن في native بعد النداء.
+  static Future<bool> setFallbackDeviceId(String id, String source) async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>(
+              'setFallbackId', <String, String>{'id': id, 'source': source})
+          .timeout(const Duration(seconds: 3));
+      return ok == true;
+    } catch (_) {
+      return false;
     }
   }
 

@@ -20,6 +20,10 @@ import 'package:flutter/services.dart';
 /// مش ممكن نتجاوزه من غير ما السر يسيب الـ native layer خالص (تغيير
 /// معماري أكبر — راجع ملاحظة main.dart).
 ///
+/// 🔒 [حماية الذاكرة - device id] معرّف الجهاز (`x-device-id`) بنفس الأسلوب:
+/// متخزّن مشفّر في native (device_id_store.cpp)، وبيجي مع الهيدرز في نفس
+/// النداء بدل ما يتحفظ في static في Dart.
+///
 /// شاشات زي exam_result_screen / exam_view_screen / flashcard_study_screen
 /// بتحتاج الهيدرز sync (CachedNetworkImage.httpHeaders مش بتاخد Future)،
 /// فبتجيبها [fresh] مرة واحدة وقت فتح الشاشة (مش عند كل API call) وتخزّنها
@@ -43,22 +47,30 @@ class PlatformHeaders {
     }
   }
 
-  /// تجيب `x-app-secret` طازة من native كل مرة تتنادى فيها. من غير أي
-  /// تخزين وسيط. فشل القناة لأي سبب → "" (fail-open، زي قبل كده: الطلب
-  /// هيترفض بخطأ مصادقة عادي من السيرفر بدل ما يوقف التطبيق).
-  static Future<String> _freshSecret() async {
+  /// الهيدرز الأساسية (x-app-secret + x-platform) طازة من native، ومعاهم
+  /// `x-device-id` لو [withDeviceId] = true ومعرّف الجهاز متفعّل في native
+  /// (اتحسب عن طريق `WindowsDeviceId.ensure/resolve`). كله في **نداء واحد**
+  /// على الـ MethodChannel (`getRequestHeaders`)، فمفيش round-trip زيادة.
+  ///
+  /// **لازم تُستخدم فورًا** (تتضاف لهيدرز الطلب) ومتتخزنش في متغيّر طويل
+  /// العمر. فشل القناة لأي سبب → x-app-secret = "" (fail-open، زي قبل كده:
+  /// الطلب هيترفض بخطأ مصادقة عادي من السيرفر بدل ما يوقف التطبيق).
+  static Future<Map<String, String>> fresh({bool withDeviceId = false}) async {
+    final out = <String, String>{'x-app-secret': '', 'x-platform': platform};
     try {
-      final result = await _channel.invokeMethod<String>('getAppSecret');
-      return result ?? '';
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+          'getRequestHeaders', withDeviceId);
+      if (raw != null) {
+        final secret = raw['x-app-secret'];
+        if (secret is String) out['x-app-secret'] = secret;
+        if (withDeviceId) {
+          final id = raw['x-device-id'];
+          if (id is String && id.isNotEmpty) out['x-device-id'] = id;
+        }
+      }
     } catch (_) {
-      return '';
+      // fail-open — راجع الكومنت فوق.
     }
+    return out;
   }
-
-  /// الهيدرز الأساسية (x-app-secret + x-platform) طازة من native. **لازم
-  /// تُستخدم فورًا** (تتضاف لهيدرز الطلب) ومتتخزنش في متغيّر طويل العمر.
-  static Future<Map<String, String>> fresh() async => <String, String>{
-        'x-app-secret': await _freshSecret(),
-        'x-platform': platform,
-      };
 }

@@ -245,6 +245,11 @@ class _LoginScreenState extends State<LoginScreen>
             data['message'] ?? AppLocalizations.of(context)!.loginFailedDefault);
         _shakeSupportButton(); // السيرفر رجّع خطأ
       }
+    } on DeviceIdUnavailableException catch (e, stack) {
+      // مفيش مصدر ثابت لمعرّف الجهاز — مابنبعتش معرّف عشوائي للسيرفر.
+      CrashReporter.instance.recordError(e, stack);
+      setState(() => _errorMessage = WindowsTexts.deviceIdUnavailable(context));
+      _shakeSupportButton();
     } catch (e, stack) {
       CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);

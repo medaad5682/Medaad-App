@@ -250,23 +250,29 @@ class ApiClient {
           // 1. مفتاح التطبيق + المنصة (x-app-secret و x-platform: windows)
           //    يُرسلان مع كل الطلبات. لا يوجد إثبات (Attestation) على Windows.
           // 🔒 [حماية الذاكرة - بند 1] طازة من native لكل طلب، مش من كاش.
-          options.headers.addAll(await PlatformHeaders.fresh());
+          // 🔒 [حماية الذاكرة - device id] x-device-id بيجي في نفس النداء لو
+          // معرّف الجهاز متفعّل في native (متخزّن مشفّر هناك، مش في Dart).
+          final platformHeaders =
+              await PlatformHeaders.fresh(withDeviceId: true);
+          options.headers.addAll(platformHeaders);
 
           // 2. توكن المستخدم (JWT) ومعرف الجهاز
           try {
             var box = await StorageService.openBox('auth_box');
             final token = box.get('jwt_token');
-            // 🔒 المعرّف مش متخزّن على الجهاز: بيتحسب من العتاد ويتحفظ في الذاكرة.
-            final deviceId = WindowsDeviceId.current ??
-                (token != null
-                    ? await WindowsDeviceId.resolve()
-                    : box.get('device_id'));
-
+            // 🔒 المعرّف مش متخزّن على الجهاز ولا في Dart: بيتحسب من العتاد
+            // ويتحفظ مشفّر في native. لو مش متفعّل لسه (فمش جه مع الهيدرز فوق)
+            // نفس المنطق القديم: مستخدم مسجّل → نفعّله، وإلا معرّف الضيف.
             if (token != null) {
               options.headers['Authorization'] = 'Bearer $token';
             }
-            if (deviceId != null) {
-              options.headers['x-device-id'] = deviceId;
+            if (platformHeaders['x-device-id'] == null) {
+              final deviceId = token != null
+                  ? await WindowsDeviceId.resolve()
+                  : box.get('device_id');
+              if (deviceId != null) {
+                options.headers['x-device-id'] = deviceId;
+              }
             }
           } catch (e) {
             // تجاهل الخطأ (يحدث إذا كان المستخدم غير مسجل الدخول)
