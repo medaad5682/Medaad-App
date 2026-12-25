@@ -16,6 +16,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:Medaad/core/services/windows_security/focus_guard.dart';
+import 'package:Medaad/core/services/windows_security/security_monitor.dart';
 import 'package:Medaad/core/services/windows_security/win32_bindings.dart';
 import 'package:Medaad/main.dart' show navigatorKey;
 import 'package:flutter/material.dart';
@@ -32,7 +33,9 @@ class AppExit {
     if (_closing || _dialogOpen) return;
 
     final ctx = navigatorKey.currentContext;
-    if (ctx == null) {
+    // شاشة الحظر الأمني مرسومة فوق الـ Navigator، فنافذة التأكيد هتظهر
+    // تحتها ومش هتتشاف. في الحالة دي نقفل على طول.
+    if (ctx == null || SecurityMonitor.instance.blocked.value != null) {
       await _closeNow();
       return;
     }
