@@ -113,6 +113,11 @@ class SecurityMonitor {
     SecurityBlockReason.codeInjection,
     SecurityBlockReason.integrityFailed,
     SecurityBlockReason.instrumentationConfirmed,
+    // 🔒 [تطوير ١] نفس تصنيف untrustedModule (تلاعب جوّه العملية نفسها، مش
+    // حالة بيئة ممكن تتغيّر من غير إعادة تشغيل).
+    SecurityBlockReason.untrustedModuleFast,
+    // 🔒 [تطوير ٢ - تحديث] اسم ثابت لثنائي فريدا — حالة العملية نفسها، مش بيئة.
+    SecurityBlockReason.suspiciousParent,
   };
 
   /// 🔒 أسباب الحجب القوية اللي false-positive فيها شبه معدوم، فبتحجب فورًا حتى
@@ -122,11 +127,19 @@ class SecurityMonitor {
   static const Set<SecurityBlockReason> _immediateReasons = <SecurityBlockReason>{
     SecurityBlockReason.debugger,
     SecurityBlockReason.instrumentation,
+    // 🔒 [تطوير ٢ - تحديث] مطابقة اسم حرفية لثنائيات فريدا بس (مفيش سبب شرعي
+    // يخلّي أب عملية طالب عادي يبقى اسمه كده) — نفس درجة الثقة في
+    // instrumentation (مطابقة اسم موديول frida) بالظبط، فمعاملتها زيها هنا.
+    SecurityBlockReason.suspiciousParent,
   };
 
   /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
   int? _execBaselineRwx;
   String _lastHookInfo = '';
+
+  /// 🔒 [تطوير ١] تسجيل مرة واحدة بس لو الإشعار الفوري مش شغّال (تشخيص، مش
+  /// حجب)، عشان ما نكررش نفس السطر في اللوج كل فحص دوري.
+  bool _dllNotifyInactiveLogged = false;
 
   /// 🔒 [تحسين الدقة - ٢] تتبّع تأكيد الـthread الغريب: مفتاح (عنوان:نوع) آخر
   /// لقطة، ووقت أول ظهور ليها، واتأكدت ولا لأ. أي فحص من غير الإشارة دي (أو
@@ -168,6 +181,11 @@ class SecurityMonitor {
     // اللي اتقفل ويعيد الفحص فورًا.
     SecurityConfig.instance.changes.addListener(_onConfigChanged);
     SecurityConfig.instance.start();
+    // 🔒 [تطوير ١] main() سجّل LdrRegisterDllNotification بقايمة ماركرز فاضية
+    // (TamperGuard لسه مش متاح وقتها). دلوقتي القايمة الكاملة متاحة — كمّلها
+    // أول حاجة، قبل حتى انتظار إعدادات السيرفر، عشان نقفل فترة "القايمة
+    // فاضية" بأسرع ما يمكن (أوفرلايز زي Steam/RTSS ممكن تتحمّل بدري جدًا).
+    unawaited(NativeSecurity.updateDllMonitorMarkers(TamperGuard.trustedModuleMarkers));
     unawaited(() async {
       await SecurityConfig.instance.ready;
       SecurityLog.write('monitor', 'config ${SecurityConfig.instance.describe()}');
@@ -611,6 +629,25 @@ class SecurityMonitor {
       } catch (_) {}
     }
 
+    // 🔒 [تطوير ٢ - تحديث] العملية الأب: ترقية من "مدعِّم بس" لحجب فوري مستقل.
+    // الطالب بيفتح التطبيق من الـexe العادي (explorer.exe أو أي launcher
+    // طبيعي)، ومفيش سبب شرعي يخلّي أب العملية يبقى واحد من ثنائيات فريدا نفسها
+    // (القايمة في IsSuspiciousParentName ضيقة جدًا وحرفية، زي
+    // _highConfidenceToolMarkers بالظبط). ⚠️ لازم تبقى `native.parentProcessSuspicious`
+    // بالتحديد — `parentProcessUnknown` (الأب خلص/مقدرناش نوصله، حالة شائعة
+    // وطبيعية جدًا) مالوش أي تأثير هنا خالص، ومتعمّد كده.
+    if (native != null &&
+        native.parentProcessSuspicious &&
+        cfg.runs('parent_process')) {
+      final d = _gate(_Detection(
+          SecurityBlockReason.suspiciousParent,
+          'parent_process',
+          'process:${native.parentProcessName}',
+          strong: true,
+          checkId: 'parent_process'));
+      if (d != null) return d;
+    }
+
     // 🔒 [الجزء 2] بترجّع (اسم، مسار) أول DLL غير موثوق، أو null لو مفيش.
     // بنبلّغ بالاسم + المسار بعد إزالة اسم مستخدم ويندوز منه
     // ([SecurityReporter.sanitize])، عشان لو طلع false positive كتير يبان أنهي
@@ -639,6 +676,40 @@ class SecurityMonitor {
             if (d != null) return d;
           }
         } catch (_) {}
+      }
+    }
+
+    // 🔒 [تطوير ١] نفس فكرة untrusted_module فوق، لكن من إشعار فوري
+    // (LdrRegisterDllNotification، مسجّل من main() من أول لحظة في حياة
+    // العملية) بدل لقطة دورية — بيمسك موديول اتحمّل وبعدين threads بتاعته
+    // بقت جوّه نطاقه هو بالظبط (زي Frida المُعاد تسميته في `frida -f`: مش
+    // manual-mapped فمش بيبان في foreign_thread، واسمه مش مطابق لقايمة
+    // substrings فمش بيبان في frida/untrusted_module العاديين، لكن أي حاجة
+    // برّه app_dir/win_dir هتتمسك هنا لحظة تحميلها مباشرة).
+    // ⚠️ الفحص جوّه الكولباك مبسّط عمدًا (مسار/اسم بس، بلا IsModuleSigned —
+    // راجع التعليق في native_checks.h)، يعني أضيق من untrusted_module العادي
+    // (مفيش عفو "موقّع = موثوق" هنا). مفعّل افتراضيًا (dll_notify: (true, true)
+    // في security_config.dart) بطلبك رغم كده — راجع تقارير event=dll_notify
+    // بانتظام أول فترة (أوفرلايز موقّعة بتوقيع مش في الماركرز المعروفة، أو
+    // اتحمّلت قبل ما updateDllMonitorMarkers يوصّل القايمة الكاملة، هي أرشح
+    // مصدر false positive) وجاهز تقفله من لوحة التحكم فورًا لو لزم.
+    if (native != null) {
+      if (!native.dllNotifyActive) {
+        if (!_dllNotifyInactiveLogged) {
+          _dllNotifyInactiveLogged = true;
+          SecurityLog.write(
+              'dll_notify', 'inactive (API unavailable or registration failed)');
+        }
+      } else if (cfg.runs('dll_notify') &&
+          native.dllNotifyUntrustedName.isNotEmpty) {
+        final d = _gate(_Detection(
+            SecurityBlockReason.untrustedModuleFast,
+            'dll_notify',
+            '${native.dllNotifyUntrustedName} @ ${native.dllNotifyUntrustedPath} '
+                '(count=${native.dllNotifyUntrustedCount}/${native.dllNotifyTotalCount})',
+            strong: true,
+            checkId: 'dll_notify'));
+        if (d != null) return d;
       }
     }
 
@@ -686,6 +757,21 @@ class SecurityMonitor {
       if (native.frida) corroborators.add('frida_module:${native.fridaModule}');
       if (native.untrustedName.isNotEmpty) {
         corroborators.add('untrusted_module:${native.untrustedName}');
+      }
+      // 🔒 [تطوير ١] نفس دمج untrusted_module، لكن من مصدر الإشعار الفوري —
+      // مفيد خصوصًا لو dll_notify نفسه لسه "مراقبة فقط" من اللوحة (مبيحجبش
+      // لوحده) بس بيقدر يدعّم إشارة الـthread الغريب المؤكَّدة هنا.
+      if (native.dllNotifyUntrustedName.isNotEmpty &&
+          native.dllNotifyUntrustedName != native.untrustedName) {
+        corroborators.add('dll_notify:${native.dllNotifyUntrustedName}');
+      }
+      // 🔒 [تطوير ٢ - تحديث] العملية الأب بقى ليها فحص مستقل فوق (قبل الدمج
+      // ده بكتير) بيرجع ويحجب قبل ما نوصل هنا أصلًا لو parent_process مفعّل.
+      // السطر ده فضل بس كشبكة أمان: لو حد قفل parent_process تحديدًا من
+      // اللوحة (enabled=false) بس سايب foreign_thread شغّال، لسه الإشارة
+      // تقدر تدعّم التأكيد هنا من غير ما تحجب لوحدها.
+      if (native.parentProcessSuspicious) {
+        corroborators.add('parent_process:${native.parentProcessName}');
       }
       final rwxGrowth = native.rwxPrivate - (_firstScanRwx ?? native.rwxPrivate);
       if (rwxGrowth >= SecurityPolicy.rwxCorroborationGrowth) {

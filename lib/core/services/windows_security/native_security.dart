@@ -30,6 +30,15 @@ class NativeCheckResult {
     this.rwxPrivateKb = 0,
     this.foreignThreadSignal = '',
     this.foreignThreadPath = '',
+    this.dllNotifyUntrustedName = '',
+    this.dllNotifyUntrustedPath = '',
+    this.dllNotifyUntrustedCount = 0,
+    this.dllNotifyTotalCount = 0,
+    this.dllNotifyActive = false,
+    this.parentProcessName = '',
+    this.parentProcessPath = '',
+    this.parentProcessSuspicious = false,
+    this.parentProcessUnknown = false,
   });
 
   final bool debugger;
@@ -61,6 +70,34 @@ class NativeCheckResult {
   /// مسار الملف لو نوع الـ thread الغريب `image` (فاضي غير كده).
   final String foreignThreadPath;
 
+  /// 🔒 [تطوير ١] لقطة من LdrRegisterDllNotification (مسجّل في main()، مستقل
+  /// تمامًا عن توقيت الفحص الدوري ده). أول موديول untrusted اتبلّغ عنه منذ
+  /// إقلاع العملية، أو فاضي. ⚠️ فحص مبسّط (مسار/اسم بس، بلا توقيع) — راجع
+  /// التعليق في native_checks.h.
+  final String dllNotifyUntrustedName;
+  final String dllNotifyUntrustedPath;
+
+  /// كام موديول untrusted اتبلّغ عنه من أول تشغيل التطبيق (مش بس آخر فحص).
+  final int dllNotifyUntrustedCount;
+
+  /// كل الموديولات اللي الكولباك اتنادى عليها (تشخيص/فحص صحة الآلية نفسها).
+  final int dllNotifyTotalCount;
+
+  /// false = الـAPI مش متاحة (ويندوز قديم جدًا) أو التسجيل فشل: fail-open.
+  final bool dllNotifyActive;
+
+  /// 🔒 [تطوير ٢] العملية الأب — إشارة **مؤيّدة بس**، عمدًا بلا حجب مستقل بيها.
+  final String parentProcessName;
+  final String parentProcessPath;
+
+  /// true = الاسم من قايمة ضيقة (أدوات حقن فريدا بس). مساحة FP حقيقية لو
+  /// استُخدمت لوحدها (cmd/PowerShell/Terminal launchers شرعية)، فبتتدمج بس
+  /// كمؤيّد في instrumentation_confirmed.
+  final bool parentProcessSuspicious;
+
+  /// true = العملية الأب خلصت أو مقدرناش نوصلها (شائع جدًا وطبيعي).
+  final bool parentProcessUnknown;
+
   /// 🔒 [تحسين الدقة] النوع المستخرج من الإشارة (`thread:<hex>:<kind>`):
   /// `private` (MEM_PRIVATE ← توقيع manual mapping) / `image` / `mapped` /
   /// `unknown`. فاضي لو مفيش إشارة. صيغة قديمة من غير kind = `unknown`.
@@ -86,7 +123,12 @@ class NativeCheckResult {
       'hookInfo=${hookInfo.isEmpty ? '-' : hookInfo} '
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
       'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}'
-      '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'}';
+      '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'} '
+      'dllNotify=${dllNotifyActive ? '' : 'inactive:'}'
+      '${dllNotifyUntrustedName.isEmpty ? '-' : dllNotifyUntrustedName}'
+      '(total=$dllNotifyTotalCount,untrusted=$dllNotifyUntrustedCount) '
+      'parent=${parentProcessUnknown ? '?' : (parentProcessName.isEmpty ? '-' : parentProcessName)}'
+      '${parentProcessSuspicious ? '!' : ''}';
 }
 
 /// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
@@ -209,10 +251,35 @@ class NativeSecurity {
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
         foreignThreadSignal: _str(raw['foreignThreadSignal']),
         foreignThreadPath: _str(raw['foreignThreadPath']),
+        dllNotifyUntrustedName: _str(raw['dllNotifyUntrustedName']),
+        dllNotifyUntrustedPath: _str(raw['dllNotifyUntrustedPath']),
+        dllNotifyUntrustedCount: _int(raw['dllNotifyUntrustedCount']),
+        dllNotifyTotalCount: _int(raw['dllNotifyTotalCount']),
+        dllNotifyActive: raw['dllNotifyActive'] == true,
+        parentProcessName: _str(raw['parentProcessName']),
+        parentProcessPath: _str(raw['parentProcessPath']),
+        parentProcessSuspicious: raw['parentProcessSuspicious'] == true,
+        parentProcessUnknown: raw['parentProcessUnknown'] == true,
       );
     } catch (_) {
       return null;
     }
+  }
+
+  /// 🔒 [تطوير ١] بيبعت لـ native قايمة TamperGuard.trustedModuleMarkers
+  /// الكاملة، عشان يحدّث الماركرز اللي LdrRegisterDllNotification بيستخدمها
+  /// (المسجّلة بقايمة فاضية من main() قبل ما Dart يبدأ أصلًا). يتنادى مرة
+  /// واحدة بس، بدري قد ما يمكن بعد أول فتحة (راجع SecurityMonitor). فشل
+  /// الاتصال هنا "صامت" ومش خطير: الفحص الدوري العادي (untrusted_module)
+  /// لسه شغّال بنفس القايمة في كل الأحوال.
+  static Future<void> updateDllMonitorMarkers(
+      List<String> trustedModuleMarkers) async {
+    try {
+      await _channel
+          .invokeMethod<bool>(
+              'updateDllMonitorMarkers', trustedModuleMarkers)
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
   }
 
   /// 🔒 التحكم عن بُعد: جلسة Remote Desktop + الإدخال المحقون.

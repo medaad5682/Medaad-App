@@ -322,7 +322,47 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.foreign_thread_signal);
           map[flutter::EncodableValue("foreignThreadPath")] =
               flutter::EncodableValue(r.foreign_thread_path);
+          // 🔒 [تطوير ١] لقطة من حالة LdrRegisterDllNotification (مسجّلة من
+          // main()، مستقلة تمامًا عن توقيت الفحص الدوري ده).
+          map[flutter::EncodableValue("dllNotifyUntrustedName")] =
+              flutter::EncodableValue(r.dll_notify_untrusted_name);
+          map[flutter::EncodableValue("dllNotifyUntrustedPath")] =
+              flutter::EncodableValue(r.dll_notify_untrusted_path);
+          map[flutter::EncodableValue("dllNotifyUntrustedCount")] =
+              flutter::EncodableValue(
+                  static_cast<int32_t>(r.dll_notify_untrusted_count));
+          map[flutter::EncodableValue("dllNotifyTotalCount")] =
+              flutter::EncodableValue(
+                  static_cast<int32_t>(r.dll_notify_total_count));
+          map[flutter::EncodableValue("dllNotifyActive")] =
+              flutter::EncodableValue(r.dll_notify_active);
+          // 🔒 [تطوير ٢] العملية الأب — إشارة مؤيّدة بس (راجع التعليق في
+          // native_checks.h وsecurity_monitor.dart).
+          map[flutter::EncodableValue("parentProcessName")] =
+              flutter::EncodableValue(r.parent_process_name);
+          map[flutter::EncodableValue("parentProcessPath")] =
+              flutter::EncodableValue(r.parent_process_path);
+          map[flutter::EncodableValue("parentProcessSuspicious")] =
+              flutter::EncodableValue(r.parent_process_suspicious);
+          map[flutter::EncodableValue("parentProcessUnknown")] =
+              flutter::EncodableValue(r.parent_process_unknown);
           result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "updateDllMonitorMarkers") {
+          // 🔒 [تطوير ١] Dart بيتصل بالميثود ده مرة واحدة بس بعد ما
+          // TamperGuard.trustedModuleMarkers يبقى متاح (أول فتحة)، عشان
+          // يقفل الفجوة القصيرة اللي الإشعار الفوري كان شغّال فيها بقايمة
+          // فاضية (من وقت RegisterDllLoadMonitor({}) في main() لحد هنا).
+          std::vector<std::string> trusted;
+          if (const auto* list =
+                  std::get_if<flutter::EncodableList>(call.arguments())) {
+            for (const auto& v : *list) {
+              if (const auto* s = std::get_if<std::string>(&v)) {
+                trusted.push_back(*s);
+              }
+            }
+          }
+          UpdateDllMonitorMarkers(trusted);
+          result->Success(flutter::EncodableValue(true));
         } else if (call.method_name() == "getRemoteControlStatus") {
           // 🔒 كشف التحكم عن بُعد: جلسة Remote Desktop + الإدخال المحقون
           // (راجع remote_control_check.h). الأرجومنت: {monitorInput: bool,

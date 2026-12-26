@@ -13,6 +13,7 @@
 
 #include "flutter_window.h"
 #include "integrity_check.h"
+#include "native_checks.h"
 #include "process_hardening.h"
 #include "utils.h"
 
@@ -328,7 +329,18 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   ::SetUnhandledExceptionFilter(CrashHandler);
   PreloadSystemDlls();
+
+  // 🔒 [تطوير ١] أول حاجة تمامًا، قبل أي حاجة تانية حتى الـlog الأول: بيسجّل
+  // LdrRegisterDllNotification عشان يغطي أي موديول يتحمّل من أول لحظة ممكنة
+  // في حياة العملية (بما فيها نافذة الحقن بتاعة `frida -f` اللي بتخلص قبل ما
+  // أي كود تاني بتاعنا يتنفذ أصلًا). القايمة فاضية دلوقتي عمدًا (Dart لسه ما
+  // بدأش)؛ Dart بيكمّلها بعدين بقايمة TamperGuard الكاملة عن طريق
+  // updateDllMonitorMarkers (راجع app_secret_channel.cpp) من غير ما يصفّر
+  // اللي اتسجّل قبل كده.
+  RegisterDllLoadMonitor({});
+
   Log("=== startup begin ===");
+  Log("dll load monitor registered (pre-markers)");
   {
     char cfg[400];
     sprintf_s(cfg,

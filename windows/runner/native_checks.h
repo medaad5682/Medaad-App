@@ -75,12 +75,64 @@ struct NativeCheckResult {
 
   // مسار الملف (UTF-8) لو النوع image (فاضي لو غير معروف/مش image).
   std::string foreign_thread_path;
+
+  // 🔒 [تطوير ١] LdrRegisterDllNotification — بيتسجّل *مرة واحدة* في main()
+  // قبل أي حاجة تانية (راجع RegisterDllLoadMonitor تحت)، ومستقل تمامًا عن
+  // توقيت أي لقطة دورية: كل موديول بيتحمّل في حياة العملية بيتفحص فورًا لحظة
+  // تحميله جوّه الـloader lock نفسه. ده بيقفل بالظبط الفجوة الزمنية اللي خلّت
+  // foreign_thread وuntrusted_module يفوّتوا موديول Frida المعاد تسميته في
+  // حالة `frida -f` (الموديول بيتحمّل بـLoadLibrary عادي باسم عشوائي، مش
+  // manual-mapped، فمش بيبان في أي لقطة بعدها لأن threads بتاعه واقعة جوّه
+  // نطاقه هو بالظبط).
+  // ⚠️ الفحص جوّه الكولباك *مبسّط عمدًا* (مسار/اسم بس، من غير IsModuleSigned):
+  // أي I/O أو قفل تاني جوّه الـloader lock خطر (deadlock محتمل). يعني
+  // "untrusted" هنا معناها "برّه app_dir/win_dir/الماركرز المعروفة"، مش بالضرورة
+  // "اتأكد إنه مش موقّع" — ده بيتأكد بعدين لو احتجت في المسار العادي.
+  std::string dll_notify_untrusted_name;  // أول موديول اتبلّغ عنه (منذ الإقلاع)
+  std::string dll_notify_untrusted_path;
+  int dll_notify_untrusted_count = 0;  // كام موديول untrusted من أول تشغيل التطبيق
+  int dll_notify_total_count = 0;      // كل الموديولات (تشخيص/فحص صحة)
+  bool dll_notify_active = false;  // false = API مش متاحة أو التسجيل فشل: fail-open
+
+  // 🔒 [تطوير ٢] العملية الأب — إشارة **مؤيّدة بس**، عمدًا بلا حجب مستقل بيها
+  // (راجع الشرح في security_monitor.dart: مساحة false positive حقيقية —
+  // cmd.exe/PowerShell/Windows Terminal لانشرات شرعية شائعة جدًا). المصدر:
+  // PROCESS_BASIC_INFORMATION.InheritedFromUniqueProcessId، بيتسجّل مرة واحدة
+  // وقت إنشاء العملية ومش بيتغيّرش. ⚠️ fail-open بالكامل: العملية الأب بتخلص
+  // بشكل طبيعي جدًا (الـshell اللي شغّل التطبيق وقفل)، فده لوحده مش دليل.
+  std::string parent_process_name;
+  std::string parent_process_path;
+  bool parent_process_suspicious = false;  // اسم من قايمة ضيقة (أدوات فريدا بس)
+  bool parent_process_unknown = false;     // خلصت/مقدرناش نوصلها
 };
 
 // [trusted_name_markers]: أجزاء أسماء (lowercase) لـ DLLs شرعية بتتحقن في كل
 // العمليات (Steam overlay...). بتيجي من Dart (مصدر واحد: TamperGuard).
 NativeCheckResult RunNativeChecks(
     const std::vector<std::string>& trusted_name_markers);
+
+// 🔒 [تطوير ١] يتنادى *مرة واحدة بس*، في أول wWinMain() قبل أي حاجة تانية
+// (قبل حتى إنشاء DartProject). بيسجّل كولباك جوّه ntdll هيفضل شغّال طول عمر
+// العملية، فمفيش داعي نلغيه. `trusted_name_markers` ممكن تكون فاضية هنا
+// (Dart لسه ما بدأش) — استخدم UpdateDllMonitorMarkers تحت لما تبقى القايمة
+// الكاملة متاحة؛ لحد ما يحصل ده، أي حاجة برّه app_dir/win_dir بتتعتبر untrusted
+// (تقرير بس افتراضيًا، راجع security_config.dart: dll_notify).
+void RegisterDllLoadMonitor(const std::vector<std::string>& trusted_name_markers);
+
+// 🔒 [تطوير ١] تحديث قايمة الماركرز الموثوقة بعد ما Dart يبدأ (TamperGuard
+// هو المصدر الواحد). آمن يتنادى من أي وقت/thread. ما بيمسحش الموديولات اللي
+// اتسجّلت untrusted قبل كده (دي لقطة تاريخية من أول الإقلاع، مش هدفها تتصفّر).
+void UpdateDllMonitorMarkers(const std::vector<std::string>& trusted_name_markers);
+
+// 🔒 [تطوير ٢] فحص العملية الأب. آمن يتنادى من أي thread وأي وقت؛ fail-open
+// تمامًا (مفيش حكم إيجابي كاذب لو العملية الأب خلصت أو الـPID اتجدد).
+struct ParentProcessInfo {
+  std::string name;  // اسم الملف فقط (lowercase)، فاضي لو unknown
+  std::string path;
+  bool suspicious = false;  // من قايمة ضيقة (أدوات حقن فريدا بس)
+  bool unknown = false;
+};
+ParentProcessInfo GetParentProcessInfo();
 
 struct HardwareFingerprint {
   // كل واحد = SHA-256 مملّح (hex، 32 حرف). فاضي = العنصر ده مش متاح.

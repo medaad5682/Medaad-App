@@ -76,6 +76,22 @@ class SecurityConfig {
     // (بعد تحسين الدقة: الـ MEM_IMAGE الموثوق بيتتجاهل، والإشارة لازم تتأكد في فحصين
     // متتاليين، والحجب القوي `instrumentation_confirmed` بيتحكم فيه نفس المفتاح ده.)
     'foreign_thread': (true, true),
+    // 🔒 [تطوير ١] إشعار فوري (LdrRegisterDllNotification) لنفس فكرة
+    // untrusted_module، بس الفحص جوّه الكولباك *أضيق عمدًا* (مسار/اسم بس، بلا
+    // IsModuleSigned — خطر deadlock لو عملنا I/O جوّه loader lock ويندوز).
+    // يعني أي DLL موقّع بتوقيع صالح (حتى لو ناشر مش معروف) بياخد عفو تلقائي في
+    // untrusted_module العادي، لكن **مش هنا** — فده احتمال false-positive حقيقي
+    // وأعلى من untrusted_module نفسه، مش مجرد نفس الفحص بتوقيت مختلف.
+    // ⚠️ مفعّل افتراضيًا بطلب منك رغم كده (زي foreign_thread بالظبط) — راجع
+    // تقارير event=dll_notify بانتظام أول فترة، وجاهز تقفله من لوحة التحكم
+    // (enabled=false) فورًا لو بانت false positives (أوفرلايز موقّعة بتوقيع مش
+    // في الماركرز المعروفة أرشح احتمال يحصل).
+    'dll_notify': (true, true),
+    // 🔒 [تطوير ٢ - تحديث] العملية الأب: ترقية من "مدعِّم بس" لحجب فوري مستقل
+    // (راجع السبب في security_error_codes.dart: suspiciousParent). "unknown"
+    // (الأب خلص/مقدرناش نوصله) عمره ما بيدخل هنا أصلًا — الشرط على suspicious
+    // بس، فالطالب العادي (فاتح من الـexe الطبيعي) مش متأثر خالص.
+    'parent_process': (true, true),
   };
 
   Map<String, bool> _enabled = <String, bool>{

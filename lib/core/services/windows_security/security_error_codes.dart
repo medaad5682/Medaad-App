@@ -52,6 +52,20 @@ enum SecurityBlockReason {
   // جدًا، فبيتعامل كإشارة قوية (حجب لاصق). كود مستقل عشان تفرّقه عن foreignThread
   // الضعيفة، لكن بيتحكم فيه نفس مفتاح foreign_thread في لوحة التحكم.
   instrumentationConfirmed,
+  // 🔒 [تطوير ١] زي untrustedModule بالظبط (DLL جوّه عمليتنا من مكان غير
+  // موثوق)، لكن مصدر الاكتشاف مختلف: إشعار فوري (LdrRegisterDllNotification،
+  // مسجّل من أول main()) بدل لقطة دورية. كود مستقل عشان تفرّق أنهي آلية
+  // اكتشفت، لكن بيتفعّل/يتقفل بمفتاح مستقل بردو (dll_notify) من لوحة التحكم.
+  // ⚠️ الفحص جوّه الكولباك مبسّط (مسار/اسم بس، بلا توقيع) — راجع native_checks.h.
+  untrustedModuleFast,
+  // 🔒 [تطوير ٢ - تحديث] العملية الأب اسمها مطابق *حرفيًا* لثنائيات فريدا نفسها
+  // (frida.exe / frida-helper-32/64.exe / frida-server.exe / frida-portal.exe
+  // — راجع IsSuspiciousParentName في native_checks.cpp). الطالب بيفتح التطبيق
+  // من الـexe العادي (عن طريق explorer.exe أو أي launcher طبيعي)، فمفيش سبب
+  // شرعي واحد يخلّي أب التطبيق عملية اسمها كده — نفس منطق
+  // knownToolHighConfidence بالظبط. "الأب خلص/مقدرناش نوصله" (unknown) حالة
+  // منفصلة تمامًا وعمرها ما بتدخل هنا (fail-open).
+  suspiciousParent,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -71,6 +85,8 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.injectedInput: '0xE1DE',
   SecurityBlockReason.foreignThread: '0xE1E3',
   SecurityBlockReason.instrumentationConfirmed: '0xE1E8',
+  SecurityBlockReason.untrustedModuleFast: '0xE1ED',
+  SecurityBlockReason.suspiciousParent: '0xE1F2',
 };
 
 /// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
@@ -94,4 +110,6 @@ const Map<SecurityBlockReason, String> securityCheckIds = {
   // نفس مفتاح foreign_thread: قفله من اللوحة بيقفل الاتنين (مفيش id جديد محتاج
   // تعديل في الباك إند).
   SecurityBlockReason.instrumentationConfirmed: 'foreign_thread',
+  SecurityBlockReason.untrustedModuleFast: 'dll_notify',
+  SecurityBlockReason.suspiciousParent: 'parent_process',
 };

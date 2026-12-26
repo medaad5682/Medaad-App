@@ -524,6 +524,14 @@ HookScan DetectApiHooks() {
       {L"kernelbase.dll", "GetModuleHandleExW", T::kCritical},
       {L"kernelbase.dll", "VirtualQuery", T::kCritical},
 
+      // ── [تطوير ٣] حماية ذاتية للإضافتين الجداد (لا سبب شرعي لـEDR/AV يعمل
+      //    hook عليهم تحديدًا، فالخطر false-positive منهم منخفض زي باقي
+      //    kCritical فوق): لو حد نجح يـhook الدالتين دول، التسجيل الفوري
+      //    (LdrRegisterDllNotification) وفحص العملية الأب (عبر
+      //    QueryFullProcessImageNameW) ممكن يتعطّلوا بصمت من غير ما نلاحظ ──
+      {L"ntdll.dll", "LdrRegisterDllNotification", T::kCritical},
+      {L"kernelbase.dll", "QueryFullProcessImageNameW", T::kCritical},
+
       // ═══ تشخيص فقط (EDR/AV بتعمل عليها hooks شرعية) ══════════════════════
       // أدوات إخفاء الـ debugger (ScyllaHide وأمثالها)
       {L"ntdll.dll", "NtSetInformationThread", T::kEdrProne},
@@ -692,6 +700,236 @@ bool IsTrustedModulePath(const std::wstring& path,
     if (lname.find(t) != std::wstring::npos) return true;
   }
   return IsModuleSigned(path);
+}
+
+// نسخة "آمنة جوّه الـloader lock" من IsTrustedModulePath فوق: مقارنة
+// مسار/اسم بس، من غير IsModuleSigned (بتعمل I/O وWinVerifyTrust، واللي ممكن
+// تاخد أقفال تانية أو تستغرق وقت — خطر لو اتنادت من جوّه كولباك
+// LdrRegisterDllNotification، اللي بينفذ جوّه loader lock ويندوز نفسه).
+// false هنا معناها "لسه مش مؤكد موثوق بالفحص السريع ده"، مش "مؤكد untrusted
+// بتوقيع" — الفرق مقصود ومهم لتفسير النتيجة صح.
+bool IsTrustedModulePathFast(const std::wstring& path,
+                             const std::vector<std::wstring>& trusted_markers,
+                             const std::wstring& app_dir,
+                             const std::wstring& win_dir) {
+  const std::wstring lpath = LowerW(path);
+  if (StartsWith(lpath, app_dir) || StartsWith(lpath, win_dir)) return true;
+  const std::wstring lname = LowerW(BaseName(path));
+  for (const std::wstring& t : trusted_markers) {
+    if (lname.find(t) != std::wstring::npos) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [تطوير ١] LdrRegisterDllNotification — إشعار فوري (event-driven) عند أي
+// LoadLibrary جوّه عمليتنا، بدل الاعتماد على لقطة دورية (polling) ممكن تفوّت
+// thread/موديول عمره مللي ثواني. التعريفات دي موجودة فعليًا في ntdll بس مش
+// معلنة في winternl.h القياسي في كل نسخ الـ SDK، فبنعلنها إحنا بنفس التخطيط
+// الثنائي الموثّق رسميًا من Microsoft (صفحة LdrRegisterDllNotification نفسها،
+// devnotes). محمي بـ include-guard عشان لو نسخة أحدث من الـ SDK عرّفتها
+// بالفعل.
+// ---------------------------------------------------------------------------
+#ifndef MEDAAD_LDR_DLL_NOTIFICATION_DECLARED
+#define MEDAAD_LDR_DLL_NOTIFICATION_DECLARED
+constexpr ULONG kMedaadLdrDllNotificationReasonLoaded = 1;
+
+struct MedaadLdrDllLoadedData {
+  ULONG Flags;
+  const UNICODE_STRING* FullDllName;
+  const UNICODE_STRING* BaseDllName;
+  PVOID DllBase;
+  ULONG SizeOfImage;
+};
+
+// الـunion الحقيقي فيه حالة Unloaded كمان، بس نفس التخطيط بالظبط لغرضنا
+// (بنفحص الـReason قبل ما نلمس أي حقل)، فمستغنيين عن تعريفها لوحدها.
+union MedaadLdrDllNotificationData {
+  MedaadLdrDllLoadedData Loaded;
+};
+
+using MedaadLdrDllNotificationFn = VOID(NTAPI*)(
+    ULONG NotificationReason,
+    const MedaadLdrDllNotificationData* NotificationData, PVOID Context);
+using LdrRegisterDllNotificationFn = LONG(NTAPI*)(
+    ULONG Flags, MedaadLdrDllNotificationFn NotificationFunction,
+    PVOID Context, PVOID* Cookie);
+#endif  // MEDAAD_LDR_DLL_NOTIFICATION_DECLARED
+
+struct DllNotifyContext {
+  std::vector<std::wstring> trusted_markers;
+  std::wstring app_dir;
+  std::wstring win_dir;
+};
+
+// 🔒 حالة عامة طول عمر العملية (عمدًا من غير تنظيف — التسجيل نفسه مرة واحدة
+// ومفيش استدعاء لإلغائه، فالحالة دي المفروض تفضل حية لحد خروج العملية).
+CRITICAL_SECTION g_dll_notify_lock;
+bool g_dll_notify_lock_ready = false;
+bool g_dll_notify_registered = false;
+DllNotifyContext* g_dll_notify_ctx = nullptr;
+std::wstring g_dll_notify_untrusted_name;
+std::wstring g_dll_notify_untrusted_path;
+int g_dll_notify_untrusted_count = 0;
+int g_dll_notify_total_count = 0;
+
+// ⚠️ بينفذ جوّه loader lock ويندوز: ممنوع تمامًا LoadLibrary/GetModuleHandle
+// لأغراض تانية، فتح ملفات، أو أي حاجة ممكن تاخد قفل تاني أو تستنى I/O —
+// ده ممكن يسبب deadlock للعملية كلها. الفحص هنا مقارنة سلاسل بس
+// (IsTrustedModulePathFast فوق)، وقفل CRITICAL_SECTION بتاعنا إحنا (سريع جدًا،
+// مفيش I/O جواه، آمن).
+VOID NTAPI DllNotifyCallback(ULONG reason,
+                             const MedaadLdrDllNotificationData* data,
+                             PVOID context) {
+  if (reason != kMedaadLdrDllNotificationReasonLoaded) return;
+  const auto* ctx = reinterpret_cast<const DllNotifyContext*>(context);
+  if (!ctx || !data || !data->Loaded.FullDllName) return;
+  const UNICODE_STRING& us = *data->Loaded.FullDllName;
+  if (!us.Buffer || us.Length == 0) return;
+
+  const std::wstring path(us.Buffer, us.Length / sizeof(wchar_t));
+  const bool trusted = IsTrustedModulePathFast(path, ctx->trusted_markers,
+                                                ctx->app_dir, ctx->win_dir);
+
+  ::EnterCriticalSection(&g_dll_notify_lock);
+  ++g_dll_notify_total_count;
+  if (!trusted) {
+    ++g_dll_notify_untrusted_count;
+    if (g_dll_notify_untrusted_name.empty()) {
+      g_dll_notify_untrusted_name = BaseName(path);
+      g_dll_notify_untrusted_path = path;
+    }
+  }
+  ::LeaveCriticalSection(&g_dll_notify_lock);
+}
+
+void DoRegisterDllLoadMonitor(const std::vector<std::string>& markers) {
+  if (g_dll_notify_registered) return;  // مرة واحدة بس طول عمر العملية
+  if (!g_dll_notify_lock_ready) {
+    ::InitializeCriticalSection(&g_dll_notify_lock);
+    g_dll_notify_lock_ready = true;
+  }
+
+  // الـContext لازم يعيش طول عمر العملية (الكولباك ممكن ينفذ في أي وقت لحد
+  // الخروج) — leak مقصود، مش bug.
+  auto* ctx = new DllNotifyContext();
+  for (const std::string& m : markers) {
+    const std::wstring w = LowerW(Widen(m));
+    if (!w.empty()) ctx->trusted_markers.push_back(w);
+  }
+  ctx->app_dir = AppDirLower();
+  ctx->win_dir = WindowsDirLower();
+  g_dll_notify_ctx = ctx;
+
+  HMODULE nt = ::GetModuleHandleW(L"ntdll.dll");
+  if (!nt) return;  // عمليًا مستحيل، بس fail-open بالتصميم
+  auto fn = reinterpret_cast<LdrRegisterDllNotificationFn>(
+      ::GetProcAddress(nt, "LdrRegisterDllNotification"));
+  if (!fn) return;  // ويندوز قديم جدًا (قبل فيستا تقريبًا): fail-open
+
+  PVOID cookie = nullptr;
+  const LONG status = fn(0, &DllNotifyCallback, ctx, &cookie);
+  g_dll_notify_registered = (status == 0 /*STATUS_SUCCESS*/);
+}
+
+void DoUpdateDllMonitorMarkers(const std::vector<std::string>& markers) {
+  if (!g_dll_notify_lock_ready || !g_dll_notify_ctx) return;
+  std::vector<std::wstring> wide;
+  wide.reserve(markers.size());
+  for (const std::string& m : markers) {
+    const std::wstring w = LowerW(Widen(m));
+    if (!w.empty()) wide.push_back(w);
+  }
+  ::EnterCriticalSection(&g_dll_notify_lock);
+  g_dll_notify_ctx->trusted_markers = std::move(wide);
+  ::LeaveCriticalSection(&g_dll_notify_lock);
+}
+
+void SnapshotDllNotify(NativeCheckResult* r) {
+  r->dll_notify_active = g_dll_notify_registered;
+  if (!g_dll_notify_lock_ready) return;
+  ::EnterCriticalSection(&g_dll_notify_lock);
+  r->dll_notify_untrusted_name = Narrow(g_dll_notify_untrusted_name);
+  r->dll_notify_untrusted_path = Narrow(g_dll_notify_untrusted_path);
+  r->dll_notify_untrusted_count = g_dll_notify_untrusted_count;
+  r->dll_notify_total_count = g_dll_notify_total_count;
+  ::LeaveCriticalSection(&g_dll_notify_lock);
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [تطوير ٢] العملية الأب — مؤشر إضافي **ضعيف** على وضع spawn (`frida -f`
+// بيبقى هو اللي عامل CreateProcess لتطبيقنا، مش أي launcher عادي). ⚠️
+// fail-open بالكامل: العملية الأب بتخلص بشكل طبيعي وشائع جدًا (الـshell اللي
+// شغّل التطبيق وقفل)، أو ممكن الـPID يتجدد لعملية تانية — في الحالتين دول
+// منرجعش حكم إيجابي كاذب، بنعلّم unknown بس.
+// ---------------------------------------------------------------------------
+struct FullProcessBasicInformation {
+  LONG ExitStatus;
+  PVOID PebBaseAddress;
+  ULONG_PTR AffinityMask;
+  ULONG_PTR BasePriority;
+  ULONG_PTR UniqueProcessId;
+  ULONG_PTR InheritedFromUniqueProcessId;
+};
+
+// قايمة ضيّقة **جدًا** ومتعمّدة: أسماء أدوات فريدا نفسها بس — من غير أي
+// مفسّر عام (python.exe/node.exe) عشان ما نديش إشارة (حتى مؤيّدة) ضد IDE أو
+// سكريبتات شرعية بيشغّلها طالب. كل اسم هنا بيدخل بس كمؤيّد في الدمج النهائي
+// (instrumentation_confirmed)، مش حجب مستقل، فالكلفة لو القايمة قصّرت منخفضة.
+bool IsSuspiciousParentName(const std::wstring& lower_name) {
+  static const wchar_t* kMarkers[] = {
+      L"frida.exe",        L"frida-helper-32.exe", L"frida-helper-64.exe",
+      L"frida-server.exe", L"frida-portal.exe",
+  };
+  for (const wchar_t* m : kMarkers) {
+    if (lower_name == m) return true;
+  }
+  return false;
+}
+
+ParentProcessInfo DoGetParentProcessInfo() {
+  ParentProcessInfo out;
+  const auto qip = GetNtQip();
+  if (!qip) {
+    out.unknown = true;
+    return out;
+  }
+
+  FullProcessBasicInformation pbi{};
+  ULONG ret_len = 0;
+  const LONG status = qip(::GetCurrentProcess(), 0 /*ProcessBasicInformation*/,
+                           &pbi, sizeof(pbi), &ret_len);
+  if (status != 0 /*STATUS_SUCCESS*/ ||
+      pbi.InheritedFromUniqueProcessId == 0) {
+    out.unknown = true;
+    return out;
+  }
+
+  const DWORD parent_pid =
+      static_cast<DWORD>(pbi.InheritedFromUniqueProcessId);
+  HANDLE h =
+      ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parent_pid);
+  if (!h) {
+    // الأب خلص بالفعل أو الـPID اتجدد لعملية تانية — طبيعي جدًا، مش إشارة.
+    out.unknown = true;
+    return out;
+  }
+
+  wchar_t buf[MAX_PATH * 2];
+  DWORD n = ARRAYSIZE(buf);
+  const bool ok = ::QueryFullProcessImageNameW(h, 0, buf, &n);
+  ::CloseHandle(h);
+  if (!ok || n == 0) {
+    out.unknown = true;
+    return out;
+  }
+
+  const std::wstring path(buf, n);
+  const std::wstring name = LowerW(BaseName(path));
+  out.name = Narrow(name);
+  out.path = Narrow(path);
+  out.suspicious = IsSuspiciousParentName(name);
+  return out;
 }
 
 // الترتيب = الخطورة (الأكبر هو اللي بيتبلّغ عنه لو لقينا أكتر من thread).
@@ -992,6 +1230,16 @@ std::string ReadDiskSerial() {
 // ---------------------------------------------------------------------------
 // الواجهة العامة
 // ---------------------------------------------------------------------------
+void RegisterDllLoadMonitor(const std::vector<std::string>& trusted_name_markers) {
+  DoRegisterDllLoadMonitor(trusted_name_markers);
+}
+
+void UpdateDllMonitorMarkers(const std::vector<std::string>& trusted_name_markers) {
+  DoUpdateDllMonitorMarkers(trusted_name_markers);
+}
+
+ParentProcessInfo GetParentProcessInfo() { return DoGetParentProcessInfo(); }
+
 NativeCheckResult RunNativeChecks(
     const std::vector<std::string>& trusted_name_markers) {
   NativeCheckResult r;
@@ -1054,6 +1302,20 @@ NativeCheckResult RunNativeChecks(
     r.foreign_thread_signal = ft.signal;
     r.foreign_thread_path = ft.path;
   }
+
+  // 🔒 [تطوير ١] لقطة من حالة الإشعار الفوري (مسجّل من أول main()، راجع
+  // RegisterDllLoadMonitor). مستقل تمامًا عن ListModules() فوق.
+  SnapshotDllNotify(&r);
+
+  // 🔒 [تطوير ٢] العملية الأب — إشارة مؤيّدة بس (راجع التعليق في الهيدر).
+  {
+    const ParentProcessInfo pp = GetParentProcessInfo();
+    r.parent_process_name = pp.name;
+    r.parent_process_path = pp.path;
+    r.parent_process_suspicious = pp.suspicious;
+    r.parent_process_unknown = pp.unknown;
+  }
+
   return r;
 }
 
