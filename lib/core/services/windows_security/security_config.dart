@@ -73,6 +73,8 @@ class SecurityConfig {
     // ⚠️ مفعّل افتراضيًا بطلب منك رغم عدم وجود بيانات false-positive حقيقية
     // لسه — راجع التقارير بانتظام أول فترة (event foreign_thread) وجاهز
     // تقفله من لوحة التحكم (enabled=false) فورًا لو بانت false positives.
+    // (بعد تحسين الدقة: الـ MEM_IMAGE الموثوق بيتتجاهل، والإشارة لازم تتأكد في فحصين
+    // متتاليين، والحجب القوي `instrumentation_confirmed` بيتحكم فيه نفس المفتاح ده.)
     'foreign_thread': (true, true),
   };
 

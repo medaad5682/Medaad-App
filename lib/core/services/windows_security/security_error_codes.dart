@@ -46,6 +46,12 @@ enum SecurityBlockReason {
   // ضعيفة عمدًا: بتتفعّل حسب إعداد foreign_thread من لوحة التحكم (مراقبة فقط
   // افتراضيًا لحد ما تراجع التقارير وتفعّله — زي remote_input بالظبط).
   foreignThread,
+  // 🔒 [تحسين الدقة - ٣] thread من ذاكرة MEM_PRIVATE (مش مربوطة بملف) اتأكد في
+  // فحصين متتاليين + إشارة مستقلة تانية في نفس الفحص (موديول frida بالاسم / DLL
+  // غير موثوق / نمو RWX بسيط). احتمال التصادم العرضي بين إشارتين مستقلتين ضعيف
+  // جدًا، فبيتعامل كإشارة قوية (حجب لاصق). كود مستقل عشان تفرّقه عن foreignThread
+  // الضعيفة، لكن بيتحكم فيه نفس مفتاح foreign_thread في لوحة التحكم.
+  instrumentationConfirmed,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -64,6 +70,7 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.remoteSession: '0xE1D9',
   SecurityBlockReason.injectedInput: '0xE1DE',
   SecurityBlockReason.foreignThread: '0xE1E3',
+  SecurityBlockReason.instrumentationConfirmed: '0xE1E8',
 };
 
 /// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
@@ -84,4 +91,7 @@ const Map<SecurityBlockReason, String> securityCheckIds = {
   SecurityBlockReason.remoteSession: 'remote_session',
   SecurityBlockReason.injectedInput: 'remote_input',
   SecurityBlockReason.foreignThread: 'foreign_thread',
+  // نفس مفتاح foreign_thread: قفله من اللوحة بيقفل الاتنين (مفيش id جديد محتاج
+  // تعديل في الباك إند).
+  SecurityBlockReason.instrumentationConfirmed: 'foreign_thread',
 };

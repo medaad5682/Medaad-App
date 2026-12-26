@@ -45,18 +45,30 @@ struct NativeCheckResult {
   int rwx_private_regions = 0;
   int rwx_private_kb = 0;
 
-  // 🔒 [إضافة] أول thread بتاع عمليتنا لقينا عنوان بدايته (Win32 start address)
+  // 🔒 [إضافة] أخطر thread بتاع عمليتنا لقينا عنوان بدايته (Win32 start address)
   // مش واقع جوّه نطاق أي موديول محمّل معروف (من ListModules). كود اتحقن
   // بـ manual mapping (زي حقن Frida الافتراضي على ويندوز، اللي عمدًا مش
   // بينادي LoadLibrary عشان يفضل غير ظاهر في فحص الموديولات فوق) لازم يشغّل
-  // thread خاص بيه في وقت ما، وبداية الـthread ده (عكس أي كود ينفّذه بعدين)
-  // بتفضل برّه كل المديولات المعروفة مهما حاول يستخفي.
-  // "thread:<hex>" لو اتلقى، أو فاضي = سليم / مقدرناش نحكم (fail-open).
-  // ⚠️ إشارة ضعيفة عمدًا (مش "strong"): نظريًا ممكن يحصل false positive مع
-  // بعض أدوات الـ thread pool أو drivers غريبة ما جرّبناهاش، فمتعاملة زي أي
-  // إشارة ضعيفة تانية في السياسة (تتبلّغ، وتتحجب بس لو اتكررت — راجع
-  // security_policy.dart) لحد ما تتجمّع تقارير كافية تأكد مفيش false positives.
+  // thread خاص بيه في وقت ما، وبداية الـthread ده بتفضل برّه كل المديولات
+  // المعروفة مهما حاول يستخفي.
+  //
+  // 🔒 [تحسين الدقة] العنوان لوحده مش كفاية للحكم، فبنصنّف مصدر الذاكرة
+  // (VirtualQuery واحد على العنوان ده بس):
+  //   "thread:<hex>:private" = MEM_PRIVATE (مش مربوطة بملف) ← توقيع manual
+  //                            mapping الحقيقي، ودي الوحيدة اللي تستاهل تتصعّد.
+  //   "thread:<hex>:image"   = MEM_IMAGE غير موثوق (أو مسار مجهول): مسار الملف في
+  //                            foreign_thread_path. الموثوق (مجلد التطبيق /
+  //                            ويندوز / قايمة الأسماء / توقيع صالح) بيتجاهل تمامًا
+  //                            ومش بيطلع هنا أصلًا.
+  //   "thread:<hex>:mapped"  = MEM_MAPPED (section مش image).
+  //   "thread:<hex>:unknown" = VirtualQuery فشل / نوع غير معروف.
+  // فاضي = سليم / مقدرناش نحكم (fail-open).
+  // ⚠️ التأكيد (نفس العنوان في فحصين متتاليين) والدمج مع إشارات تانية بيتم في Dart
+  // (security_monitor.dart) — الـ native بيرجّع لقطة واحدة بس.
   std::string foreign_thread_signal;
+
+  // مسار الملف (UTF-8) لو النوع image (فاضي لو غير معروف/مش image).
+  std::string foreign_thread_path;
 };
 
 // [trusted_name_markers]: أجزاء أسماء (lowercase) لـ DLLs شرعية بتتحقن في كل

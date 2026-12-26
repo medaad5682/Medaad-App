@@ -25,6 +25,14 @@ class SecurityPolicy {
   static const int strongDelayMinSec = 3;
   static const int strongDelayMaxSec = 15;
 
+  /// 🔒 true = الفحوصات القوية اللي false-positive فيها شبه معدوم (راجع
+  /// [SecurityMonitor._immediateReasons]: debugger + اسم موديول frida) بتحجب
+  /// **فورًا** وقت الاكتشاف في الفحص الدوري كمان، من غير التأخير العشوائي
+  /// [strongDelayMinSec]–[strongDelayMaxSec]. (التأخير ده كان مقصود لمنع المهاجم
+  /// من ربط لحظة الحجب بالفحص — فالتنازل عنه هنا اختيار صريح لصالح السرعة.)
+  /// باقي القوية (hook / RWX / DLL غير موثوق / VM ...) لسه بتتأخر.
+  static const bool immediateBlockNearZeroFp = true;
+
   // ── إشارات ضعيفة ─────────────────────────────────────────────────────────
   /// 🔒 [المرحلة 2 - ٤] نافذة منزلقة بدل "فحوصات متتالية": الإشارة الضعيفة
   /// بتتحجب لما تتسجّل [weakWindowHits] مرات (فحوصات مختلفة، مش لازم ورا بعض)
@@ -64,6 +72,26 @@ class SecurityPolicy {
   /// مشبوه. (التفعيل والحجب من لوحة التحكم: code_injection.)
   static const int rwxGrowthThreshold = 8;
 
+  /// 🔒 true = أي إشارة ضعيفة (foreign_thread / known_tool / remote_input) تتلقط
+  /// وقت فحص [SecurityMonitor.guard] قبل عملية حساسة (دخول، فيديو، PDF، امتحان)
+  /// بتحجب فورًا من غير عدّ [weakWindowHits]. الحجب ده غير لاصق: زر "إعادة
+  /// المحاولة" بيعيد الفحص ويرفعه لو الإشارة اختفت. الفحص الدوري في الخلفية لسه
+  /// بيستنى العدّ (عشان طالب في نص محاضرة ما يتقطعش على إشارة لحظية).
+  /// الفحص المقفول/المراقبة فقط من لوحة التحكم بيفضل ما بيحجبش (تقرير بس).
+  static const bool weakImmediateOnSensitiveOp = true;
+
+  /// 🔒 [تحسين الدقة - ٢] تأكيد الـthread الغريب: نفس العنوان بالظبط لازم يتسجّل
+  /// في فحصين متتاليين (من غير فحص نظيف بينهم) الفارق بينهم على الأقل المدة دي
+  /// (ملّي ثانية) قبل ما يتعامل كإشارة حقيقية. بيفلتر الـ race العابر (thread
+  /// بيتقفل وإحنا بنقرأه، أو فحص دوري + فحص [guard] ورا بعض في نفس اللحظة)،
+  /// والفحص الدوري كل 4–7 ثواني فالتأكيد بياخد فحص واحد زيادة بس.
+  static const int foreignThreadConfirmMinGapMs = 3000;
+
+  /// 🔒 [تحسين الدقة - ٣] نمو RWX "بسيط" (تحت [rwxGrowthThreshold]) بيعدّ كإشارة
+  /// مدعِّمة مع الـthread الغريب. لوحده ما بيحجبش (العتبة الأصلية لسه 8)؛ بس مع
+  /// thread من ذاكرة MEM_PRIVATE مؤكَّد بيتحوّل الاتنين لـ instrumentation_confirmed.
+  static const int rwxCorroborationGrowth = 2;
+
   /// 🔒 [٦] إعادة فحص سلامة الملفات (حجم/وقت + hash للمتغيّر) قبل العمليات دي.
   /// الحجب بيحصل بس لو الـ runner مبني بـ INTEGRITY_ENFORCE=1 (غير كده تقرير).
   static const Set<String> integrityRecheckOps = <String>{
@@ -100,5 +128,8 @@ class SecurityPolicy {
       'weakDelay=$weakDelayMinSec-${weakDelayMaxSec}s '
       'checkFailureThreshold=$checkFailureThreshold '
       'injected=$injectedClicksThreshold/${injectedWindowMs ~/ 1000}s '
-      'sticky=$stickyStrongBlock rwxGrowth=$rwxGrowthThreshold';
+      'sticky=$stickyStrongBlock rwxGrowth=$rwxGrowthThreshold '
+      'ftConfirmGap=${foreignThreadConfirmMinGapMs}ms rwxCorroborate=$rwxCorroborationGrowth '
+      'weakImmediateOnOp=$weakImmediateOnSensitiveOp '
+      'immediateNearZeroFp=$immediateBlockNearZeroFp';
 }

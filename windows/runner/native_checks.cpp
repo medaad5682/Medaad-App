@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <cwctype>
 #include <map>
 #include <string>
@@ -220,57 +221,6 @@ NtQueryInformationThreadFn GetNtQit() {
   if (!nt) return nullptr;
   return reinterpret_cast<NtQueryInformationThreadFn>(
       ::GetProcAddress(nt, "NtQueryInformationThread"));
-}
-
-// بيرجّع "thread:<hex start address>" لو لقى thread (غير بتاعنا إحنا) بداية
-// تنفيذه برّه أي موديول معروف، أو فاضي لو كله سليم/مقدرناش نحكم (fail-open).
-std::string DetectForeignThreadStart(const std::vector<LoadedModule>& modules) {
-  const std::vector<ModuleRange> ranges = BuildModuleRanges(modules);
-  if (ranges.empty()) return "";  // مقدرناش نبني النطاقات أصلًا: fail-open
-
-  const auto qit = GetNtQit();
-  if (!qit) return "";
-
-  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-  if (snap == INVALID_HANDLE_VALUE) return "";
-
-  const DWORD pid = ::GetCurrentProcessId();
-  const DWORD self_tid = ::GetCurrentThreadId();
-
-  THREADENTRY32 te;
-  te.dwSize = sizeof(te);
-  std::string result;
-  // سقف أمان: مفيش عملية طبيعية فيها آلاف الـthreads.
-  int guard = 0;
-  if (::Thread32First(snap, &te)) {
-    do {
-      if (++guard > 8192) break;
-      if (te.th32OwnerProcessID != pid) continue;
-      if (te.th32ThreadID == self_tid) continue;
-
-      HANDLE th = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
-                                te.th32ThreadID);
-      if (!th) continue;  // فشل فتح الهاندل: تجاهل الـthread ده بس (مش حجب)
-
-      PVOID start_addr = nullptr;
-      const LONG status =
-          qit(th, 9 /*ThreadQuerySetWin32StartAddress*/, &start_addr,
-              sizeof(start_addr), nullptr);
-      ::CloseHandle(th);
-      if (status != 0 /*STATUS_SUCCESS*/ || !start_addr) continue;
-
-      const UINT_PTR addr = reinterpret_cast<UINT_PTR>(start_addr);
-      if (!AddressInAnyModule(addr, ranges)) {
-        char buf[24];
-        std::snprintf(buf, sizeof(buf), "%llx",
-                      static_cast<unsigned long long>(addr));
-        result = std::string("thread:") + buf;
-        break;
-      }
-    } while (::Thread32Next(snap, &te));
-  }
-  ::CloseHandle(snap);
-  return result;
 }
 
 std::wstring AppDirLower() {
@@ -553,6 +503,178 @@ void ScanExecutablePrivate(NativeCheckResult* r) {
 }
 
 // ---------------------------------------------------------------------------
+// 🔒 [تحسين الدقة - ١] مصدر الذاكرة بدل الحكم على العنوان لوحده.
+// "العنوان برّه أي موديول في PEB" كافي للتشخيص بس مش للحجب: برامج antivirus/EDR
+// وقارئات الشاشة ممكن تشغّل threads بعناوين مش ظاهرة في قايمة الـPEB. فبنعمل
+// VirtualQuery واحد مستهدف على العنوان ده بالذات (مش مسح كامل) ونحكم بالنوع:
+//  • MEM_IMAGE   : مربوطة بملف على القرص. بنجيب مساره (GetMappedFileName) ونطبّق
+//                  نفس منطق الثقة بتاع فحص الـDLL غير الموثوق (مجلد التطبيق /
+//                  ويندوز / قايمة الأسماء / توقيع Authenticode). موثوق = تجاهل
+//                  تام (مش حتى إشارة ضعيفة). غير موثوق/مسار مجهول = "image".
+//  • MEM_PRIVATE : مش مربوطة بملف خالص = توقيع manual mapping الحقيقي → "private".
+//  • MEM_MAPPED  : section مش image (shared memory...) → "mapped" (ضعيفة).
+//  • State != COMMIT : الذاكرة اتحرّرت بين قراءة الـthread والاستعلام (race
+//                  عابر، thread بيتقفل) → تجاهل.
+// ---------------------------------------------------------------------------
+
+// بيحوّل مسار NT (\Device\HarddiskVolumeN\...) لمسار DOS (C:\...). false = مش
+// قادرين نحوّله (مسار شبكة مثلًا) → المستدعي بيعتبره غير موثوق (مش بنوسّع الثقة
+// عند الشك).
+bool NtPathToDosPath(const std::wstring& nt, std::wstring* dos) {
+  wchar_t drives[512] = {};
+  const DWORD n = ::GetLogicalDriveStringsW(ARRAYSIZE(drives) - 1, drives);
+  if (n == 0 || n >= ARRAYSIZE(drives)) return false;
+  const std::wstring lnt = LowerW(nt);
+  for (const wchar_t* p = drives; *p; p += std::wcslen(p) + 1) {
+    wchar_t drive[3] = {p[0], L':', L'\0'};
+    wchar_t target[1024] = {};
+    if (!::QueryDosDeviceW(drive, target, ARRAYSIZE(target))) continue;
+    const std::wstring dev = LowerW(std::wstring(target));  // أول سلسلة بس
+    if (dev.empty() || lnt.size() <= dev.size()) continue;
+    if (lnt.compare(0, dev.size(), dev) == 0 && lnt[dev.size()] == L'\\') {
+      *dos = std::wstring(drive) + nt.substr(dev.size());
+      return true;
+    }
+  }
+  return false;
+}
+
+// 🔒 منطق الثقة في مسار DLL (مشترك بين فحص "DLL غير موثوق" وفحص الـthread الغريب
+// عشان القرارين يفضلوا متطابقين): مجلد التطبيق / ويندوز / قايمة الأسماء /
+// توقيع صالح = موثوق.
+bool IsTrustedModulePath(const std::wstring& path,
+                         const std::vector<std::wstring>& trusted_markers,
+                         const std::wstring& app_dir,
+                         const std::wstring& win_dir) {
+  const std::wstring lpath = LowerW(path);
+  if (StartsWith(lpath, app_dir) || StartsWith(lpath, win_dir)) return true;
+  const std::wstring lname = LowerW(BaseName(path));
+  for (const std::wstring& t : trusted_markers) {
+    if (lname.find(t) != std::wstring::npos) return true;
+  }
+  return IsModuleSigned(path);
+}
+
+// الترتيب = الخطورة (الأكبر هو اللي بيتبلّغ عنه لو لقينا أكتر من thread).
+enum ThreadStartKind : int {
+  kStartGone = 0,        // الذاكرة اتحرّرت (race) → تجاهل
+  kStartImageTrusted = 1,  // MEM_IMAGE موثوق → تجاهل تام
+  kStartUnknown = 2,     // VirtualQuery فشل / نوع غير معروف
+  kStartMapped = 3,      // MEM_MAPPED
+  kStartImageUntrusted = 4,  // MEM_IMAGE غير موثوق أو مسار مجهول
+  kStartPrivate = 5,     // MEM_PRIVATE ← توقيع manual mapping
+};
+
+struct ThreadStartClass {
+  ThreadStartKind kind;
+  std::wstring path;  // مسار الملف (MEM_IMAGE بس)
+};
+
+ThreadStartClass ClassifyThreadStart(
+    UINT_PTR addr, const std::vector<std::wstring>& trusted_markers,
+    const std::wstring& app_dir, const std::wstring& win_dir) {
+  MEMORY_BASIC_INFORMATION mbi;
+  if (::VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) !=
+      sizeof(mbi)) {
+    return {kStartUnknown, L""};
+  }
+  if (mbi.State != MEM_COMMIT) return {kStartGone, L""};
+  if (mbi.Type == MEM_PRIVATE) return {kStartPrivate, L""};
+  if (mbi.Type == MEM_MAPPED) return {kStartMapped, L""};
+  if (mbi.Type != MEM_IMAGE) return {kStartUnknown, L""};
+
+  wchar_t buf[MAX_PATH * 2] = {};
+  const DWORD n = ::K32GetMappedFileNameW(
+      ::GetCurrentProcess(), reinterpret_cast<LPVOID>(addr), buf,
+      ARRAYSIZE(buf));
+  std::wstring dos;
+  if (n == 0 || n >= ARRAYSIZE(buf) ||
+      !NtPathToDosPath(std::wstring(buf, n), &dos)) {
+    return {kStartImageUntrusted, L""};  // مش قادرين نتحقق → مش موثوق
+  }
+  if (IsTrustedModulePath(dos, trusted_markers, app_dir, win_dir)) {
+    return {kStartImageTrusted, dos};
+  }
+  return {kStartImageUntrusted, dos};
+}
+
+struct ForeignThreadFinding {
+  std::string signal;  // "thread:<hex>:<private|image|mapped|unknown>" أو فاضي
+  std::string path;    // مسار الملف لو image
+};
+
+// بيرجّع أخطر thread (بتاع عمليتنا، غير الحالي) بداية تنفيذه برّه أي موديول
+// معروف في PEB، بعد تصنيف مصدر الذاكرة (فوق). فاضي = سليم / مقدرناش نحكم
+// (fail-open). الصيغة: "thread:<hex>:<kind>".
+ForeignThreadFinding DetectForeignThreadStart(
+    const std::vector<LoadedModule>& modules,
+    const std::vector<std::wstring>& trusted_markers,
+    const std::wstring& app_dir, const std::wstring& win_dir) {
+  ForeignThreadFinding best;
+  const std::vector<ModuleRange> ranges = BuildModuleRanges(modules);
+  if (ranges.empty()) return best;  // مقدرناش نبني النطاقات أصلًا: fail-open
+
+  const auto qit = GetNtQit();
+  if (!qit) return best;
+
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return best;
+
+  const DWORD pid = ::GetCurrentProcessId();
+  const DWORD self_tid = ::GetCurrentThreadId();
+
+  THREADENTRY32 te;
+  te.dwSize = sizeof(te);
+  ThreadStartKind best_kind = kStartGone;
+  // سقف أمان: مفيش عملية طبيعية فيها آلاف الـthreads.
+  int guard = 0;
+  if (::Thread32First(snap, &te)) {
+    do {
+      if (++guard > 8192) break;
+      if (te.th32OwnerProcessID != pid) continue;
+      if (te.th32ThreadID == self_tid) continue;
+
+      HANDLE th = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
+                                te.th32ThreadID);
+      if (!th) continue;  // فشل فتح الهاندل: تجاهل الـthread ده بس (مش حجب)
+
+      PVOID start_addr = nullptr;
+      const LONG status =
+          qit(th, 9 /*ThreadQuerySetWin32StartAddress*/, &start_addr,
+              sizeof(start_addr), nullptr);
+      ::CloseHandle(th);
+      if (status != 0 /*STATUS_SUCCESS*/ || !start_addr) continue;
+
+      const UINT_PTR addr = reinterpret_cast<UINT_PTR>(start_addr);
+      if (AddressInAnyModule(addr, ranges)) continue;
+
+      // برّه كل موديولات الـPEB: نحدد مصدر الذاكرة قبل ما نحكم.
+      const ThreadStartClass c =
+          ClassifyThreadStart(addr, trusted_markers, app_dir, win_dir);
+      if (c.kind == kStartGone || c.kind == kStartImageTrusted) continue;
+      if (c.kind <= best_kind) continue;
+
+      const char* label = "unknown";
+      switch (c.kind) {
+        case kStartPrivate: label = "private"; break;
+        case kStartImageUntrusted: label = "image"; break;
+        case kStartMapped: label = "mapped"; break;
+        default: break;
+      }
+      char buf[40];
+      std::snprintf(buf, sizeof(buf), "thread:%llx:%s",
+                    static_cast<unsigned long long>(addr), label);
+      best.signal = buf;
+      best.path = Narrow(c.path);
+      best_kind = c.kind;
+      if (best_kind == kStartPrivate) break;  // أخطر نوع، مفيش داعي نكمّل
+    } while (::Thread32Next(snap, &te));
+  }
+  ::CloseHandle(snap);
+  return best;
+}
+
+// ---------------------------------------------------------------------------
 // VM
 // ---------------------------------------------------------------------------
 std::string DetectVmByCpuid() {
@@ -765,18 +887,8 @@ NativeCheckResult RunNativeChecks(
     }
 
     if (r.untrusted_name.empty() && !m.path.empty()) {
-      const std::wstring lpath = LowerW(m.path);
-      if (StartsWith(lpath, app_dir) || StartsWith(lpath, win_dir)) continue;
-      bool allowed = false;
-      for (const std::wstring& t : trusted) {
-        if (lname.find(t) != std::wstring::npos) {
-          allowed = true;
-          break;
-        }
-      }
-      // 🔒 [المرحلة 2 - ١] موقّع توقيع صالح = موثوق (بدل قايمة الأسماء وحدها).
-      if (!allowed && IsModuleSigned(m.path)) allowed = true;
-      if (!allowed) {
+      // 🔒 [المرحلة 2 - ١] نفس منطق الثقة المشترك (راجع IsTrustedModulePath).
+      if (!IsTrustedModulePath(m.path, trusted, app_dir, win_dir)) {
         r.untrusted_name = Narrow(m.name);
         r.untrusted_path = Narrow(m.path);
       }
@@ -793,7 +905,12 @@ NativeCheckResult RunNativeChecks(
 
   // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (كود manual-mapped،
   // زي حقن Frida الافتراضي). مستقل عن توقيت أول فحص عكس فحص RWX فوق.
-  r.foreign_thread_signal = DetectForeignThreadStart(modules);
+  {
+    const ForeignThreadFinding ft =
+        DetectForeignThreadStart(modules, trusted, app_dir, win_dir);
+    r.foreign_thread_signal = ft.signal;
+    r.foreign_thread_path = ft.path;
+  }
   return r;
 }
 

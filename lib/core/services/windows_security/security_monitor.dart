@@ -41,6 +41,34 @@ class _Detection {
   final String checkId;
 }
 
+/// 🔒 [تحسين الدقة] لقطة الـthread الغريب بعد تصنيف مصدر الذاكرة (native) وتتبّع
+/// التأكيد (Dart). راجع [SecurityMonitor._trackForeignThread].
+class _ForeignThread {
+  const _ForeignThread({
+    required this.signal,
+    required this.kind,
+    required this.path,
+    required this.confirmed,
+  });
+
+  /// `thread:<hex>:<kind>` زي ما جت من الـ runner.
+  final String signal;
+
+  /// `private` (MEM_PRIVATE) / `image` / `mapped` / `unknown`.
+  final String kind;
+
+  /// مسار الملف لو `image` (بيتعقّم في [SecurityReporter.report]).
+  final String path;
+
+  /// نفس العنوان اتشاف في فحصين متتاليين بينهم [SecurityPolicy.foreignThreadConfirmMinGapMs] على الأقل.
+  final bool confirmed;
+
+  /// MEM_PRIVATE = توقيع manual mapping الحقيقي (الوحيد اللي بيتصعّد للدمج).
+  bool get isPrivate => kind == 'private';
+
+  String get detail => path.isEmpty ? signal : '$signal @ $path';
+}
+
 class SecurityMonitor {
   SecurityMonitor._();
   static final SecurityMonitor instance = SecurityMonitor._();
@@ -84,10 +112,33 @@ class SecurityMonitor {
     SecurityBlockReason.apiHook,
     SecurityBlockReason.codeInjection,
     SecurityBlockReason.integrityFailed,
+    SecurityBlockReason.instrumentationConfirmed,
+  };
+
+  /// 🔒 أسباب الحجب القوية اللي false-positive فيها شبه معدوم، فبتحجب فورًا حتى
+  /// في الفحص الدوري (راجع [SecurityPolicy.immediateBlockNearZeroFp]). مقصود إنها
+  /// قايمة ضيقة: اللي معتمد على قايمة استثناءات لسه مش مجرّبة ميدانيًا (DLL غير
+  /// موثوق) أو على عتبات (RWX / hooks) أو سياسة (VM / Remote Desktop) مش هنا.
+  static const Set<SecurityBlockReason> _immediateReasons = <SecurityBlockReason>{
+    SecurityBlockReason.debugger,
+    SecurityBlockReason.instrumentation,
   };
 
   /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
   int? _execBaselineRwx;
+
+  /// 🔒 [تحسين الدقة - ٢] تتبّع تأكيد الـthread الغريب: مفتاح (عنوان:نوع) آخر
+  /// لقطة، ووقت أول ظهور ليها، واتأكدت ولا لأ. أي فحص من غير الإشارة دي (أو
+  /// بعنوان مختلف) بيصفّر التتبّع، فالتأكيد = "متتالي" فعلًا.
+  String? _ftKey;
+  DateTime? _ftFirstSeen;
+  bool _ftConfirmed = false;
+
+  /// 🔒 [تحسين الدقة - ٣] عدد مناطق RWX الخاصة في أول فحص native. منفصل عن
+  /// [_execBaselineRwx] عمدًا (اللي بيتحدد بس لما فحص code_injection شغّال)،
+  /// عشان الدمج مع الـthread يشتغل حتى لو code_injection مقفول من اللوحة، من غير
+  /// ما نغيّر سلوك فحص code_injection نفسه.
+  int? _firstScanRwx;
 
   /// 🔒 [بند 3] كام فحص ورا بعض كانت فيه الفحوصات نفسها معطّلة.
   int _checkFailStreak = 0;
@@ -202,7 +253,20 @@ class SecurityMonitor {
           return false;
         }
       }
-      final ok = await _evaluate(sensitiveOperation: operation);
+      var ok = await _evaluate(sensitiveOperation: operation);
+      // 🔒 thread غريب اتشاف لأول مرة في الفحص ده (لسه ما اتأكدش): بدل ما نسمح
+      // أو نحجب على لقطة واحدة، نستنى فاصل التأكيد ونعيد الفحص مرة واحدة. بيحصل
+      // نادرًا جدًا (بس لو فيه thread غريب أصلًا)، فمفيش تأخير على الطالب العادي.
+      if (ok &&
+          SecurityPolicy.weakImmediateOnSensitiveOp &&
+          _ftKey != null &&
+          !_ftConfirmed) {
+        SecurityLog.write('guard',
+            'op=$operation foreign thread unconfirmed -> re-checking after ${SecurityPolicy.foreignThreadConfirmMinGapMs}ms');
+        await Future<void>.delayed(Duration(
+            milliseconds: SecurityPolicy.foreignThreadConfirmMinGapMs + 250));
+        ok = await _evaluate(sensitiveOperation: operation);
+      }
       SecurityLog.write('guard', 'op=$operation -> ${ok ? 'ALLOW' : 'DENY'}');
       return ok;
     } catch (e) {
@@ -311,11 +375,23 @@ class SecurityMonitor {
           checkId: detection.checkId);
       SecurityLog.write('scan',
           'weak signal ${detection.reason.name} hits=$n/${SecurityPolicy.weakWindowHits} in ${SecurityPolicy.weakWindowMinutes}min');
-      if (n < SecurityPolicy.weakWindowHits) return true;
-      if (!SecurityConfig.instance.enforce(detection.checkId)) {
+      if (immediate && SecurityPolicy.weakImmediateOnSensitiveOp) {
+        // 🔒 عملية حساسة: أي إشارة ضعيفة اتلقطت دلوقتي = حجب فوري من غير عدّ.
+        // (فحص مقفول/مراقبة فقط من اللوحة = تقرير بس ومسموح.)
+        if (!SecurityConfig.instance.enforce(detection.checkId)) {
+          SecurityLog.write('scan',
+              'weak signal on op=$sensitiveOperation but NOT enforced (server config) -> allow');
+          return true;
+        }
         SecurityLog.write('scan',
-            'weak signal confirmed but NOT enforced (server config) -> allow');
-        return true;
+            'weak signal ${detection.reason.name} on sensitive op=$sensitiveOperation -> immediate block (no counting)');
+      } else {
+        if (n < SecurityPolicy.weakWindowHits) return true;
+        if (!SecurityConfig.instance.enforce(detection.checkId)) {
+          SecurityLog.write('scan',
+              'weak signal confirmed but NOT enforced (server config) -> allow');
+          return true;
+        }
       }
     }
     // (الإشارات القوية هنا جاية من _scan بعد ما اتأكدنا إن فحصها مفعّل
@@ -323,7 +399,20 @@ class SecurityMonitor {
 
     SecurityReporter.report(detection.event,
         detail: detection.detail, checkId: detection.checkId);
-    if (immediate) {
+    final immediateNow = immediate ||
+        (SecurityPolicy.immediateBlockNearZeroFp &&
+            detection.strong &&
+            _immediateReasons.contains(detection.reason));
+    if (immediateNow) {
+      if (!immediate) {
+        SecurityLog.write('scan',
+            'near-zero-FP check ${detection.reason.name} -> immediate block (no random delay)');
+      }
+      // أي حجب مجدول قديم بيتلغي عشان ما يرجعش يكتب فوق السبب الأدق.
+      _pendingTimer?.cancel();
+      _pendingTimer = null;
+      _pendingStrong = false;
+      _pendingReason = null;
       _applyBlock(detection.reason);
     } else {
       _scheduleBlock(detection.reason, strong: detection.strong);
@@ -458,6 +547,11 @@ class SecurityMonitor {
       SecurityLog.write('native', nativeSummary);
     }
 
+    // 🔒 [تحسين الدقة] لازم يتنفّذ في كل فحص (حتى لو فحص تاني رجّع بدري) عشان
+    // تصفير التتبّع يبقى دقيق، فبيتحسب هنا قبل أي return.
+    if (native != null) _firstScanRwx ??= native.rwxPrivate;
+    final ft = _trackForeignThread(native);
+
     // ── قوية ──
     if (cfg.runs('vm_dart')) {
       try {
@@ -573,6 +667,34 @@ class SecurityMonitor {
       }
     }
 
+    // 🔒 [تحسين الدقة - ٣] الدمج بين إشارات: thread من ذاكرة MEM_PRIVATE (مؤكَّد
+    // في فحصين، بند ٢) + أي إشارة مستقلة تانية في نفس الفحص = حجب قوي. الإشارتين
+    // مستقلتين تمامًا (واحدة من قايمة threads والتانية من الموديولات/الذاكرة)،
+    // فاحتمال تصادمهم العرضي في نفس اللحظة ضعيف جدًا حتى لو كل واحدة لوحدها مش
+    // قطعية. الـthread لوحده (من غير مدعِّم) بيفضل في المسار الحذر تحت.
+    if (ft != null && native != null && ft.confirmed && ft.isPrivate) {
+      final corroborators = <String>[];
+      if (native.frida) corroborators.add('frida_module:${native.fridaModule}');
+      if (native.untrustedName.isNotEmpty) {
+        corroborators.add('untrusted_module:${native.untrustedName}');
+      }
+      final rwxGrowth = native.rwxPrivate - (_firstScanRwx ?? native.rwxPrivate);
+      if (rwxGrowth >= SecurityPolicy.rwxCorroborationGrowth) {
+        corroborators.add('rwx_growth:$rwxGrowth');
+      }
+      if (corroborators.isNotEmpty) {
+        SecurityLog.write('scan',
+            'foreign thread (private, confirmed) + ${corroborators.join(' + ')} -> instrumentation_confirmed');
+        final d = _gate(_Detection(
+            SecurityBlockReason.instrumentationConfirmed,
+            'instrumentation_confirmed',
+            '${ft.detail} + ${corroborators.join(' + ')}',
+            strong: true,
+            checkId: 'foreign_thread'));
+        if (d != null) return d;
+      }
+    }
+
     // 🔒 [بند 3] فحص صحة الفحوصات: عملية حقيقية ليها دايمًا موديولات محمّلة
     // (على الأقل الـ exe و ntdll). لو القايمة رجعت فاضية بشكل متكرر، يبقى حد
     // بيعطّل/يعمل hook على الفحص نفسه.
@@ -650,16 +772,23 @@ class SecurityMonitor {
     // ── ضعيفة ──
     // (الحجب/المراقبة للإشارة الضعيفة بيتقرّر في _evaluateCore بعد عدّ التكرار.)
     // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (manual-mapped code).
-    // إشارة مستقلة عن فحص الموديولات (instrumentation/untrustedModule) وعن
-    // توقيت فحص RWX (code_injection) — بتغطي تحديدًا حالة `frida -f` (spawn)
-    // اللي الحقن فيها بيحصل قبل أول فحص أصلًا. راجع cfg.runs أول حاجة عشان
-    // ما نضيّعش وقت لو الفحص مقفول تمامًا من لوحة التحكم.
-    if (native != null &&
-        native.foreignThreadSignal.isNotEmpty &&
-        cfg.runs('foreign_thread')) {
-      return _Detection(SecurityBlockReason.foreignThread, 'foreign_thread',
-          native.foreignThreadSignal,
-          strong: false, checkId: 'foreign_thread');
+    // مستقل عن فحص الموديولات (instrumentation/untrustedModule) وعن توقيت فحص
+    // RWX (code_injection) — بيغطي تحديدًا حالة `frida -f` (spawn) اللي الحقن فيها
+    // بيحصل قبل أول فحص أصلًا.
+    // 🔒 [تحسين الدقة] المصدر اتصنّف في الـ runner (الـ MEM_IMAGE الموثوق اتشال
+    // هناك)، وهنا: أول ظهور = تقرير بس (مش بيتعدّ كإشارة ضعيفة)، ولما نفس
+    // العنوان يتأكد في فحص تاني بيتحوّل لإشارة ضعيفة بتتعدّ في النافذة المنزلقة
+    // زي قبل كده. (التصعيد لحجب قوي بيحصل بس بالدمج فوق، مش هنا.)
+    if (ft != null) {
+      if (ft.confirmed) {
+        return _Detection(SecurityBlockReason.foreignThread, 'foreign_thread',
+            ft.detail,
+            strong: false, checkId: 'foreign_thread');
+      }
+      SecurityReporter.report('foreign_thread_unconfirmed',
+          detail: ft.detail, enforced: false, checkId: 'foreign_thread');
+      SecurityLog.write('scan',
+          'foreign thread seen once (${ft.detail}) — waiting for confirmation in the next scan');
     }
 
     if (cfg.runs('known_tool')) {
@@ -690,6 +819,40 @@ class SecurityMonitor {
     }
 
     return null;
+  }
+
+  /// 🔒 [تحسين الدقة - ٢] بيحدّث تتبّع الـthread الغريب ويرجّع لقطته، أو null لو
+  /// مفيش (أو الفحص مقفول تمامًا). التأكيد = نفس (العنوان + النوع) في فحصين
+  /// متتاليين بينهم [SecurityPolicy.foreignThreadConfirmMinGapMs] على الأقل؛ أي
+  /// فحص من غير الإشارة (أو بعنوان مختلف) بيصفّر العدّ من الأول.
+  _ForeignThread? _trackForeignThread(NativeCheckResult? native) {
+    if (native == null ||
+        native.foreignThreadSignal.isEmpty ||
+        !SecurityConfig.instance.runs('foreign_thread')) {
+      _ftKey = null;
+      _ftFirstSeen = null;
+      _ftConfirmed = false;
+      return null;
+    }
+    final key = '${native.foreignThreadAddress}:${native.foreignThreadKind}';
+    final now = DateTime.now();
+    if (_ftKey != key) {
+      _ftKey = key;
+      _ftFirstSeen = now;
+      _ftConfirmed = false;
+    } else if (!_ftConfirmed &&
+        now.difference(_ftFirstSeen!).inMilliseconds >=
+            SecurityPolicy.foreignThreadConfirmMinGapMs) {
+      _ftConfirmed = true;
+      SecurityLog.write('scan',
+          'foreign thread CONFIRMED (same address in consecutive scans): ${native.foreignThreadSignal}');
+    }
+    return _ForeignThread(
+      signal: native.foreignThreadSignal,
+      kind: native.foreignThreadKind,
+      path: native.foreignThreadPath,
+      confirmed: _ftConfirmed,
+    );
   }
 
   /// true لو التعطيل المشبوه اتأكد (وصلنا لعتبة الفشل المتتالي). الحجب/المراقبة/

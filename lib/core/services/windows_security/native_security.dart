@@ -28,6 +28,7 @@ class NativeCheckResult {
     this.rwxPrivate = 0,
     this.rwxPrivateKb = 0,
     this.foreignThreadSignal = '',
+    this.foreignThreadPath = '',
   });
 
   final bool debugger;
@@ -51,6 +52,24 @@ class NativeCheckResult {
   /// معروف (كود manual-mapped، زي حقن Frida الافتراضي)، أو فاضي.
   final String foreignThreadSignal;
 
+  /// مسار الملف لو نوع الـ thread الغريب `image` (فاضي غير كده).
+  final String foreignThreadPath;
+
+  /// 🔒 [تحسين الدقة] النوع المستخرج من الإشارة (`thread:<hex>:<kind>`):
+  /// `private` (MEM_PRIVATE ← توقيع manual mapping) / `image` / `mapped` /
+  /// `unknown`. فاضي لو مفيش إشارة. صيغة قديمة من غير kind = `unknown`.
+  String get foreignThreadKind {
+    final parts = foreignThreadSignal.split(':');
+    if (parts.length < 2 || parts.first != 'thread') return '';
+    return parts.length >= 3 ? parts[2] : 'unknown';
+  }
+
+  /// عنوان البداية (hex) من الإشارة، أو فاضي.
+  String get foreignThreadAddress {
+    final parts = foreignThreadSignal.split(':');
+    return parts.length >= 2 && parts.first == 'thread' ? parts[1] : '';
+  }
+
   @override
   String toString() =>
       'debugger=$debugger(${debuggerSignal.isEmpty ? '-' : debuggerSignal}) '
@@ -59,7 +78,8 @@ class NativeCheckResult {
       'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal} '
       'hook=${hookSignal.isEmpty ? '-' : hookSignal} '
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
-      'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}';
+      'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}'
+      '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'}';
 }
 
 /// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
@@ -180,6 +200,7 @@ class NativeSecurity {
         rwxPrivate: _int(raw['rwxPrivate']),
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
         foreignThreadSignal: _str(raw['foreignThreadSignal']),
+        foreignThreadPath: _str(raw['foreignThreadPath']),
       );
     } catch (_) {
       return null;
