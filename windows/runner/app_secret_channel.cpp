@@ -314,6 +314,10 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(static_cast<int32_t>(r.rwx_private_regions));
           map[flutter::EncodableValue("rwxPrivateKb")] =
               flutter::EncodableValue(static_cast<int32_t>(r.rwx_private_kb));
+          // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (manual-mapped
+          // code، زي حقن Frida الافتراضي).
+          map[flutter::EncodableValue("foreignThreadSignal")] =
+              flutter::EncodableValue(r.foreign_thread_signal);
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "getRemoteControlStatus") {
           // 🔒 كشف التحكم عن بُعد: جلسة Remote Desktop + الإدخال المحقون

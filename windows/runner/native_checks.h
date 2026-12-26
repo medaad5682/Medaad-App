@@ -44,6 +44,19 @@ struct NativeCheckResult {
   int exec_private_regions = 0;
   int rwx_private_regions = 0;
   int rwx_private_kb = 0;
+
+  // 🔒 [إضافة] أول thread بتاع عمليتنا لقينا عنوان بدايته (Win32 start address)
+  // مش واقع جوّه نطاق أي موديول محمّل معروف (من ListModules). كود اتحقن
+  // بـ manual mapping (زي حقن Frida الافتراضي على ويندوز، اللي عمدًا مش
+  // بينادي LoadLibrary عشان يفضل غير ظاهر في فحص الموديولات فوق) لازم يشغّل
+  // thread خاص بيه في وقت ما، وبداية الـthread ده (عكس أي كود ينفّذه بعدين)
+  // بتفضل برّه كل المديولات المعروفة مهما حاول يستخفي.
+  // "thread:<hex>" لو اتلقى، أو فاضي = سليم / مقدرناش نحكم (fail-open).
+  // ⚠️ إشارة ضعيفة عمدًا (مش "strong"): نظريًا ممكن يحصل false positive مع
+  // بعض أدوات الـ thread pool أو drivers غريبة ما جرّبناهاش، فمتعاملة زي أي
+  // إشارة ضعيفة تانية في السياسة (تتبلّغ، وتتحجب بس لو اتكررت — راجع
+  // security_policy.dart) لحد ما تتجمّع تقارير كافية تأكد مفيش false positives.
+  std::string foreign_thread_signal;
 };
 
 // [trusted_name_markers]: أجزاء أسماء (lowercase) لـ DLLs شرعية بتتحقن في كل

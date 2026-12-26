@@ -2,6 +2,8 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <psapi.h>
+#include <tlhelp32.h>
 #include <winioctl.h>
 #include <winternl.h>
 #include <softpub.h>
@@ -10,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <map>
@@ -140,6 +143,7 @@ std::string DetectDebugger() {
 struct LoadedModule {
   std::wstring path;  // المسار الكامل (ممكن يكون فاضي)
   std::wstring name;  // الاسم فقط
+  UINT_PTR base = 0;  // DllBase (من PEB)، فاضي = 0 لو مقدرناش نقرأه
 };
 
 std::vector<LoadedModule> ListModules() {
@@ -159,10 +163,114 @@ std::vector<LoadedModule> ListModules() {
                     entry->FullDllName.Length / sizeof(wchar_t));
       m.name = BaseName(m.path);
     }
+    m.base = reinterpret_cast<UINT_PTR>(entry->DllBase);
     out.push_back(std::move(m));
     cur = cur->Flink;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [إضافة] كشف threads شغّالة عندنا بعنوان بداية (Win32 start address) برّه
+// نطاق أي موديول محمّل معروف — إشارة مستقلة تمامًا عن ListModules() نفسها،
+// فبتغطي بالظبط الحالة اللي الـموديول نفسه مش هيظهر فيها أصلًا (manual
+// mapping بدل LoadLibrary). عكس فحص RWX الموجود (نمو عن baseline)، الفحص ده
+// مش حساس لتوقيت أول قراءة: أي thread "غريب" بيتلقط في أي لحظة نشتغل فيها،
+// حتى لو اتعمل حقن قبل أول فحص.
+// ---------------------------------------------------------------------------
+struct ModuleRange {
+  UINT_PTR base;
+  UINT_PTR end;  // base + SizeOfImage
+};
+
+std::vector<ModuleRange> BuildModuleRanges(
+    const std::vector<LoadedModule>& modules) {
+  std::vector<ModuleRange> ranges;
+  ranges.reserve(modules.size());
+  for (const LoadedModule& m : modules) {
+    if (m.base == 0) continue;
+    MODULEINFO info;
+    if (::K32GetModuleInformation(::GetCurrentProcess(),
+                                   reinterpret_cast<HMODULE>(m.base), &info,
+                                   sizeof(info))) {
+      ranges.push_back({m.base, m.base + info.SizeOfImage});
+    } else {
+      // فشلنا نقرأ الحجم: نفترض صفحة واحدة بدل ما نتجاهل الموديول تمامًا
+      // (أحسن من نطاق فاضي يخلّي كل حاجة "غريبة").
+      ranges.push_back({m.base, m.base + 0x1000});
+    }
+  }
+  return ranges;
+}
+
+bool AddressInAnyModule(UINT_PTR addr, const std::vector<ModuleRange>& ranges) {
+  for (const ModuleRange& r : ranges) {
+    if (addr >= r.base && addr < r.end) return true;
+  }
+  return false;
+}
+
+// NtQueryInformationThread، ThreadQuerySetWin32StartAddress = 9 (موثّق عمومًا
+// رغم إنه مش جزء من winternl.h الرسمي).
+typedef LONG(NTAPI* NtQueryInformationThreadFn)(HANDLE, ULONG, PVOID, ULONG,
+                                                PULONG);
+
+NtQueryInformationThreadFn GetNtQit() {
+  HMODULE nt = ::GetModuleHandleW(L"ntdll.dll");
+  if (!nt) return nullptr;
+  return reinterpret_cast<NtQueryInformationThreadFn>(
+      ::GetProcAddress(nt, "NtQueryInformationThread"));
+}
+
+// بيرجّع "thread:<hex start address>" لو لقى thread (غير بتاعنا إحنا) بداية
+// تنفيذه برّه أي موديول معروف، أو فاضي لو كله سليم/مقدرناش نحكم (fail-open).
+std::string DetectForeignThreadStart(const std::vector<LoadedModule>& modules) {
+  const std::vector<ModuleRange> ranges = BuildModuleRanges(modules);
+  if (ranges.empty()) return "";  // مقدرناش نبني النطاقات أصلًا: fail-open
+
+  const auto qit = GetNtQit();
+  if (!qit) return "";
+
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return "";
+
+  const DWORD pid = ::GetCurrentProcessId();
+  const DWORD self_tid = ::GetCurrentThreadId();
+
+  THREADENTRY32 te;
+  te.dwSize = sizeof(te);
+  std::string result;
+  // سقف أمان: مفيش عملية طبيعية فيها آلاف الـthreads.
+  int guard = 0;
+  if (::Thread32First(snap, &te)) {
+    do {
+      if (++guard > 8192) break;
+      if (te.th32OwnerProcessID != pid) continue;
+      if (te.th32ThreadID == self_tid) continue;
+
+      HANDLE th = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
+                                te.th32ThreadID);
+      if (!th) continue;  // فشل فتح الهاندل: تجاهل الـthread ده بس (مش حجب)
+
+      PVOID start_addr = nullptr;
+      const LONG status =
+          qit(th, 9 /*ThreadQuerySetWin32StartAddress*/, &start_addr,
+              sizeof(start_addr), nullptr);
+      ::CloseHandle(th);
+      if (status != 0 /*STATUS_SUCCESS*/ || !start_addr) continue;
+
+      const UINT_PTR addr = reinterpret_cast<UINT_PTR>(start_addr);
+      if (!AddressInAnyModule(addr, ranges)) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%llx",
+                      static_cast<unsigned long long>(addr));
+        result = std::string("thread:") + buf;
+        break;
+      }
+    } while (::Thread32Next(snap, &te));
+  }
+  ::CloseHandle(snap);
+  return result;
 }
 
 std::wstring AppDirLower() {
@@ -682,6 +790,10 @@ NativeCheckResult RunNativeChecks(
   // 🔒 [المرحلة 2 - ٢ و٣]
   r.hook_signal = DetectApiHooks();
   ScanExecutablePrivate(&r);
+
+  // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (كود manual-mapped،
+  // زي حقن Frida الافتراضي). مستقل عن توقيت أول فحص عكس فحص RWX فوق.
+  r.foreign_thread_signal = DetectForeignThreadStart(modules);
   return r;
 }
 

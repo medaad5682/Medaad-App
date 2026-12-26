@@ -649,6 +649,19 @@ class SecurityMonitor {
 
     // ── ضعيفة ──
     // (الحجب/المراقبة للإشارة الضعيفة بيتقرّر في _evaluateCore بعد عدّ التكرار.)
+    // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (manual-mapped code).
+    // إشارة مستقلة عن فحص الموديولات (instrumentation/untrustedModule) وعن
+    // توقيت فحص RWX (code_injection) — بتغطي تحديدًا حالة `frida -f` (spawn)
+    // اللي الحقن فيها بيحصل قبل أول فحص أصلًا. راجع cfg.runs أول حاجة عشان
+    // ما نضيّعش وقت لو الفحص مقفول تمامًا من لوحة التحكم.
+    if (native != null &&
+        native.foreignThreadSignal.isNotEmpty &&
+        cfg.runs('foreign_thread')) {
+      return _Detection(SecurityBlockReason.foreignThread, 'foreign_thread',
+          native.foreignThreadSignal,
+          strong: false, checkId: 'foreign_thread');
+    }
+
     if (cfg.runs('known_tool')) {
       try {
         final tool = TamperGuard.detectKnownTool();

@@ -69,6 +69,11 @@ class SecurityConfig {
     'proxy_pid': (true, true),
     'proxy_tls': (true, false),
     'device_fingerprint': (true, false),
+    // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (كود manual-mapped).
+    // ⚠️ مفعّل افتراضيًا بطلب منك رغم عدم وجود بيانات false-positive حقيقية
+    // لسه — راجع التقارير بانتظام أول فترة (event foreign_thread) وجاهز
+    // تقفله من لوحة التحكم (enabled=false) فورًا لو بانت false positives.
+    'foreign_thread': (true, true),
   };
 
   Map<String, bool> _enabled = <String, bool>{

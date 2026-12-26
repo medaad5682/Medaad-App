@@ -39,6 +39,13 @@ enum SecurityBlockReason {
   // التحكم عن بُعد (AnyDesk / TeamViewer ...). إشارة ضعيفة: بتحجب بس لو اتكررت.
   // بيتفعّل حسب إعداد remote_input من لوحة التحكم.
   injectedInput,
+  // 🔒 [إضافة] thread بعنوان بداية (Win32 start address) برّه أي موديول محمّل
+  // معروف — كود اتحقن بـ manual mapping بدل LoadLibrary (زي حقن Frida
+  // الافتراضي على ويندوز)، فمش بيظهر في فحص الموديولات (untrustedModule/
+  // instrumentation) ولا في فحص نمو RWX (لو الحقن حصل قبل أول فحص). إشارة
+  // ضعيفة عمدًا: بتتفعّل حسب إعداد foreign_thread من لوحة التحكم (مراقبة فقط
+  // افتراضيًا لحد ما تراجع التقارير وتفعّله — زي remote_input بالظبط).
+  foreignThread,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -56,6 +63,7 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.integrityFailed: '0xE1D0',
   SecurityBlockReason.remoteSession: '0xE1D9',
   SecurityBlockReason.injectedInput: '0xE1DE',
+  SecurityBlockReason.foreignThread: '0xE1E3',
 };
 
 /// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
@@ -75,4 +83,5 @@ const Map<SecurityBlockReason, String> securityCheckIds = {
   SecurityBlockReason.integrityFailed: 'integrity_recheck',
   SecurityBlockReason.remoteSession: 'remote_session',
   SecurityBlockReason.injectedInput: 'remote_input',
+  SecurityBlockReason.foreignThread: 'foreign_thread',
 };

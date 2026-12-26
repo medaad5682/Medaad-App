@@ -27,6 +27,7 @@ class NativeCheckResult {
     this.execPrivate = 0,
     this.rwxPrivate = 0,
     this.rwxPrivateKb = 0,
+    this.foreignThreadSignal = '',
   });
 
   final bool debugger;
@@ -46,6 +47,10 @@ class NativeCheckResult {
   final int rwxPrivate;
   final int rwxPrivateKb;
 
+  /// 🔒 [إضافة] "thread:<hex>" لو لقينا thread بعنوان بداية برّه أي موديول
+  /// معروف (كود manual-mapped، زي حقن Frida الافتراضي)، أو فاضي.
+  final String foreignThreadSignal;
+
   @override
   String toString() =>
       'debugger=$debugger(${debuggerSignal.isEmpty ? '-' : debuggerSignal}) '
@@ -53,7 +58,8 @@ class NativeCheckResult {
       'untrusted=${untrustedName.isEmpty ? '-' : '$untrustedName @ $untrustedPath'} '
       'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal} '
       'hook=${hookSignal.isEmpty ? '-' : hookSignal} '
-      'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB)';
+      'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
+      'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}';
 }
 
 /// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
@@ -173,6 +179,7 @@ class NativeSecurity {
         execPrivate: _int(raw['execPrivate']),
         rwxPrivate: _int(raw['rwxPrivate']),
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
+        foreignThreadSignal: _str(raw['foreignThreadSignal']),
       );
     } catch (_) {
       return null;
