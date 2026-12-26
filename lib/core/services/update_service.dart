@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../constants/api_constants.dart'; // ✅ استيراد الثوابت
 import 'api_client.dart';
@@ -18,16 +17,6 @@ class UpdateResult {
 }
 
 class UpdateService {
-  final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 10),
-      receiveTimeout: const Duration(seconds: 10),
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    ),
-  );
-
   /// 🔗 رابط التحقق من التحديث (يتم سحبه الآن من الملف الموحد)
   final String _checkVersionUrl =
       "${ApiConstants.baseUrl}/api/windows/public/check-version";

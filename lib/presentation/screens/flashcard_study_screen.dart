@@ -16,6 +16,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../widgets/flashcard_flip_card.dart';
 import 'flashcard_summary_screen.dart';
 import '../../core/services/platform_headers.dart';
+import '../../core/services/pinned_image_cache.dart';
 
 /// 🃏 شاشة مذاكرة الفلاش كاردس (جلسة واحدة بوضع محدد).
 ///
@@ -347,7 +348,11 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         if (id == null || id.isEmpty) continue;
         try {
           precacheImage(
-            CachedNetworkImageProvider(_imageUrl(id), headers: _imageHeaders),
+            CachedNetworkImageProvider(
+              _imageUrl(id),
+              headers: _imageHeaders,
+              cacheManager: PinnedImageCache.instance,
+            ),
             context,
             onError: (_, __) {},
           );
@@ -371,6 +376,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
               maxScale: 4.0,
               child: CachedNetworkImage(
                 imageUrl: url,
+                cacheManager: PinnedImageCache.instance,
                 httpHeaders: _imageHeaders,
                 placeholder: (context, _) =>
                     Center(child: CircularProgressIndicator(color: AppColors.flashcardAccent)),

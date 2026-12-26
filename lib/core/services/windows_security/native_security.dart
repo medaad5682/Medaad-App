@@ -24,6 +24,7 @@ class NativeCheckResult {
     required this.moduleCount,
     required this.vmSignal,
     this.hookSignal = '',
+    this.hookInfo = '',
     this.execPrivate = 0,
     this.rwxPrivate = 0,
     this.rwxPrivateKb = 0,
@@ -40,8 +41,13 @@ class NativeCheckResult {
   final int moduleCount;
   final String vmSignal;
 
-  /// 🔒 [المرحلة 2 - ٢] "patch:<func>" / "eat:<func>" أو فاضي.
+  /// 🔒 [المرحلة 2 - ٢] "patch:<func>" / "eat:<func>" أو فاضي. ممكن تتفصل
+  /// بفواصل لو أكتر من دالة حساسة اتعمل عليها hook ("patch:A,eat:B,+2").
   final String hookSignal;
+
+  /// 🔒 [توسعة فحص الـ hooks] نفس الصيغة للدوال اللي الـ AV/EDR بتعمل عليها hooks
+  /// شرعية (ذاكرة/عمليات/ملفات/registry...). للتشخيص فقط — **مش بتتحجب عليها**.
+  final String hookInfo;
 
   /// 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة القابلة للتنفيذ (الكل / RWX / حجم RWX).
   final int execPrivate;
@@ -77,6 +83,7 @@ class NativeCheckResult {
       'untrusted=${untrustedName.isEmpty ? '-' : '$untrustedName @ $untrustedPath'} '
       'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal} '
       'hook=${hookSignal.isEmpty ? '-' : hookSignal} '
+      'hookInfo=${hookInfo.isEmpty ? '-' : hookInfo} '
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
       'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}'
       '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'}';
@@ -196,6 +203,7 @@ class NativeSecurity {
         moduleCount: count is int ? count : -1,
         vmSignal: _str(raw['vmSignal']),
         hookSignal: _str(raw['hookSignal']),
+        hookInfo: _str(raw['hookInfo']),
         execPrivate: _int(raw['execPrivate']),
         rwxPrivate: _int(raw['rwxPrivate']),
         rwxPrivateKb: _int(raw['rwxPrivateKb']),

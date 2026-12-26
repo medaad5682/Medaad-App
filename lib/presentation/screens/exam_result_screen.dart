@@ -14,6 +14,7 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/platform_headers.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../widgets/exam_explanation_box.dart';
+import '../../core/services/pinned_image_cache.dart';
 
 class ExamResultScreen extends StatefulWidget {
   final String attemptId;
@@ -131,6 +132,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                 child: CachedNetworkImage(
                   imageUrl:
                       '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
+                  cacheManager: PinnedImageCache.instance,
                   httpHeaders: {
                     'Authorization': 'Bearer $_token',
                     ..._imageHeaders,
@@ -277,6 +279,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                   child: CachedNetworkImage(
                     imageUrl:
                         '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
+                    cacheManager: PinnedImageCache.instance,
                     httpHeaders: {
                       'Authorization': 'Bearer $_token',
                       ..._imageHeaders,
@@ -757,6 +760,7 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                               child: CachedNetworkImage(
                                 imageUrl:
                                     '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
+                                cacheManager: PinnedImageCache.instance,
                                 httpHeaders: {
                                   'Authorization': 'Bearer $_token',
                                   ..._imageHeaders,

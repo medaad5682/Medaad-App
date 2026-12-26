@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import '../../data/models/flashcard_model.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../../core/services/pinned_image_cache.dart';
 
 /// 🃏 بطاقة الفلاش كاردس القابلة للقلب (Step 14).
 ///
@@ -361,6 +362,7 @@ class FlashcardFlipCardState extends State<FlashcardFlipCard> with TickerProvide
               borderRadius: BorderRadius.circular(14),
               child: CachedNetworkImage(
                 imageUrl: url,
+                cacheManager: PinnedImageCache.instance,
                 httpHeaders: widget.imageHeaders,
                 fit: BoxFit.contain,
                 placeholder: (context, _) => SizedBox(

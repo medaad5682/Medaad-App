@@ -126,6 +126,7 @@ class SecurityMonitor {
 
   /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
   int? _execBaselineRwx;
+  String _lastHookInfo = '';
 
   /// 🔒 [تحسين الدقة - ٢] تتبّع تأكيد الـthread الغريب: مفتاح (عنوان:نوع) آخر
   /// لقطة، ووقت أول ظهور ليها، واتأكدت ولا لأ. أي فحص من غير الإشارة دي (أو
@@ -647,6 +648,14 @@ class SecurityMonitor {
           SecurityBlockReason.apiHook, 'api_hook', native.hookSignal,
           strong: true, checkId: 'api_hook'));
       if (d != null) return d;
+    }
+
+    // 🔒 [توسعة فحص الـ hooks] دوال عرضة لـ hooks شرعية (AV/EDR): تسجيل فقط،
+    // مفيش حجب ولا تقرير. بنكتب في اللوج لما القيمة تتغيّر بس.
+    if (native != null && native.hookInfo != _lastHookInfo) {
+      _lastHookInfo = native.hookInfo;
+      SecurityLog.write('hook_info',
+          native.hookInfo.isEmpty ? 'cleared' : native.hookInfo);
     }
 
     // 🔒 [المرحلة 2 - ٣] نمو مناطق RWX الخاصة عن أول فحص. التفاصيل الدقيقة في

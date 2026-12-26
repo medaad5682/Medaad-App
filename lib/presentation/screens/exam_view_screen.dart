@@ -15,6 +15,7 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/platform_headers.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../widgets/exam_explanation_box.dart';
+import '../../core/services/pinned_image_cache.dart';
 
 class ExamViewScreen extends StatefulWidget {
   final String examId;
@@ -339,6 +340,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
               maxScale: 4.0,
               child: CachedNetworkImage(
                 imageUrl: imageUrl,
+                cacheManager: PinnedImageCache.instance,
                 httpHeaders: {
                   'Authorization': 'Bearer $_token',
                   ..._imageHeaders,
@@ -719,6 +721,7 @@ class _ExamViewScreenState extends State<ExamViewScreen> {
                                   child: CachedNetworkImage(
                                     imageUrl:
                                         '$_baseUrl/api/windows/exams/get-image?file_id=$imageFileId',
+                                    cacheManager: PinnedImageCache.instance,
                                     httpHeaders: {
                                       'Authorization': 'Bearer $_token',
                                       ..._imageHeaders,

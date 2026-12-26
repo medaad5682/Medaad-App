@@ -308,6 +308,8 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
           // 🔒 [المرحلة 2 - ٢ و٣] hooks + مناطق الذاكرة القابلة للتنفيذ.
           map[flutter::EncodableValue("hookSignal")] =
               flutter::EncodableValue(r.hook_signal);
+          map[flutter::EncodableValue("hookInfo")] =
+              flutter::EncodableValue(r.hook_info);
           map[flutter::EncodableValue("execPrivate")] =
               flutter::EncodableValue(static_cast<int32_t>(r.exec_private_regions));
           map[flutter::EncodableValue("rwxPrivate")] =

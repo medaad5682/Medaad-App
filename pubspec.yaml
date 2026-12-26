@@ -25,6 +25,8 @@ dependencies:
   url_launcher: ^6.3.2
   lucide_icons_flutter: ^3.1.14
   cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1 # كاش صور بعميل مثبّت (pinned_image_cache.dart)
+  http: ^1.6.0 # IOClient لتغليف HttpClient المثبّت
   percent_indicator: ^4.2.5 # شريط التقدم للتحميل
   device_info_plus: ^12.3.0
   wakelock_plus: ^1.4.0        # لإبقاء الشاشة تعمل

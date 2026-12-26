@@ -333,9 +333,20 @@ bool IsModuleSigned(const std::wstring& path) {
 #if defined(_M_X64) || defined(__x86_64__)
 constexpr DWORD kProbe = 16;
 
+// 🔒 [توسعة فحص الـ hooks] كل دالة ليها "درجة":
+//  • kCritical: دوال بتتخذ عليها قرارات أمنية فعلية في التطبيق (debugger / منع
+//    التصوير / التوقيعات والـ hash / بصمة الجهاز / جلسة RDP / عدّ الموديولات...).
+//    مضادات الفيروسات وEDR مالهاش سبب تعمل hook عليها، فأي اختلاف = إشارة قوية
+//    وبتتغذّى على نفس مسار api_hook القديم (hook_signal).
+//  • kEdrProne: دوال ذاكرة/عمليات/ملفات/registry/تحميل DLLs — الـ AV وEDR (وأدوات
+//    زي Sandboxie) بتعمل عليها hooks شرعية جوّه كل العمليات. بنسجّلها للتشخيص
+//    بس (hook_info) ومش بتتحجب عليها، عشان ما نظلمش طالب عنده مضاد فيروسات.
+enum class HookTier { kCritical, kEdrProne };
+
 struct HookTarget {
   const wchar_t* module;
   const char* func;
+  HookTier tier;
 };
 
 bool AddressInSystemModule(const void* addr) {
@@ -433,16 +444,23 @@ std::string CheckOneHook(const HookTarget& t) {
   if (pn == 0 || pn >= ARRAYSIZE(pbuf)) return "";
   const std::wstring path(pbuf, pn);
 
-  static std::map<std::string, std::array<BYTE, kProbe>> disk_cache;
+  // الكاش بيحفظ كمان حالة "مش قادرين نقرا القرص" (ok=false) عشان ما نفتحش الملف
+  // من جديد كل فحص دوري (القايمة بقت أطول بكتير).
+  struct DiskProbe {
+    bool ok;
+    std::array<BYTE, kProbe> bytes;
+  };
+  static std::map<std::string, DiskProbe> disk_cache;
   const std::string key = Narrow(LowerW(path)) + "!" + t.func;
   auto it = disk_cache.find(key);
   if (it == disk_cache.end()) {
     const DWORD rva = static_cast<DWORD>(mem - reinterpret_cast<const BYTE*>(owner));
-    std::array<BYTE, kProbe> bytes;
-    if (!DiskBytesAtRva(path, rva, bytes.data())) return "";  // مش قادرين نحكم
-    it = disk_cache.emplace(key, bytes).first;
+    DiskProbe probe{};
+    probe.ok = DiskBytesAtRva(path, rva, probe.bytes.data());
+    it = disk_cache.emplace(key, probe).first;
   }
-  if (std::memcmp(mem, it->second.data(), kProbe) == 0) return "";
+  if (!it->second.ok) return "";  // مش قادرين نحكم
+  if (std::memcmp(mem, it->second.bytes.data(), kProbe) == 0) return "";
 
   const BYTE* target = nullptr;
   if (DecodeJumpTarget(mem, &target) && target && AddressInSystemModule(target)) {
@@ -451,22 +469,143 @@ std::string CheckOneHook(const HookTarget& t) {
   return std::string("patch:") + t.func;
 }
 
-std::string DetectApiHooks() {
+struct HookScan {
+  std::string critical;  // → hook_signal (بتتحجب حسب إعداد api_hook)
+  std::string info;      // → hook_info (تشخيص فقط، عمرها ما بتحجب)
+};
+
+HookScan DetectApiHooks() {
+  using T = HookTier;
   static const HookTarget kTargets[] = {
-      {L"ntdll.dll", "NtQueryInformationProcess"},
-      {L"kernelbase.dll", "IsDebuggerPresent"},
-      {L"kernelbase.dll", "CheckRemoteDebuggerPresent"},
-      {L"user32.dll", "SetWindowDisplayAffinity"},
-      {L"user32.dll", "GetWindowDisplayAffinity"},
+      // ── Anti-debug ──────────────────────────────────────────────────────
+      {L"ntdll.dll", "NtQueryInformationProcess", T::kCritical},
+      {L"ntdll.dll", "NtQueryInformationThread", T::kCritical},
+      {L"kernelbase.dll", "IsDebuggerPresent", T::kCritical},
+      {L"kernelbase.dll", "CheckRemoteDebuggerPresent", T::kCritical},
+
+      // ── حماية التصوير (الـ syscall الحقيقي في win32u هو هدف شائع) ─────────
+      {L"user32.dll", "SetWindowDisplayAffinity", T::kCritical},
+      {L"user32.dll", "GetWindowDisplayAffinity", T::kCritical},
+      {L"win32u.dll", "NtUserSetWindowDisplayAffinity", T::kCritical},
+      {L"win32u.dll", "NtUserGetWindowDisplayAffinity", T::kCritical},
+
+      // ── سلامة الملفات والتوقيعات (التحقق من توقيع / hash / RNG) ───────────
+      {L"bcrypt.dll", "BCryptVerifySignature", T::kCritical},
+      {L"bcrypt.dll", "BCryptImportKeyPair", T::kCritical},
+      {L"bcrypt.dll", "BCryptHash", T::kCritical},
+      {L"bcrypt.dll", "BCryptCreateHash", T::kCritical},
+      {L"bcrypt.dll", "BCryptHashData", T::kCritical},
+      {L"bcrypt.dll", "BCryptFinishHash", T::kCritical},
+      {L"bcrypt.dll", "BCryptGenRandom", T::kCritical},
+      {L"wintrust.dll", "WinVerifyTrust", T::kCritical},
+
+      // ── بصمة الجهاز (SMBIOS) + كشف جلسة Remote Desktop + الوقت ───────────
+      {L"kernelbase.dll", "GetSystemFirmwareTable", T::kCritical},
+      {L"wtsapi32.dll", "WTSQuerySessionInformationW", T::kCritical},
+      {L"user32.dll", "GetSystemMetrics", T::kCritical},
+      {L"kernelbase.dll", "GetTickCount64", T::kCritical},
+
+      // ── تصليب العملية (لو اتعملهم hook = اتعطّلوا قبل ما نشتغل) ───────────
+      {L"kernelbase.dll", "SetProcessMitigationPolicy", T::kCritical},
+      {L"kernelbase.dll", "SetDefaultDllDirectories", T::kCritical},
+      {L"kernelbase.dll", "SetDllDirectoryW", T::kCritical},
+
+      // ── عدّ الموديولات/الـ threads/الذاكرة: إخفاء DLL محقون بيعدّي من هنا،
+      //    ودوال بنستخدمها إحنا نفسنا في فحص الـ hooks (self-protection) ───────
+      {L"kernel32.dll", "CreateToolhelp32Snapshot", T::kCritical},
+      {L"kernel32.dll", "Thread32First", T::kCritical},
+      {L"kernel32.dll", "Thread32Next", T::kCritical},
+      {L"kernel32.dll", "Module32FirstW", T::kCritical},
+      {L"kernel32.dll", "Module32NextW", T::kCritical},
+      {L"kernelbase.dll", "K32EnumProcessModules", T::kCritical},
+      {L"kernelbase.dll", "K32GetModuleInformation", T::kCritical},
+      {L"kernelbase.dll", "K32GetMappedFileNameW", T::kCritical},
+      {L"kernelbase.dll", "GetModuleFileNameW", T::kCritical},
+      {L"kernelbase.dll", "GetModuleHandleExW", T::kCritical},
+      {L"kernelbase.dll", "VirtualQuery", T::kCritical},
+
+      // ═══ تشخيص فقط (EDR/AV بتعمل عليها hooks شرعية) ══════════════════════
+      // أدوات إخفاء الـ debugger (ScyllaHide وأمثالها)
+      {L"ntdll.dll", "NtSetInformationThread", T::kEdrProne},
+      {L"ntdll.dll", "NtSetInformationProcess", T::kEdrProne},
+      {L"ntdll.dll", "NtQueryObject", T::kEdrProne},
+      {L"ntdll.dll", "NtQuerySystemInformation", T::kEdrProne},
+      {L"ntdll.dll", "NtGetContextThread", T::kEdrProne},
+      {L"ntdll.dll", "NtSetContextThread", T::kEdrProne},
+      {L"ntdll.dll", "NtContinue", T::kEdrProne},
+      {L"ntdll.dll", "KiUserExceptionDispatcher", T::kEdrProne},
+      {L"ntdll.dll", "RtlAddVectoredExceptionHandler", T::kEdrProne},
+      {L"kernelbase.dll", "SetUnhandledExceptionFilter", T::kEdrProne},
+      {L"kernelbase.dll", "GetThreadContext", T::kEdrProne},
+      {L"kernelbase.dll", "SetThreadContext", T::kEdrProne},
+      // ذاكرة / عمليات / حقن
+      {L"ntdll.dll", "NtAllocateVirtualMemory", T::kEdrProne},
+      {L"ntdll.dll", "NtProtectVirtualMemory", T::kEdrProne},
+      {L"ntdll.dll", "NtWriteVirtualMemory", T::kEdrProne},
+      {L"ntdll.dll", "NtReadVirtualMemory", T::kEdrProne},
+      {L"ntdll.dll", "NtQueryVirtualMemory", T::kEdrProne},
+      {L"ntdll.dll", "NtCreateSection", T::kEdrProne},
+      {L"ntdll.dll", "NtMapViewOfSection", T::kEdrProne},
+      {L"ntdll.dll", "NtUnmapViewOfSection", T::kEdrProne},
+      {L"ntdll.dll", "NtCreateThreadEx", T::kEdrProne},
+      {L"ntdll.dll", "NtQueueApcThread", T::kEdrProne},
+      {L"ntdll.dll", "NtResumeThread", T::kEdrProne},
+      {L"ntdll.dll", "NtOpenProcess", T::kEdrProne},
+      {L"ntdll.dll", "NtTerminateProcess", T::kEdrProne},
+      {L"kernelbase.dll", "VirtualProtect", T::kEdrProne},
+      {L"kernelbase.dll", "VirtualAlloc", T::kEdrProne},
+      {L"kernelbase.dll", "TerminateProcess", T::kEdrProne},
+      // تحميل الـ DLLs
+      {L"ntdll.dll", "LdrLoadDll", T::kEdrProne},
+      {L"kernelbase.dll", "LoadLibraryExW", T::kEdrProne},
+      {L"kernelbase.dll", "LoadLibraryA", T::kEdrProne},
+      // ملفات / registry / drivers (تزييف بصمة الجهاز بيعدّي من هنا)
+      {L"ntdll.dll", "NtCreateFile", T::kEdrProne},
+      {L"ntdll.dll", "NtOpenFile", T::kEdrProne},
+      {L"ntdll.dll", "NtReadFile", T::kEdrProne},
+      {L"ntdll.dll", "NtDeviceIoControlFile", T::kEdrProne},
+      {L"ntdll.dll", "NtOpenKey", T::kEdrProne},
+      {L"ntdll.dll", "NtQueryValueKey", T::kEdrProne},
+      {L"kernelbase.dll", "CreateFileW", T::kEdrProne},
+      {L"kernelbase.dll", "ReadFile", T::kEdrProne},
+      {L"kernelbase.dll", "DeviceIoControl", T::kEdrProne},
+      {L"kernelbase.dll", "RegOpenKeyExW", T::kEdrProne},
+      {L"kernelbase.dll", "RegGetValueW", T::kEdrProne},
+      {L"kernelbase.dll", "RegQueryValueExW", T::kEdrProne},
+      // إدخال/نوافذ (كشف التحكم عن بُعد وفوكس النافذة)
+      {L"user32.dll", "SetWindowsHookExW", T::kEdrProne},
+      {L"user32.dll", "SendInput", T::kEdrProne},
+      {L"user32.dll", "mouse_event", T::kEdrProne},
+      {L"user32.dll", "GetForegroundWindow", T::kEdrProne},
+      {L"user32.dll", "FindWindowW", T::kEdrProne},
+      {L"user32.dll", "GetWindowThreadProcessId", T::kEdrProne},
   };
+
+  // سقف لطول الإشارة (بتتبعت للسيرفر وتتكتب في اللوج): أول ٦ بس + عدّاد الباقي.
+  constexpr int kMaxListed = 6;
+  HookScan out;
+  int n_crit = 0, n_info = 0;
   for (const HookTarget& t : kTargets) {
     const std::string s = CheckOneHook(t);
-    if (!s.empty()) return s;
+    if (s.empty()) continue;
+    std::string& dst = (t.tier == HookTier::kCritical) ? out.critical : out.info;
+    int& n = (t.tier == HookTier::kCritical) ? n_crit : n_info;
+    if (n < kMaxListed) {
+      if (!dst.empty()) dst += ',';
+      dst += s;
+    }
+    ++n;
   }
-  return "";
+  if (n_crit > kMaxListed) out.critical += ",+" + std::to_string(n_crit - kMaxListed);
+  if (n_info > kMaxListed) out.info += ",+" + std::to_string(n_info - kMaxListed);
+  return out;
 }
 #else
-std::string DetectApiHooks() { return ""; }
+struct HookScan {
+  std::string critical;
+  std::string info;
+};
+HookScan DetectApiHooks() { return HookScan{}; }
 #endif
 
 // ---------------------------------------------------------------------------
@@ -900,7 +1039,11 @@ NativeCheckResult RunNativeChecks(
   r.vm_signal = vm;
 
   // 🔒 [المرحلة 2 - ٢ و٣]
-  r.hook_signal = DetectApiHooks();
+  {
+    const HookScan hs = DetectApiHooks();
+    r.hook_signal = hs.critical;
+    r.hook_info = hs.info;
+  }
   ScanExecutablePrivate(&r);
 
   // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (كود manual-mapped،
