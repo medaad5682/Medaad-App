@@ -74,6 +74,40 @@ class SecurityPolicy {
   /// مشبوه. (التفعيل والحجب من لوحة التحكم: code_injection.)
   static const int rwxGrowthThreshold = 8;
 
+  /// 🔒 [بند 2] نمو مناطق الذاكرة الخاصة *القابلة للتنفيذ* (exec = RX + RWX) عن
+  /// أول فحص. مستقل عن [rwxGrowthThreshold] لأن Frida الحديث بيخصص ذاكرته
+  /// W^X-compliant (يحجز RW، يكتب الكود، وبعدين يحوّلها RX) فبيعدّي من حساب RWX.
+  ///
+  /// ⚠️ الرقم ده **placeholder** مش مقاس من استخدام حقيقي. التطبيق بيستخدم
+  /// MediaKit/libmpv بتسريع هاردوير (وفتح PDF)، وده ممكن يخصص exec-private
+  /// شرعي ويعدّي أي رقم متخمَّن. راجع سطور `xmem` (PEAK) في
+  /// startup.log لمعايرتها من تشغيل عادي؛ الحجب بيتحكم فيه [execGrowthEnforced].
+  static const int execGrowthThreshold = 40;
+
+  /// 🔒 [بند 2] true (مفعّل افتراضيًا بقرارك) = نمو exec فوق [execGrowthThreshold]
+  /// بيحجب حسب مفتاح code_injection. ⚠️ العتبة رقم مبدئي لسه ما اتعايرش من تشغيل
+  /// فيديو/PDF حقيقي (MediaKit/libmpv ممكن يخصص exec-private شرعي)؛ لو ظهر false
+  /// positive: ارفع العتبة، أو حوّل ده false (تقرير فقط: event=exec_growth).
+  static const bool execGrowthEnforced = true;
+
+  /// 🔒 [بند 2] فترة الـ timer السريع (ملّي ثانية) اللي بينادي مسح exec الخفيف
+  /// (VirtualQuery loop بس) بعيد عن الفحص الدوري التقيل (٤–٧ ثواني). بيتضاف عليها
+  /// jitter عشوائي [execFastScanJitterMs] عشان ما يبقاش نمط توقيت ثابت.
+  static const int execFastScanIntervalMs = 600;
+  static const int execFastScanJitterMs = 300;
+
+  /// 🔒 [بند 3] true (مفعّل افتراضيًا بقرارك) = عيّنة RIP/EIP الحيّة المؤكَّدة (thread عنوان بدايته شرعي لكن
+  /// بينفّذ من ذاكرة private) بتتحوّل لـ foreign thread مؤكَّد وبتدخل في نفس مسار
+  /// الحجب (foreign_thread: إشارة ضعيفة بتتعدّ، أو instrumentation_confirmed لو
+  /// معاها إشارة مستقلة). false = تقرير فقط (live_rip / live_rip_unconfirmed) ومفيش
+  /// حجب أبدًا.
+  ///
+  /// ⚠️ لسه ما اتجرّبش على أجهزة حقيقية (لو ظهر false positive حوّله false = تقرير فقط، event=live_rip): كود Dart
+  /// الـAOT وتعريفات الجرافيكس (WARP JIT) بينفّذوا من ذاكرة private بشكل شرعي،
+  /// والفحص مقصور على threads بدايتها في ntdll/kernel32/kernelbase عشان نتفادى ده،
+  /// لكن ده لسه ما اتجرّبش على أجهزة الطلبة.
+  static const bool liveRipEnforced = true;
+
   /// 🔒 true = أي إشارة ضعيفة (foreign_thread / known_tool / remote_input) تتلقط
   /// وقت فحص [SecurityMonitor.guard] قبل عملية حساسة (دخول، فيديو، PDF، امتحان)
   /// بتحجب فورًا من غير عدّ [weakWindowHits]. الحجب ده غير لاصق: زر "إعادة
@@ -131,6 +165,9 @@ class SecurityPolicy {
       'checkFailureThreshold=$checkFailureThreshold '
       'injected=$injectedClicksThreshold/${injectedWindowMs ~/ 1000}s '
       'sticky=$stickyStrongBlock rwxGrowth=$rwxGrowthThreshold '
+      'execGrowth=$execGrowthThreshold(enforced=$execGrowthEnforced) '
+      'liveRipEnforced=$liveRipEnforced '
+      'execFastScan=$execFastScanIntervalMs+${execFastScanJitterMs}ms '
       'ftConfirmGap=${foreignThreadConfirmMinGapMs}ms rwxCorroborate=$rwxCorroborationGrowth '
       'weakImmediateOnOp=$weakImmediateOnSensitiveOp '
       'immediateNearZeroFp=$immediateBlockNearZeroFp';

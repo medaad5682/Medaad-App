@@ -34,7 +34,9 @@ struct NativeCheckResult {
   std::string vm_signal;
 
   // 🔒 [المرحلة 2 - ٢] hook على دالة حساسة: بايتات أول الدالة في الذاكرة مختلفة عن
-  // نسختها على القرص ومش مجرد قفزة لموديول نظام. "patch:<func>" أو "eat:<func>".
+  // نسختها على القرص ومش مجرد قفزة لموديول نظام. "patch:<func>" أو "eat:<func>"،
+  // أو "iat:<func>" = خانة جدول الاستيراد (IAT) بتاع الـ exe نفسه بتشاور على عنوان
+  // غير العنوان الحقيقي (الدالة الأصلية ممكن تكون نضيفة تمامًا).
   // فاضي = سليم أو مش قادرين نحكم.
   // ممكن تكون أكتر من دالة: "patch:A,eat:B,+2" (أول ٦ + عدّاد الباقي).
   std::string hook_signal;
@@ -95,6 +97,19 @@ struct NativeCheckResult {
   // مسار الملف (UTF-8) لو النوع image (فاضي لو غير معروف/مش image).
   std::string foreign_thread_path;
 
+  // 🔒 [بند 3] تأكيد الـ foreign thread بعيّنة حيّة من RIP/EIP. DetectForeignThreadStart
+  // فوق بيعتمد على عنوان البداية *المسجّل وقت إنشاء الـ thread*، وده بيتزيّف (thread
+  // يبدأ بعنوان شرعي في ntdll/kernel32 وبعدين التنفيذ يتحوّل لكود محقون في ذاكرة
+  // private). هنا بنعمل SuspendThread → GetThreadContext → ResumeThread (مرة كل ~15
+  // ثانية، لـ threads بدايتها في ntdll/kernel32/kernelbase بس، ومن غير الـ thread
+  // الرئيسي) ونقارن RIP الحالي بنطاقات الموديولات.
+  //   live_rip_signal  : "rip:<allocation-base hex>:private" — اتلقطت نفس منطقة
+  //                      الذاكرة في عيّنتين متتاليتين (دايم، مش بيتصفّر).
+  //   live_rip_pending : نفس الصيغة لكن أول رصد بس (لسه ما اتأكدش) — للتشخيص.
+  // فاضي = سليم / مقدرناش نحكم (fail-open).
+  std::string live_rip_signal;
+  std::string live_rip_pending;
+
   // 🔒 [تطوير ١] LdrRegisterDllNotification — بيتسجّل *مرة واحدة* في main()
   // قبل أي حاجة تانية (راجع RegisterDllLoadMonitor تحت)، ومستقل تمامًا عن
   // توقيت أي لقطة دورية: كل موديول بيتحمّل في حياة العملية بيتفحص فورًا لحظة
@@ -103,6 +118,10 @@ struct NativeCheckResult {
   // حالة `frida -f` (الموديول بيتحمّل بـLoadLibrary عادي باسم عشوائي، مش
   // manual-mapped، فمش بيبان في أي لقطة بعدها لأن threads بتاعه واقعة جوّه
   // نطاقه هو بالظبط).
+  // ⚠️ حدود الآلية (بالتصميم): بتتنادى بس لما الـ Windows loader نفسه يحمّل موديول.
+  // الـ manual mapping (حقن Frida الافتراضي على ويندوز) بيتفادى الـ loader تمامًا
+  // فمفيش إشعار هيتولّد له أبدًا — مغطّى بـ foreign_thread والذاكرة الخاصة
+  // القابلة للتنفيذ، مش هنا. راجع التعليق فوق DllNotifyCallback في native_checks.cpp.
   // ⚠️ الفحص جوّه الكولباك *مبسّط عمدًا* (مسار/اسم بس، من غير IsModuleSigned):
   // أي I/O أو قفل تاني جوّه الـloader lock خطر (deadlock محتمل). يعني
   // "untrusted" هنا معناها "برّه app_dir/win_dir/الماركرز المعروفة"، مش بالضرورة
@@ -129,6 +148,17 @@ struct NativeCheckResult {
   // (RelaunchSelf). unknown دايمًا بيبقى false هنا (fail-open).
   bool parent_process_not_allowed = false;
 };
+
+// 🔒 [بند 2] مسح خفيف للذاكرة الخاصة القابلة للتنفيذ لوحده (VirtualQuery loop بس،
+// من غير موديولات/hooks/threads). بيتنادى من timer سريع في Dart (~كل 0.5-1 ثانية)
+// عشان يلقط نافذة RWX/exec مؤقتة بتعدّي من بين الفحوصات الدورية (٤–٧ ثواني).
+// آمن يتنادى من أي thread.
+struct ExecPrivateCounts {
+  int exec_regions = 0;  // PAGE_EXECUTE / _READ / _READWRITE / _WRITECOPY (MEM_PRIVATE)
+  int rwx_regions = 0;   // الـ RWX منهم بس
+  int rwx_kb = 0;
+};
+ExecPrivateCounts QuickScanExecutablePrivate();
 
 // [trusted_name_markers]: أجزاء أسماء (lowercase) لـ DLLs شرعية بتتحقن في كل
 // العمليات (Steam overlay...). بتيجي من Dart (مصدر واحد: TamperGuard).

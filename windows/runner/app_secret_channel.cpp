@@ -381,6 +381,11 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.foreign_thread_signal);
           map[flutter::EncodableValue("foreignThreadPath")] =
               flutter::EncodableValue(r.foreign_thread_path);
+          // 🔒 [بند 3] عيّنة RIP/EIP الحيّة (مؤكَّدة / أول رصد).
+          map[flutter::EncodableValue("liveRipSignal")] =
+              flutter::EncodableValue(r.live_rip_signal);
+          map[flutter::EncodableValue("liveRipPending")] =
+              flutter::EncodableValue(r.live_rip_pending);
           // 🔒 [تطوير ١] لقطة من حالة LdrRegisterDllNotification (مسجّلة من
           // main()، مستقلة تمامًا عن توقيت الفحص الدوري ده).
           map[flutter::EncodableValue("dllNotifyUntrustedName")] =
@@ -407,6 +412,18 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.parent_process_unknown);
           map[flutter::EncodableValue("parentProcessNotAllowed")] =
               flutter::EncodableValue(r.parent_process_not_allowed);
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "scanExecPrivate") {
+          // 🔒 [بند 2] مسح خفيف لمناطق الذاكرة الخاصة القابلة للتنفيذ بس (بيتنادى
+          // من timer سريع في Dart، فمفيش أي فحص تاني هنا).
+          const ExecPrivateCounts c = QuickScanExecutablePrivate();
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("execPrivate")] =
+              flutter::EncodableValue(static_cast<int32_t>(c.exec_regions));
+          map[flutter::EncodableValue("rwxPrivate")] =
+              flutter::EncodableValue(static_cast<int32_t>(c.rwx_regions));
+          map[flutter::EncodableValue("rwxPrivateKb")] =
+              flutter::EncodableValue(static_cast<int32_t>(c.rwx_kb));
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "setHookEnforced") {
           // 🔒 Dart بيبلّغ هل api_hook مفعّل للحجب (راجع HookGateAllowsSecret).

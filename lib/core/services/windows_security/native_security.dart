@@ -13,6 +13,20 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+/// 🔒 [بند 2] نتيجة المسح الخفيف لمناطق الذاكرة الخاصة القابلة للتنفيذ.
+class ExecPrivateScan {
+  const ExecPrivateScan({
+    required this.execPrivate,
+    required this.rwxPrivate,
+    required this.rwxPrivateKb,
+  });
+
+  /// كل المناطق القابلة للتنفيذ (RX + RWX + ...) — نفس معنى [NativeCheckResult.execPrivate].
+  final int execPrivate;
+  final int rwxPrivate;
+  final int rwxPrivateKb;
+}
+
 class NativeCheckResult {
   const NativeCheckResult({
     required this.debugger,
@@ -37,6 +51,8 @@ class NativeCheckResult {
     this.rwxPrivateKb = 0,
     this.foreignThreadSignal = '',
     this.foreignThreadPath = '',
+    this.liveRipSignal = '',
+    this.liveRipPending = '',
     this.dllNotifyUntrustedName = '',
     this.dllNotifyUntrustedPath = '',
     this.dllNotifyUntrustedCount = 0,
@@ -102,6 +118,14 @@ class NativeCheckResult {
   /// مسار الملف لو نوع الـ thread الغريب `image` (فاضي غير كده).
   final String foreignThreadPath;
 
+  /// 🔒 [بند 3] عيّنة حيّة من RIP/EIP (SuspendThread → GetThreadContext): thread
+  /// عنوان بدايته المسجّل شرعي (ntdll/kernel32/kernelbase) لكن RIP الحالي في
+  /// ذاكرة MEM_PRIVATE برّه كل الموديولات. `rip:<allocation-base hex>:private`.
+  /// [liveRipSignal] = اتلقط في عيّنتين متتاليتين في native (مؤكَّد، دايم)،
+  /// [liveRipPending] = أول رصد بس. فاضي = سليم / مقدرناش نحكم.
+  final String liveRipSignal;
+  final String liveRipPending;
+
   /// 🔒 [تطوير ١] لقطة من LdrRegisterDllNotification (مسجّل في main()، مستقل
   /// تمامًا عن توقيت الفحص الدوري ده). أول موديول untrusted اتبلّغ عنه منذ
   /// إقلاع العملية، أو فاضي. ⚠️ فحص مبسّط (مسار/اسم بس، بلا توقيع) — راجع
@@ -164,6 +188,7 @@ class NativeCheckResult {
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
       'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}'
       '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'} '
+      'liveRip=${liveRipSignal.isEmpty ? (liveRipPending.isEmpty ? '-' : 'pending:$liveRipPending') : liveRipSignal} '
       'dllNotify=${dllNotifyActive ? '' : 'inactive:'}'
       '${dllNotifyUntrustedName.isEmpty ? '-' : dllNotifyUntrustedName}'
       '(total=$dllNotifyTotalCount,untrusted=$dllNotifyUntrustedCount) '
@@ -317,6 +342,8 @@ class NativeSecurity {
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
         foreignThreadSignal: _str(raw['foreignThreadSignal']),
         foreignThreadPath: _str(raw['foreignThreadPath']),
+        liveRipSignal: _str(raw['liveRipSignal']),
+        liveRipPending: _str(raw['liveRipPending']),
         dllNotifyUntrustedName: _str(raw['dllNotifyUntrustedName']),
         dllNotifyUntrustedPath: _str(raw['dllNotifyUntrustedPath']),
         dllNotifyUntrustedCount: _int(raw['dllNotifyUntrustedCount']),
@@ -327,6 +354,25 @@ class NativeSecurity {
         parentProcessSuspicious: raw['parentProcessSuspicious'] == true,
         parentProcessUnknown: raw['parentProcessUnknown'] == true,
         parentProcessNotAllowed: raw['parentProcessNotAllowed'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🔒 [بند 2] مسح خفيف لمناطق الذاكرة الخاصة القابلة للتنفيذ بس (بدون باقي
+  /// الفحوصات)، للـ timer السريع في SecurityMonitor. null = runner قديم / timeout
+  /// (fail-open: الفحص الدوري العادي لسه شغّال).
+  static Future<ExecPrivateScan?> scanExecPrivate() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('scanExecPrivate')
+          .timeout(const Duration(seconds: 2));
+      if (raw == null) return null;
+      return ExecPrivateScan(
+        execPrivate: _int(raw['execPrivate']),
+        rwxPrivate: _int(raw['rwxPrivate']),
+        rwxPrivateKb: _int(raw['rwxPrivateKb']),
       );
     } catch (_) {
       return null;

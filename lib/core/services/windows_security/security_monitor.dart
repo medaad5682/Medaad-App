@@ -145,6 +145,36 @@ class SecurityMonitor {
 
   /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
   int? _execBaselineRwx;
+
+  /// 🔒 [بند 2] نفس الفكرة لكل المناطق القابلة للتنفيذ (RX + RWX) — Frida الحديث
+  /// بيحجز RW ويحوّلها RX فبيعدّي من حساب RWX. بنفس منطق [_execBaselineRwx] بالظبط
+  /// (أول قياس = baseline، والنمو بيتحسب عنه)، وبيتشارك بين الفحص الدوري والـ timer
+  /// السريع ([_fastExecTick]).
+  int? _execBaselineExec;
+
+  /// 🔒 [بند 4] أعلى نمو RWX اتلقط في الجلسة. مع [_execPeakGrowth] بيتستخدموا كإشارة
+  /// "latched" في دمج الإشارات ([_combinedSignals]): نافذة RWX/exec مؤقتة اتقفلت قبل
+  /// الفحص الدوري لسه بتتحسب (المهاجم مايقدرش يهرب منها بإنه يحرّر الذاكرة بعد الحقن).
+  int _rwxPeakGrowth = 0;
+
+  /// أعلى نمو exec اتلقط في الجلسة (لوج فقط): بيتسجّل كل ما يعلى، عشان تحدد
+  /// [SecurityPolicy.execGrowthThreshold] من استخدام عادي حقيقي.
+  int _execPeakGrowth = 0;
+  String _lastRwxLogKey = '';
+  String _lastExecLogKey = '';
+
+  /// buckets اللي الـ timer السريع قيّمها في الجلسة دي: كل bucket بتتقيّم مرة واحدة
+  /// منه (عشان نمو مستمر ما يعملش فحص فوري + سطر لوج كل ~0.7 ثانية). الفحص الدوري
+  /// بيفضل بيقيّمها كل مرة زي الأول، فمفيش اكتشاف بيضيع.
+  final Set<String> _fastSeenBuckets = <String>{};
+
+  /// 🔒 [بند 2] الـ timer السريع لمسح exec الخفيف.
+  Timer? _fastExecTimer;
+  bool _fastExecBusy = false;
+
+  /// اكتشاف لقطه الـ timer السريع (نافذة RWX/exec مؤقتة ممكن تكون اختفت قبل الفحص
+  /// الدوري)، بيستنى هنا لحد ما [_scan] يستهلكه ويطبّق عليه نفس السياسة.
+  _Detection? _fastDetection;
   String _lastHookInfo = '';
 
   /// 🔒 [تقوية فحص الـ hooks] تتبّع نبض المراقب المستمر (native). لو العدّاد فضل
@@ -173,6 +203,9 @@ class SecurityMonitor {
   /// عشان الدمج مع الـthread يشتغل حتى لو code_injection مقفول من اللوحة، من غير
   /// ما نغيّر سلوك فحص code_injection نفسه.
   int? _firstScanRwx;
+
+  /// 🔒 [بند 3 - RIP] آخر عيّنة RIP مؤكَّدة اتسجّلت في اللوج (عشان ما نكرّرش السطر).
+  String _liveRipLoggedKey = '';
 
   /// 🔒 [بند 3] كام فحص ورا بعض كانت فيه الفحوصات نفسها معطّلة.
   int _checkFailStreak = 0;
@@ -211,6 +244,7 @@ class SecurityMonitor {
       SecurityLog.write('monitor', 'config ${SecurityConfig.instance.describe()}');
       await _reportIntegrity();
       await _reportHardening();
+      _scheduleFastExecScan();
     }());
     // 🔒 native (watchdog) بيبلّغنا لحظة ما يلقط hook جديد → فحص + حجب فورًا.
     NativeSecurity.setHookLatchedListener(_onHookLatched);
@@ -272,6 +306,121 @@ class SecurityMonitor {
       unawaited(_runChecks());
       _scheduleNext();
     });
+  }
+
+  /// 🔒 [بند 2] Timer سريع منفصل عن دورة الفحص الكاملة التقيلة (موديولات + hooks +
+  /// threads): بينادي بس مسح exec الخفيف (VirtualQuery loop) كل ~0.6-0.9 ثانية،
+  /// عشان نافذة RWX/exec مؤقتة (أجزاء من الثانية) ما تعدّيش بين فحصين دوريين
+  /// (٤–٧ ثواني). لو لقط نمو فوق العتبة بيحفظ الاكتشاف في [_fastDetection] (عشان
+  /// ما يضيعش لو النافذة اتقفلت) ويشغّل فحص فوري يطبّق عليه نفس السياسة.
+  void _scheduleFastExecScan() {
+    _fastExecTimer?.cancel();
+    final jitter = _rng.nextInt(max(1, SecurityPolicy.execFastScanJitterMs));
+    _fastExecTimer = Timer(
+        Duration(milliseconds: SecurityPolicy.execFastScanIntervalMs + jitter),
+        () => unawaited(_fastExecTick()));
+  }
+
+  Future<void> _fastExecTick() async {
+    try {
+      // حجب لاصق قايم = مفيش داعي نكمّل مسح. الفحص مقفول من اللوحة = نفس الكلام.
+      if (!_fastExecBusy &&
+          _sticky == null &&
+          SecurityConfig.instance.runs('code_injection')) {
+        _fastExecBusy = true;
+        final scan = await NativeSecurity.scanExecPrivate();
+        if (scan != null) {
+          final d = _checkExecGrowth(
+              rwx: scan.rwxPrivate,
+              exec: scan.execPrivate,
+              rwxKb: scan.rwxPrivateKb,
+              source: 'fast');
+          if (d != null && _fastDetection == null) {
+            _fastDetection = d;
+            SecurityLog.write('xmem',
+                'fast scan caught ${d.detail ?? '-'} -> immediate scan');
+            unawaited(_runChecks());
+          }
+        }
+      }
+    } catch (_) {
+      // أي فشل هنا مش بيوقّف التطبيق (fail-open)؛ الفحص الدوري لسه شغّال.
+    } finally {
+      _fastExecBusy = false;
+      _scheduleFastExecScan();
+    }
+  }
+
+  /// 🔒 [بند 2] نمو مناطق الذاكرة الخاصة القابلة للتنفيذ عن أول قياس. مصدر واحد
+  /// للفحص الدوري ([_scan]) والـ timer السريع ([_fastExecTick]):
+  ///  • RWX: نفس السلوك القديم بالظبط (عتبة [SecurityPolicy.rwxGrowthThreshold]،
+  ///    حجب حسب code_injection).
+  ///  • exec (RX+RWX): عتبة مستقلة [SecurityPolicy.execGrowthThreshold]. لحد ما
+  ///    [SecurityPolicy.execGrowthEnforced] تتحوّل true بتتسجّل وتتبلّغ *تقرير
+  ///    فقط* (مفيش حجب) — راجع سبب الحذر (MediaKit/libmpv) هناك.
+  /// بيرجّع اكتشاف قابل للحجب، أو null.
+  _Detection? _checkExecGrowth({
+    required int rwx,
+    required int exec,
+    required int rwxKb,
+    required String source,
+  }) {
+    if (!SecurityConfig.instance.runs('code_injection')) return null;
+
+    final rwxBase = _execBaselineRwx ??= rwx;
+    final execBase = _execBaselineExec ??= exec;
+    final rwxGrowth = rwx - rwxBase;
+    final execGrowth = exec - execBase;
+    if (rwxGrowth > _rwxPeakGrowth) _rwxPeakGrowth = rwxGrowth;
+
+    if (execGrowth > _execPeakGrowth) {
+      _execPeakGrowth = execGrowth;
+      SecurityLog.write('xmem',
+          'exec growth PEAK=$execGrowth base=$execBase now=$exec rwx=$rwx($rwxKb KB) src=$source');
+    }
+
+    final rwxStep = SecurityPolicy.rwxGrowthThreshold;
+    if (rwxGrowth > rwxStep) {
+      final bucket = (rwxGrowth ~/ rwxStep) * rwxStep;
+      final key = 'rwx:$bucket';
+      if (key != _lastRwxLogKey) {
+        _lastRwxLogKey = key;
+        SecurityLog.write('xmem',
+            'rwx growth=$rwxGrowth base=$rwxBase now=$rwx kb=$rwxKb exec=$exec src=$source');
+      }
+      if (source != 'fast' || _fastSeenBuckets.add(key)) {
+        final d = _gate(_Detection(SecurityBlockReason.codeInjection,
+            'code_injection', 'rwx_growth>=$bucket',
+            strong: true, checkId: 'code_injection'));
+        if (d != null) return d;
+      }
+    }
+
+    final execStep = SecurityPolicy.execGrowthThreshold;
+    if (execGrowth > execStep) {
+      final bucket = (execGrowth ~/ execStep) * execStep;
+      final detail = 'exec_growth>=$bucket';
+      final key = 'exec:$bucket';
+      if (key != _lastExecLogKey) {
+        _lastExecLogKey = key;
+        SecurityLog.write('xmem',
+            'exec growth=$execGrowth base=$execBase now=$exec rwx=$rwx($rwxKb KB) src=$source '
+            'enforced=${SecurityPolicy.execGrowthEnforced}');
+      }
+      if (source != 'fast' || _fastSeenBuckets.add(key)) {
+        if (SecurityPolicy.execGrowthEnforced) {
+          final d = _gate(_Detection(SecurityBlockReason.codeInjection,
+              'code_injection', detail,
+              strong: true, checkId: 'code_injection'));
+          if (d != null) return d;
+        } else {
+          // تقرير فقط (enforced=false): بيتبعت مرة لكل bucket في الجلسة.
+          SecurityReporter.report('exec_growth',
+              detail: detail, enforced: false, checkId: 'code_injection');
+        }
+      }
+    }
+    return null;
   }
 
   /// بيتنادى من زر "إعادة المحاولة" في شاشة الحظر. بيجيب أحدث إعدادات
@@ -645,7 +794,9 @@ class SecurityMonitor {
     // 🔒 [تحسين الدقة] لازم يتنفّذ في كل فحص (حتى لو فحص تاني رجّع بدري) عشان
     // تصفير التتبّع يبقى دقيق، فبيتحسب هنا قبل أي return.
     if (native != null) _firstScanRwx ??= native.rwxPrivate;
-    final ft = _trackForeignThread(native);
+    // 🔒 [بند 3] لو الفحص العادي (عنوان البداية المسجّل) ما لقطش حاجة، نرجع لعيّنة
+    // RIP/EIP الحيّة (thread عنوان بدايته شرعي لكنه بينفّذ من ذاكرة private).
+    final ft = _trackForeignThread(native) ?? _liveRipAsForeignThread(native);
 
     // ── قوية ──
     if (cfg.runs('vm_dart')) {
@@ -867,22 +1018,23 @@ class SecurityMonitor {
       }
     }
 
-    // 🔒 [المرحلة 2 - ٣] نمو مناطق RWX الخاصة عن أول فحص. التفاصيل الدقيقة في
-    // اللوج بس؛ التقرير بيتبعت بحزمة (bucket) عشان ما نبعتش بلاغ جديد مع كل
-    // تغيّر رقم.
+    // 🔒 [المرحلة 2 - ٣ + بند 2] نمو مناطق الذاكرة الخاصة القابلة للتنفيذ عن أول
+    // قياس (RWX بعتبته القديمة + exec بعتبة مستقلة، راجع [_checkExecGrowth]).
+    // التفاصيل الدقيقة في اللوج بس؛ التقرير بيتبعت بحزمة (bucket) عشان ما نبعتش
+    // بلاغ جديد مع كل تغيّر رقم. لو الـ timer السريع لقط اكتشاف قبل كده بنطبّقه
+    // الأول (نافذة مؤقتة ممكن تكون اتقفلت خلاص).
     if (native != null && cfg.runs('code_injection')) {
-      final base = _execBaselineRwx ??= native.rwxPrivate;
-      final growth = native.rwxPrivate - base;
-      final step = SecurityPolicy.rwxGrowthThreshold;
-      if (growth > step) {
-        final bucket = (growth ~/ step) * step;
-        SecurityLog.write('xmem',
-            'rwx growth=$growth base=$base now=${native.rwxPrivate} kb=${native.rwxPrivateKb} exec=${native.execPrivate}');
-        final d = _gate(_Detection(SecurityBlockReason.codeInjection,
-            'code_injection', 'rwx_growth>=$bucket',
-            strong: true, checkId: 'code_injection'));
-        if (d != null) return d;
+      final fast = _fastDetection;
+      if (fast != null) {
+        _fastDetection = null;
+        return fast;
       }
+      final d = _checkExecGrowth(
+          rwx: native.rwxPrivate,
+          exec: native.execPrivate,
+          rwxKb: native.rwxPrivateKb,
+          source: 'scan');
+      if (d != null) return d;
     }
 
     // 🔒 [تحسين الدقة - ٣] الدمج بين إشارات: thread من ذاكرة MEM_PRIVATE (مؤكَّد
@@ -922,6 +1074,29 @@ class SecurityMonitor {
             SecurityBlockReason.instrumentationConfirmed,
             'instrumentation_confirmed',
             '${ft.detail} + ${corroborators.join(' + ')}',
+            strong: true,
+            checkId: 'foreign_thread'));
+        if (d != null) return d;
+      }
+    }
+
+    // 🔒 [بند 4] مسار بديل لنفس الحجب القوي: الدمج فوق معلّق بالكامل على تأكيد الـ
+    // foreign thread (MEM_PRIVATE في فحصين). لو فجوة في الإشارة دي بالذات (الأداة
+    // مش بتولّد thread غريب ظاهر، أو الـ thread اتزيّف عنوانه) كانت هتمنع تجميع
+    // إشارات قوية موجودة فعلًا في نفس اللحظة. هنا: تركيبتين مختلفتين أو أكتر من
+    // [_combinedSignals] (أب فريدا + IAT hook + نمو ذاكرة) = نفس
+    // instrumentation_confirmed (نفس الكود ونفس مفتاح foreign_thread، حجب قوي لاصق)
+    // من غير ما نستنى الـ thread. وصلنا هنا يعني المسار الأول ما رجعش حجب.
+    if (native != null && cfg.runs('foreign_thread')) {
+      final signals = _combinedSignals(native);
+      if (signals.length >= 2) {
+        SecurityLog.write('scan',
+            '${signals.length} independent signals without foreign-thread confirmation '
+            '(${signals.join(' + ')}) -> instrumentation_confirmed');
+        final d = _gate(_Detection(
+            SecurityBlockReason.instrumentationConfirmed,
+            'instrumentation_confirmed',
+            'combined: ${signals.join(' + ')}',
             strong: true,
             checkId: 'foreign_thread'));
         if (d != null) return d;
@@ -1086,6 +1261,68 @@ class SecurityMonitor {
       path: native.foreignThreadPath,
       confirmed: _ftConfirmed,
     );
+  }
+
+  /// 🔒 [بند 4] الإشارات القوية المستقلة اللي ممكن تتجمّع مع بعض في
+  /// `instrumentation_confirmed` من غير ما تستنى تأكيد الـ foreign thread:
+  ///  • parent_process: الأب من ثنائيات فريدا (native.parentProcessSuspicious).
+  ///  • iat_hook: خانة IAT متغيّرة (بند 1: "iat:<func>" في hookSignal أو الـ latch).
+  ///  • mem_growth: نمو RWX فوق [SecurityPolicy.rwxGrowthThreshold]، أو نمو exec فوق
+  ///    [SecurityPolicy.execGrowthThreshold] — **بس لو** [SecurityPolicy.execGrowthEnforced]
+  ///    = true (عتبة exec لسه ما اتعايرتش من بيانات حقيقية، فمينفعش نبني عليها حجب).
+  /// كل فئة بتتعدّ مرة واحدة مهما كان عدد إشاراتها.
+  List<String> _combinedSignals(NativeCheckResult native) {
+    final out = <String>[];
+    if (native.parentProcessSuspicious) {
+      out.add('parent_process:${native.parentProcessName}');
+    }
+    final iat = <String>[
+      ...native.hookSignal.split(','),
+      ...native.hookLatched.split(','),
+    ].where((t) => t.startsWith('iat:')).toSet();
+    if (iat.isNotEmpty) out.add('iat_hook:${iat.join('|')}');
+    final rwxHit = _rwxPeakGrowth > SecurityPolicy.rwxGrowthThreshold;
+    final execHit = SecurityPolicy.execGrowthEnforced &&
+        _execPeakGrowth > SecurityPolicy.execGrowthThreshold;
+    if (rwxHit || execHit) {
+      out.add('mem_growth:rwx=$_rwxPeakGrowth,exec=$_execPeakGrowth');
+    }
+    return out;
+  }
+
+  /// 🔒 [بند 3] بيحوّل عيّنة RIP/EIP الحيّة (native) لـ [_ForeignThread] مؤكَّد عشان
+  /// تدخل في نفس مسار الحجب/الدمج بتاع الـthread الغريب. التأكيد (عيّنتين متتاليتين
+  /// على نفس منطقة الذاكرة) بيحصل في native، فهنا confirmed = true دايمًا.
+  /// لو [SecurityPolicy.liveRipEnforced] = false (الافتراضي) بيتسجّل ويتبلّغ تقرير
+  /// فقط ويرجّع null (مفيش حجب). نفس مفتاح foreign_thread في لوحة التحكم.
+  _ForeignThread? _liveRipAsForeignThread(NativeCheckResult? native) {
+    if (native == null || !SecurityConfig.instance.runs('foreign_thread')) {
+      return null;
+    }
+    final confirmed = native.liveRipSignal;
+    final pending = native.liveRipPending;
+    if (confirmed.isEmpty) {
+      if (pending.isNotEmpty) {
+        SecurityReporter.report('live_rip_unconfirmed',
+            detail: pending, enforced: false, checkId: 'foreign_thread');
+      }
+      return null;
+    }
+    final enforced = SecurityPolicy.liveRipEnforced;
+    SecurityReporter.report('live_rip',
+        detail: confirmed,
+        enforced: enforced && SecurityConfig.instance.enforce('foreign_thread'),
+        checkId: 'foreign_thread');
+    if (!enforced) {
+      if (_liveRipLoggedKey != confirmed) {
+        _liveRipLoggedKey = confirmed;
+        SecurityLog.write('scan',
+            'live RIP in private memory CONFIRMED ($confirmed) — report only (liveRipEnforced=false)');
+      }
+      return null;
+    }
+    return _ForeignThread(
+        signal: confirmed, kind: 'private', path: '', confirmed: true);
   }
 
   /// true لو التعطيل المشبوه اتأكد (وصلنا لعتبة الفشل المتتالي). الحجب/المراقبة/

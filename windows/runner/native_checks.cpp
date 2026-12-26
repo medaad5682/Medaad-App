@@ -660,9 +660,11 @@ std::string JoinOwners(const std::set<std::string>& owners) {
   return out;
 }
 
-HookScan DetectApiHooks(bool critical_only = false) {
-  using T = HookTier;
-  static const HookTarget kTargets[] = {
+// 🔒 [بند 1 - IAT] قايمة الأهداف طلعت لمستوى الـ namespace (كانت static جوّه
+// DetectApiHooks) عشان DetectIatHooks تستخدم نفس مصدر الأسماء الحرجة بدل نسخة
+// تانية ممكن تنحرف عنها.
+using T = HookTier;
+static const HookTarget kTargets[] = {
       // ── Anti-debug ──────────────────────────────────────────────────────
       {L"ntdll.dll", "NtQueryInformationProcess", T::kCritical},
       {L"ntdll.dll", "NtQueryInformationThread", T::kCritical},
@@ -773,8 +775,138 @@ HookScan DetectApiHooks(bool critical_only = false) {
       {L"user32.dll", "GetForegroundWindow", T::kEdrProne},
       {L"user32.dll", "FindWindowW", T::kEdrProne},
       {L"user32.dll", "GetWindowThreadProcessId", T::kEdrProne},
-  };
+};
 
+// ---------------------------------------------------------------------------
+// 🔒 [بند 1 - IAT Integrity] فحص CheckOneHook بيتأكد إن *جسم* الدالة الحقيقية
+// (kernelbase!IsDebuggerPresent مثلًا) سليم. لكن فيه طريقة تانية: التلاعب بجدول
+// استيراد Medaad.exe نفسه (IAT) عشان النداءات تتحوّل لكود تاني، والدالة الأصلية
+// تفضل نضيفة ١٠٠٪. هنا بنقارن كل خانة IAT (العنوان اللي البرنامج بينده عليه فعليًا
+// دلوقتي) بالعنوان الحقيقي الطازة من GetProcAddress.
+//
+// ⚠️ نطاق الفحص (مقصود، مش عيب): بس الدوال المستوردة *static* (بتتربط وقت الـ
+// linking: IsDebuggerPresent / user32 / bcrypt / wintrust / toolhelp...). الدوال
+// اللي بتتجاب بـ GetProcAddress وقت التشغيل (NtQueryInformationProcess /
+// NtQueryInformationThread / LdrRegisterDllNotification...) مالهاش خانة IAT
+// أصلًا، فمش هتتغطى هنا (بتتغطى بفحص CheckOneHook).
+//
+// ⚠️ ليه بنطابق بالاسم على *كل* الـ descriptors مش بس بموديول kTargets؟ الـ exe
+// بيستورد IsDebuggerPresent من KERNEL32.dll (اللي بتعمل forward لـ kernelbase)،
+// بينما kTargets مسجّلاها تحت kernelbase.dll. لو طابقنا باسم الموديول بس كنا
+// هنفوّت أغلب الدوال. العنوان المتوقع بيتحسب بـ GetProcAddress على نفس الموديول
+// اللي في الـ descriptor (وبتمشي ورا الـ forwarders)، فالمقارنة سليمة.
+//
+// الـ PE بيتقرا يدويًا (بدل ImageDirectoryEntryToData) عشان: مفيش dbghelp.dll
+// يتحمّل ولا دالة إضافية قابلة للـ hook، وكل RVA بيتراجع على SizeOfImage.
+// ---------------------------------------------------------------------------
+struct IatFinding {
+  std::string func;
+  std::string owner;  // مين صاحب العنوان اللي الخانة بتشاور عليه (DescribeAddressOwner)
+};
+
+std::vector<IatFinding> DetectIatHooks() {
+  std::vector<IatFinding> out;
+
+  // أسماء الدوال الحرجة بس (kEdrProne مالهاش دعوة: AV/EDR بتعدّل IAT/hooks شرعية).
+  static const std::set<std::string> kCriticalNames = [] {
+    std::set<std::string> names;
+    for (const HookTarget& t : kTargets) {
+      if (t.tier == HookTier::kCritical) names.insert(t.func);
+    }
+    return names;
+  }();
+
+  const HMODULE self = ::GetModuleHandleW(nullptr);
+  if (!self) return out;
+  const BYTE* const base = reinterpret_cast<const BYTE*>(self);
+
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return out;
+  const auto* nt =
+      reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE) return out;
+
+  const DWORD image_size = nt->OptionalHeader.SizeOfImage;
+  const IMAGE_DATA_DIRECTORY& dir =
+      nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (dir.VirtualAddress == 0 || dir.Size == 0) return out;  // مفيش imports: fail-open
+
+  // RVA + الطول لازم يفضلوا جوّه الـ image (حماية من header تالف/متلاعب فيه).
+  const auto in_image = [image_size](ULONGLONG rva, ULONGLONG len) {
+    return rva < image_size && len <= image_size - rva;
+  };
+  if (!in_image(dir.VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) return out;
+
+  constexpr size_t kMaxDescriptors = 512;  // سقف أمان ضد جدول مش بينتهي
+  constexpr size_t kMaxThunks = 8192;
+  constexpr size_t kMaxFindings = 16;
+
+  const auto* desc =
+      reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
+  for (size_t d = 0; d < kMaxDescriptors; ++d, ++desc) {
+    if (!in_image(reinterpret_cast<const BYTE*>(desc) - base,
+                  sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
+      break;
+    }
+    // آخر descriptor كله أصفار (Characteristics/OriginalFirstThunk مشتركين في union).
+    if (desc->Name == 0 && desc->FirstThunk == 0) break;
+    // من غير INT (OriginalFirstThunk=0) مفيش أسماء نطابق بيها → نتخطّى (fail-open).
+    if (desc->Name == 0 || desc->OriginalFirstThunk == 0 ||
+        desc->FirstThunk == 0 || !in_image(desc->Name, 2) ||
+        !in_image(desc->OriginalFirstThunk, sizeof(IMAGE_THUNK_DATA)) ||
+        !in_image(desc->FirstThunk, sizeof(IMAGE_THUNK_DATA))) {
+      continue;
+    }
+
+    const char* const module_name = reinterpret_cast<const char*>(base + desc->Name);
+    const HMODULE module = ::GetModuleHandleA(module_name);
+    if (!module) continue;  // مش محمّل (مثلًا delay) → مش قادرين نحكم
+
+    const auto* int_thunk =
+        reinterpret_cast<const IMAGE_THUNK_DATA*>(base + desc->OriginalFirstThunk);
+    const auto* iat_thunk =
+        reinterpret_cast<const IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
+
+    for (size_t i = 0; i < kMaxThunks; ++i) {
+      if (!in_image(reinterpret_cast<const BYTE*>(int_thunk + i) - base,
+                    sizeof(IMAGE_THUNK_DATA)) ||
+          !in_image(reinterpret_cast<const BYTE*>(iat_thunk + i) - base,
+                    sizeof(IMAGE_THUNK_DATA))) {
+        break;
+      }
+      const ULONGLONG name_ref = int_thunk[i].u1.AddressOfData;
+      if (name_ref == 0) break;                          // نهاية الـ INT للـ descriptor ده
+      if (IMAGE_SNAP_BY_ORDINAL(int_thunk[i].u1.Ordinal)) continue;  // استيراد بالرقم
+      if (!in_image(name_ref, sizeof(WORD) + 2)) continue;
+
+      const auto* by_name =
+          reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + name_ref);
+      // الاسم لازم يخلص جوّه الـ image (strnlen على الحد الأقصى المتاح).
+      const size_t max_len = std::min<size_t>(
+          128, static_cast<size_t>(image_size - name_ref) - sizeof(WORD));
+      const char* nm = reinterpret_cast<const char*>(by_name->Name);
+      size_t len = 0;
+      while (len < max_len && nm[len] != '\0') ++len;
+      if (len == 0 || len == max_len) continue;
+      const std::string func(nm, len);
+      if (kCriticalNames.find(func) == kCriticalNames.end()) continue;
+
+      const FARPROC expected = ::GetProcAddress(module, func.c_str());
+      if (!expected) continue;
+      const ULONGLONG current = iat_thunk[i].u1.Function;
+      if (current == reinterpret_cast<ULONGLONG>(expected)) continue;
+
+      IatFinding f;
+      f.func = func;
+      f.owner = DescribeAddressOwner(reinterpret_cast<const void*>(current));
+      out.push_back(std::move(f));
+      if (out.size() >= kMaxFindings) return out;
+    }
+  }
+  return out;
+}
+
+HookScan DetectApiHooks(bool critical_only = false) {
   // سقف لطول الإشارة (بتتبعت للسيرفر وتتكتب في اللوج): أول ٦ بس + عدّاد الباقي.
   constexpr int kMaxListed = 6;
   HookScan out;
@@ -798,6 +930,19 @@ HookScan DetectApiHooks(bool critical_only = false) {
       dst += s;
     }
     ++n;
+  }
+
+  // 🔒 [بند 1 - IAT] نفس تصنيف kCritical (حجب فوري + latch لحد إعادة التشغيل): مفيش
+  // سبب شرعي إن حد يعدّل IAT بتاع exe موقّع. بيتنادى من الفحص الدوري ومن المراقب
+  // المستمر (critical_only) معًا، فبيتغطّى زي باقي الـ hooks الحرجة. الإشارة
+  // "iat:<func>" بتمشي في نفس مسار hook_signal/hook_latched من غير تعديل في Dart.
+  for (const IatFinding& f : DetectIatHooks()) {
+    if (!f.owner.empty() && crit_owners.size() < 8) crit_owners.insert(f.owner);
+    if (n_crit < kMaxListed) {
+      if (!out.critical.empty()) out.critical += ',';
+      out.critical += "iat:" + f.func;
+    }
+    ++n_crit;
   }
   if (n_crit > kMaxListed) out.critical += ",+" + std::to_string(n_crit - kMaxListed);
   if (n_info > kMaxListed) out.info += ",+" + std::to_string(n_info - kMaxListed);
@@ -1206,6 +1351,16 @@ std::wstring g_dll_notify_untrusted_path;
 int g_dll_notify_untrusted_count = 0;
 int g_dll_notify_total_count = 0;
 
+// 🔒 [بند 5 - حدود الآلية، مش عيب] الكولباك ده بيتنادى *بس* لما Windows loader نفسه
+// (LdrLoadDll، عن طريق LoadLibrary/LoadLibraryEx أو الـ import table) يحمّل
+// موديول. الـ manual mapping (حقن Frida الافتراضي على ويندوز: بيحجز الذاكرة بنفسه،
+// بينسخ الـ sections، بيعمل الـ relocations وحل الـ imports بنفسه) مصمَّم أصلًا
+// عشان يتفادى الـ loader بالكامل، فمفيش أي إشعار هيتولّد له *أبدًا* — ده برّه
+// نطاق الآلية دي بالتعريف، مش حالة نادرة ولا فحص "فاتها". اللي بيغطي ده:
+//   • foreign_thread (DetectForeignThreadStart + عيّنة RIP الحيّة، بند 3)
+//   • نمو الذاكرة الخاصة القابلة للتنفيذ (rwx/exec، ScanExecutablePrivate)
+// ⛔ متحاولش "تصلّح" الكولباك ده عشان يشوف manual mapping: مفيش حاجة تتصلّح.
+//
 // ⚠️ بينفذ جوّه loader lock ويندوز: ممنوع تمامًا LoadLibrary/GetModuleHandle
 // لأغراض تانية، فتح ملفات، أو أي حاجة ممكن تاخد قفل تاني أو تستنى I/O —
 // ده ممكن يسبب deadlock للعملية كلها. الفحص هنا مقارنة سلاسل بس
@@ -1626,6 +1781,202 @@ ForeignThreadFinding DetectForeignThreadStart(
 }
 
 // ---------------------------------------------------------------------------
+// 🔒 [بند 3] تأكيد الـ Foreign Thread بعينة حيّة من RIP/EIP.
+//
+// DetectForeignThreadStart بيعتمد على ThreadQuerySetWin32StartAddress، وهي قيمة
+// *اتسجّلت وقت إنشاء الـ thread*. أداة حقن تقدر تنشئ الـ thread بعنوان بداية شرعي
+// (جوّه ntdll/kernel32 مثلًا: CreateRemoteThread(LoadLibrary...)) وتحوّل التنفيذ
+// الفعلي لكود في ذاكرة private بعدها، فالـ metadata تفضل "نضيفة". هنا بناخد عيّنة
+// حيّة: SuspendThread → GetThreadContext (Rip/Eip) → ResumeThread فورًا، ونقارن
+// العنوان الحالي بنطاقات الموديولات.
+//
+// ⚠️ احتياطات (الـ suspend خطر: لو الـ thread ماسك lock احتاجه thread تاني = تجمّد):
+//  1) مفيش أي تخصيص ذاكرة / لوج / GetModuleHandleEx / loader أو heap call بين
+//     SuspendThread وResumeThread — بس GetThreadContext (syscall). كل التحليل بعد
+//     الـ Resume.
+//  2) بنفحص بس threads عنوان بدايتها المسجّل جوّه ntdll/kernel32/kernelbase (ده
+//     اللي أدوات الحقن بتزيّفه). أي thread بدايته في موديول تاني بيتسيب: محرك
+//     Flutter وVM بتاع Dart وlibmpv وملحقات التطبيق كلها بتبدأ threads من موديولات
+//     في مجلد التطبيق، وكود Dart الـAOT نفسه بيتنفّذ من ذاكرة private بشكل شرعي
+//     (فـ RIP هناك مش دليل). وكمان تعريفات الجرافيكس/WARP بتشغّل JIT.
+//  3) thread الرئيسي (الأقدم إنشاءً = الواجهة) وthread الفحص نفسه مستثنيين دايمًا.
+//  4) مرة كل kRipProbeMinGapMs بس (مش في كل فحص دوري)، وبحد أقصى kRipProbeMaxThreads.
+//  5) التأكيد هنا في native: نفس منطقة الذاكرة (AllocationBase) لازم تتلقط في
+//     عيّنتين متتاليتين (بينهم ~kRipProbeMinGapMs) قبل ما نسمّيها "مؤكَّدة".
+// ---------------------------------------------------------------------------
+constexpr ULONGLONG kRipProbeMinGapMs = 15000;
+constexpr size_t kRipProbeMaxThreads = 16;
+
+std::atomic<ULONGLONG> g_rip_probe_last_tick{0};
+std::mutex g_rip_mu;
+std::string g_rip_pending;    // أول رصد (لسه ما اتأكدش)
+std::string g_rip_confirmed;  // اتأكد في عيّنتين: بيفضل (الكود المحقون مش بيتشال)
+
+ULONGLONG FileTimeToU64(const FILETIME& ft) {
+  return (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// عيّنة RIP/EIP. false = مقدرناش (ما نحكمش). بيتجنّب أي تخصيص جوّه نافذة الـsuspend.
+bool SampleThreadIp(HANDLE th, UINT_PTR* ip_out) {
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+  CONTEXT ctx;
+  ZeroMemory(&ctx, sizeof(ctx));
+  ctx.ContextFlags = CONTEXT_CONTROL;
+  const DWORD prev = ::SuspendThread(th);
+  if (prev == static_cast<DWORD>(-1)) return false;
+  // ⚠️ من هنا لحد ResumeThread: syscall واحد بس. ممنوع أي نداء بياخد lock.
+  const BOOL got = ::GetThreadContext(th, &ctx);
+  ::ResumeThread(th);
+  if (!got) return false;
+  // كان متعمله suspend قبلنا (حد تاني بيتحكم فيه): السياق مش بتاعنا نحكم عليه.
+  if (prev != 0) return false;
+#if defined(_M_X64) || defined(__x86_64__)
+  *ip_out = static_cast<UINT_PTR>(ctx.Rip);
+#else
+  *ip_out = static_cast<UINT_PTR>(ctx.Eip);
+#endif
+  return true;
+#else
+  (void)th;
+  (void)ip_out;
+  return false;
+#endif
+}
+
+bool IsCoreSystemModuleName(const std::wstring& lname) {
+  return lname == L"ntdll.dll" || lname == L"kernel32.dll" ||
+         lname == L"kernelbase.dll";
+}
+
+// لقطة واحدة: "rip:<allocation-base hex>:private" لو فيه thread عنوان بدايته المسجّل
+// في ntdll/kernel32/kernelbase لكن RIP الحالي في ذاكرة MEM_PRIVATE برّه كل
+// الموديولات. فاضي = سليم / مقدرناش نحكم (fail-open).
+std::string ProbeLiveThreadIp(const std::vector<LoadedModule>& modules) {
+  const std::vector<ModuleRange> all_ranges = BuildModuleRanges(modules);
+  if (all_ranges.empty()) return "";
+
+  std::vector<LoadedModule> core;
+  for (const LoadedModule& m : modules) {
+    if (IsCoreSystemModuleName(LowerW(m.name))) core.push_back(m);
+  }
+  const std::vector<ModuleRange> core_ranges = BuildModuleRanges(core);
+  if (core_ranges.empty()) return "";
+
+  const auto qit = GetNtQit();
+  if (!qit) return "";
+
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return "";
+
+  struct Candidate {
+    DWORD tid;
+    UINT_PTR start;
+    ULONGLONG created;
+  };
+  std::vector<Candidate> all;  // كل threads العملية (لتحديد الأقدم = الرئيسي)
+  const DWORD pid = ::GetCurrentProcessId();
+  const DWORD self_tid = ::GetCurrentThreadId();
+
+  THREADENTRY32 te;
+  te.dwSize = sizeof(te);
+  int guard = 0;
+  if (::Thread32First(snap, &te)) {
+    do {
+      if (++guard > 8192) break;
+      if (te.th32OwnerProcessID != pid) continue;
+      HANDLE th = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
+                                te.th32ThreadID);
+      if (!th) continue;
+      PVOID start_addr = nullptr;
+      const LONG status = qit(th, 9 /*ThreadQuerySetWin32StartAddress*/,
+                              &start_addr, sizeof(start_addr), nullptr);
+      FILETIME c{}, e{}, k{}, u{};
+      const bool have_times = ::GetThreadTimes(th, &c, &e, &k, &u) != FALSE;
+      ::CloseHandle(th);
+      if (status != 0 || !start_addr || !have_times) continue;
+      all.push_back({te.th32ThreadID, reinterpret_cast<UINT_PTR>(start_addr),
+                     FileTimeToU64(c)});
+    } while (::Thread32Next(snap, &te));
+  }
+  ::CloseHandle(snap);
+  if (all.empty()) return "";
+
+  // thread الرئيسي (الواجهة + Dart UI) = الأقدم إنشاءً. مستثنى دايمًا.
+  DWORD main_tid = 0;
+  ULONGLONG oldest = ~0ULL;
+  for (const Candidate& c : all) {
+    if (c.created < oldest) {
+      oldest = c.created;
+      main_tid = c.tid;
+    }
+  }
+
+  std::vector<Candidate> eligible;
+  for (const Candidate& c : all) {
+    if (c.tid == self_tid || c.tid == main_tid) continue;
+    if (!AddressInAnyModule(c.start, core_ranges)) continue;
+    eligible.push_back(c);
+    if (eligible.size() >= kRipProbeMaxThreads) break;
+  }
+
+  for (const Candidate& c : eligible) {
+    HANDLE th = ::OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                 THREAD_QUERY_LIMITED_INFORMATION,
+                             FALSE, c.tid);
+    if (!th) continue;  // مقدرناش نفتحه: نتجاهله (مش حجب)
+    UINT_PTR ip = 0;
+    const bool ok = SampleThreadIp(th, &ip);
+    ::CloseHandle(th);
+    if (!ok || ip == 0) continue;
+    if (AddressInAnyModule(ip, all_ranges)) continue;  // الطبيعي: RIP جوّه موديول
+
+    MEMORY_BASIC_INFORMATION mbi;
+    if (::VirtualQuery(reinterpret_cast<LPCVOID>(ip), &mbi, sizeof(mbi)) !=
+        sizeof(mbi)) {
+      continue;
+    }
+    // الذاكرة اتحرّرت بين العيّنة والاستعلام (thread بيتقفل...) أو مش MEM_PRIVATE.
+    if (mbi.State != MEM_COMMIT || mbi.Type != MEM_PRIVATE) continue;
+
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "rip:%llx:private",
+                  static_cast<unsigned long long>(
+                      reinterpret_cast<UINT_PTR>(mbi.AllocationBase)));
+    return buf;
+  }
+  return "";
+}
+
+// بيتنادى من RunNativeChecks. بيعمل عيّنة جديدة مرة كل kRipProbeMinGapMs بس؛ وبيرجّع
+// الحالة الحالية: confirmed (اتلقط في عيّنتين متتاليتين، دايم) وpending (أول رصد).
+void SnapshotLiveRip(const std::vector<LoadedModule>& modules,
+                     NativeCheckResult* r) {
+  const ULONGLONG now = ::GetTickCount64();
+  ULONGLONG last = g_rip_probe_last_tick.load();
+  const bool due = (last == 0 || now - last >= kRipProbeMinGapMs) &&
+                   g_rip_probe_last_tick.compare_exchange_strong(last, now);
+  if (due) {
+    std::string found;
+    try {
+      found = ProbeLiveThreadIp(modules);
+    } catch (...) {
+      // fail-open: أي استثناء (bad_alloc...) = مفيش حكم.
+    }
+    std::lock_guard<std::mutex> lk(g_rip_mu);
+    if (found.empty()) {
+      g_rip_pending.clear();
+    } else if (found == g_rip_pending) {
+      g_rip_confirmed = found;  // نفس المنطقة في عيّنتين → مؤكَّدة
+    } else {
+      g_rip_pending = found;
+    }
+  }
+  std::lock_guard<std::mutex> lk(g_rip_mu);
+  r->live_rip_signal = g_rip_confirmed;
+  r->live_rip_pending = g_rip_pending;
+}
+
+// ---------------------------------------------------------------------------
 // VM
 // ---------------------------------------------------------------------------
 std::string DetectVmByCpuid() {
@@ -1831,6 +2182,18 @@ void SetHookLatchNotifier(void (*notifier)()) {
   g_hook_notifier.store(notifier);
 }
 
+ExecPrivateCounts QuickScanExecutablePrivate() {
+  // نفس ScanExecutablePrivate بالظبط (مصدر واحد للعدّ، فأرقام الـ timer السريع
+  // والفحص الدوري قابلة للمقارنة مع نفس الـ baseline في Dart).
+  NativeCheckResult r;
+  ScanExecutablePrivate(&r);
+  ExecPrivateCounts out;
+  out.exec_regions = r.exec_private_regions;
+  out.rwx_regions = r.rwx_private_regions;
+  out.rwx_kb = r.rwx_private_kb;
+  return out;
+}
+
 NativeCheckResult RunNativeChecks(
     const std::vector<std::string>& trusted_name_markers) {
   NativeCheckResult r;
@@ -1901,6 +2264,10 @@ NativeCheckResult RunNativeChecks(
     r.foreign_thread_signal = ft.signal;
     r.foreign_thread_path = ft.path;
   }
+
+  // 🔒 [بند 3] عيّنة حيّة من RIP/EIP لـ threads بدايتها المسجّلة "نضيفة" (راجع
+  // ProbeLiveThreadIp). مرة كل ~15 ثانية بس؛ باقي الفحوصات الدورية بترجّع آخر حالة.
+  SnapshotLiveRip(modules, &r);
 
   // 🔒 [تطوير ١] لقطة من حالة الإشعار الفوري (مسجّل من أول main()، راجع
   // RegisterDllLoadMonitor). مستقل تمامًا عن ListModules() فوق.
