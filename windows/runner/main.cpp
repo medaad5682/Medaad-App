@@ -393,6 +393,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 #endif
   }
 
+  // 🔒 [سياسة الثقة] بعد ما الـ integrity اتحقق منه (توقيع المانيفست + hash كل ملف
+  // + مفيش ملف زيادة): قايمة المانيفست بتبقى هي الـ allowlist الوحيد لملفات مجلد
+  // التطبيق في فحوصات "DLL غير موثوق". لو مفيش مانيفست متحقق منه (بناء محلي أو
+  // فحص فاشل مع INTEGRITY_ENFORCE=0) بنرجع للسلوك القديم (المجلد كله موثوق).
+  {
+    std::vector<std::wstring> verified;
+    const bool have_manifest = GetVerifiedBinaryList(&verified);
+    ConfigureAppDirTrust(have_manifest, verified);
+    Log(have_manifest ? "app-dir trust: STRICT (signed-manifest allowlist)"
+                      : "app-dir trust: legacy (no verified manifest)");
+  }
+
+  // 🔒 [تقوية فحص الـ hooks] مراقب مستمر للدوال الحرجة (latch دايم). بنشغّله هنا
+  // (بعد تحصين العملية والـ integrity، وقبل الـ engine وأي كود Dart).
+  StartHookWatchdog();
+  Log("hook watchdog started");
+
   int early_exit_code = EXIT_SUCCESS;
   if (EnsureUsableGraphics(&early_exit_code)) {
     Log("exiting early (graphics fallback)");

@@ -161,7 +161,11 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
         if (call.method_name() == "getAppSecret") {
-          std::string secret = DecodeAppSecret();
+          // 🔒 [تقوية فحص الـ hooks] فحص hooks فوري قبل ما السر يتفك. لو فيه hook
+          // مسجّل *و* api_hook مفعّل للحجب، بنرجّع سر فاضي (السيرفر هيرفض) بدل
+          // ما نسلّمه لعملية متعمول عليها hook. في وضع المراقبة دايمًا بيتفك.
+          std::string secret;
+          if (HookGateAllowsSecret()) secret = DecodeAppSecret();
           result->Success(flutter::EncodableValue(secret));
           // 🔒 [حماية الذاكرة - بند 2] مسح نسخة السر المحلية فورًا بعد
           // إرسالها لـ Dart — بيقلل الوقت اللي يقعد فيه نص صريح في ذاكرة
@@ -180,7 +184,8 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
             with_device_id = *b;
           }
           flutter::EncodableMap map;
-          std::string secret = DecodeAppSecret();
+          std::string secret;
+          if (HookGateAllowsSecret()) secret = DecodeAppSecret();  // راجع getAppSecret
           map[flutter::EncodableValue(std::string("x-app-secret"))] =
               flutter::EncodableValue(secret);
           ZeroString(&secret);
@@ -310,6 +315,15 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.hook_signal);
           map[flutter::EncodableValue("hookInfo")] =
               flutter::EncodableValue(r.hook_info);
+          // 🔒 [تقوية فحص الـ hooks] latch دايم + نبض المراقب المستمر.
+          map[flutter::EncodableValue("hookLatched")] =
+              flutter::EncodableValue(r.hook_latched);
+          map[flutter::EncodableValue("hookLatchedHits")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.hook_latched_hits));
+          map[flutter::EncodableValue("hookWatchdogActive")] =
+              flutter::EncodableValue(r.hook_watchdog_active);
+          map[flutter::EncodableValue("hookWatchdogBeat")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.hook_watchdog_beat));
           map[flutter::EncodableValue("execPrivate")] =
               flutter::EncodableValue(static_cast<int32_t>(r.exec_private_regions));
           map[flutter::EncodableValue("rwxPrivate")] =
@@ -347,6 +361,14 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
           map[flutter::EncodableValue("parentProcessUnknown")] =
               flutter::EncodableValue(r.parent_process_unknown);
           result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "setHookEnforced") {
+          // 🔒 Dart بيبلّغ هل api_hook مفعّل للحجب (راجع HookGateAllowsSecret).
+          bool enforced = false;
+          if (const auto* b = std::get_if<bool>(call.arguments())) {
+            enforced = *b;
+          }
+          SetHookEnforced(enforced);
+          result->Success(flutter::EncodableValue(true));
         } else if (call.method_name() == "updateDllMonitorMarkers") {
           // 🔒 [تطوير ١] Dart بيتصل بالميثود ده مرة واحدة بس بعد ما
           // TamperGuard.trustedModuleMarkers يبقى متاح (أول فتحة)، عشان

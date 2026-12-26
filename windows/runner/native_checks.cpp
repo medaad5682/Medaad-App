@@ -11,12 +11,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -247,6 +250,33 @@ bool StartsWith(const std::wstring& s, const std::wstring& prefix) {
          s.compare(0, prefix.size(), prefix) == 0;
 }
 
+// 🔒 [سياسة الثقة] مجلد ويندوز مش كله موثوق: فيه مجلدات فرعية المستخدم العادي
+// (من غير صلاحيات أدمن) بيقدر يكتب فيها، فأي DLL بيتحط هناك كان بياخد "موثوق"
+// تلقائي بس عشان مساره بيبدأ بـ C:\Windows\. القايمة دي من المعروف عمومًا عن
+// الصلاحيات الافتراضية لويندوز (مش اتجرّبت على جهازك) — راجعها لو ظهر false
+// positive لـ DLL شرعي محمّل من واحد منها.
+// [lpath] و[win_dir] lowercase، و[win_dir] بينتهي بـ "\\".
+bool IsInTrustedWindowsDir(const std::wstring& lpath,
+                           const std::wstring& win_dir) {
+  if (!StartsWith(lpath, win_dir)) return false;
+  static const wchar_t* const kUserWritable[] = {
+      L"temp\\",
+      L"tasks\\",
+      L"tracing\\",
+      L"registration\\crmlog\\",
+      L"system32\\tasks\\",
+      L"system32\\com\\dmp\\",
+      L"system32\\spool\\drivers\\color\\",
+      L"syswow64\\tasks\\",
+      L"syswow64\\com\\dmp\\",
+  };
+  const size_t base = win_dir.size();  // <= lpath.size() (StartsWith فوق)
+  for (const wchar_t* sub : kUserWritable) {
+    if (lpath.compare(base, std::wcslen(sub), sub) == 0) return false;
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // 🔒 [المرحلة 2 - ١] توقيع الموديول (Authenticode) بدل الاعتماد على الأسماء بس.
 // DLL خارج مجلد التطبيق وويندوز بيتعتبر موثوق لو توقيعه المضمّن صالح (مضادات
@@ -360,7 +390,8 @@ bool AddressInSystemModule(const void* addr) {
   wchar_t buf[MAX_PATH * 2];
   const DWORD n = ::GetModuleFileNameW(owner, buf, ARRAYSIZE(buf));
   if (n == 0 || n >= ARRAYSIZE(buf)) return false;
-  return StartsWith(LowerW(std::wstring(buf, n)), WindowsDirLower());
+  static const std::wstring win_dir = WindowsDirLower();
+  return IsInTrustedWindowsDir(LowerW(std::wstring(buf, n)), win_dir);
 }
 
 bool DecodeJumpTarget(const BYTE* p, const BYTE** target) {
@@ -450,17 +481,25 @@ std::string CheckOneHook(const HookTarget& t) {
     bool ok;
     std::array<BYTE, kProbe> bytes;
   };
+  // 🔒 [تقوية فحص الـ hooks] الدالة دي بقت بتتنادى من thread المراقبة ومن الفحص
+  // الدوري في نفس الوقت، فالكاش محمي بـ mutex (كان static map من غير قفل).
+  static std::mutex disk_cache_mu;
   static std::map<std::string, DiskProbe> disk_cache;
   const std::string key = Narrow(LowerW(path)) + "!" + t.func;
-  auto it = disk_cache.find(key);
-  if (it == disk_cache.end()) {
-    const DWORD rva = static_cast<DWORD>(mem - reinterpret_cast<const BYTE*>(owner));
-    DiskProbe probe{};
-    probe.ok = DiskBytesAtRva(path, rva, probe.bytes.data());
-    it = disk_cache.emplace(key, probe).first;
+  DiskProbe cached{};
+  {
+    std::lock_guard<std::mutex> lk(disk_cache_mu);
+    auto it = disk_cache.find(key);
+    if (it == disk_cache.end()) {
+      const DWORD rva = static_cast<DWORD>(mem - reinterpret_cast<const BYTE*>(owner));
+      DiskProbe probe{};
+      probe.ok = DiskBytesAtRva(path, rva, probe.bytes.data());
+      it = disk_cache.emplace(key, probe).first;
+    }
+    cached = it->second;
   }
-  if (!it->second.ok) return "";  // مش قادرين نحكم
-  if (std::memcmp(mem, it->second.bytes.data(), kProbe) == 0) return "";
+  if (!cached.ok) return "";  // مش قادرين نحكم
+  if (std::memcmp(mem, cached.bytes.data(), kProbe) == 0) return "";
 
   const BYTE* target = nullptr;
   if (DecodeJumpTarget(mem, &target) && target && AddressInSystemModule(target)) {
@@ -474,7 +513,7 @@ struct HookScan {
   std::string info;      // → hook_info (تشخيص فقط، عمرها ما بتحجب)
 };
 
-HookScan DetectApiHooks() {
+HookScan DetectApiHooks(bool critical_only = false) {
   using T = HookTier;
   static const HookTarget kTargets[] = {
       // ── Anti-debug ──────────────────────────────────────────────────────
@@ -594,6 +633,8 @@ HookScan DetectApiHooks() {
   HookScan out;
   int n_crit = 0, n_info = 0;
   for (const HookTarget& t : kTargets) {
+    // المراقب المستمر بيفحص الدوال الحرجة بس (أرخص بكتير، وهي اللي بتتحجب).
+    if (critical_only && t.tier != HookTier::kCritical) continue;
     const std::string s = CheckOneHook(t);
     if (s.empty()) continue;
     std::string& dst = (t.tier == HookTier::kCritical) ? out.critical : out.info;
@@ -613,8 +654,145 @@ struct HookScan {
   std::string critical;
   std::string info;
 };
-HookScan DetectApiHooks() { return HookScan{}; }
+HookScan DetectApiHooks(bool = false) { return HookScan{}; }
 #endif
+
+// ---------------------------------------------------------------------------
+// 🔒 [تقوية فحص الـ hooks] مراقب مستمر + latch.
+// الفحص الدوري (كل 4-7 ثواني) بياخد لقطة بس: hook يتركّب ويتشال بينهم مش بيتلقط.
+// هنا thread خاص بيفحص الدوال الحرجة (kCritical بس) كل ~120-280ms (عشوائي) وأول
+// ما يلقط hook بيسجّله في latch **دايم** (مش بيتصفّر حتى لو الـ hook اتشال) —
+// فالنافذة الميتة بتتقلّص من ثواني لمللي ثواني، واللي اتلقط مرة بيفضل ظاهر لـ Dart
+// في كل فحص دوري بعدها. مفيش حل polling بيقفلها 100%: مهاجم بيركّب hook ويستخدمه
+// ويشيله في أقل من ~120ms لسه ممكن يعدّي (الإشارات التانية: dll_notify /
+// foreign_thread / code_injection بتغطي الأثر اللي بيسيبه عادة).
+// ---------------------------------------------------------------------------
+// عدد مرات الرصد المتتالية (لنفس الإشارة) اللازمة قبل الـ latch. 1 = من أول رصد
+// (أقوى). ارفعه لـ 2 لو ظهرت false positives عابرة من تقارير event=api_hook.
+constexpr int kHookLatchConfirmations = 1;
+constexpr DWORD kHookWatchdogMinMs = 120;
+constexpr DWORD kHookWatchdogJitterMs = 160;
+constexpr ULONGLONG kHookGateMinGapMs = 250;
+constexpr size_t kHookLatchMaxDistinct = 32;
+constexpr size_t kHookLatchListed = 6;
+
+std::mutex g_hook_mu;  // بيحمي المتغيرات الاتنين تحت
+std::set<std::string> g_hook_latched_set;
+int g_hook_latched_hits = 0;
+std::atomic<uint32_t> g_hook_beat{0};
+std::atomic<ULONGLONG> g_hook_last_scan_tick{0};
+std::atomic<bool> g_hook_wd_active{false};
+std::atomic<bool> g_hook_enforced{false};
+
+// [signal] بصيغة DetectApiHooks: "patch:A,eat:B,+2".
+void LatchHook(const std::string& signal) {
+  std::lock_guard<std::mutex> lk(g_hook_mu);
+  ++g_hook_latched_hits;
+  size_t start = 0;
+  while (start <= signal.size()) {
+    size_t end = signal.find(',', start);
+    if (end == std::string::npos) end = signal.size();
+    const std::string tok = signal.substr(start, end - start);
+    if (!tok.empty() && tok[0] != '+' &&
+        g_hook_latched_set.size() < kHookLatchMaxDistinct) {
+      g_hook_latched_set.insert(tok);
+    }
+    start = end + 1;
+  }
+}
+
+std::string LatchedText(int* hits) {
+  std::lock_guard<std::mutex> lk(g_hook_mu);
+  if (hits) *hits = g_hook_latched_hits;
+  std::string text;
+  size_t shown = 0;
+  for (const std::string& t : g_hook_latched_set) {
+    if (shown < kHookLatchListed) {
+      if (!text.empty()) text += ',';
+      text += t;
+    }
+    ++shown;
+  }
+  if (shown > kHookLatchListed) {
+    text += ",+" + std::to_string(shown - kHookLatchListed);
+  }
+  return text;
+}
+
+bool HookLatched() {
+  std::lock_guard<std::mutex> lk(g_hook_mu);
+  return g_hook_latched_hits > 0;
+}
+
+std::string ScanCriticalHooksOnce() {
+  const HookScan hs = DetectApiHooks(true);
+  g_hook_last_scan_tick.store(::GetTickCount64());
+  return hs.critical;
+}
+
+DWORD WINAPI HookWatchdogMain(LPVOID) {
+  uint32_t rnd = static_cast<uint32_t>(::GetTickCount()) ^
+                 (static_cast<uint32_t>(::GetCurrentThreadId()) * 2654435761u);
+  if (rnd == 0) rnd = 0x9E3779B9u;
+  std::string last;
+  int streak = 0;
+  for (;;) {
+    try {
+      const std::string sig = ScanCriticalHooksOnce();
+      if (!sig.empty()) {
+        if (sig == last) {
+          ++streak;
+        } else {
+          last = sig;
+          streak = 1;
+        }
+        if (streak >= kHookLatchConfirmations) LatchHook(sig);
+      } else {
+        last.clear();
+        streak = 0;
+      }
+    } catch (...) {
+      // أي استثناء عابر (bad_alloc...) ما يوقّفش المراقب.
+    }
+    g_hook_beat.fetch_add(1, std::memory_order_relaxed);
+    rnd ^= rnd << 13;  // xorshift32: عشوائية بسيطة تكفي لتفادي نمط توقيت ثابت
+    rnd ^= rnd >> 17;
+    rnd ^= rnd << 5;
+    ::Sleep(kHookWatchdogMinMs + (rnd % kHookWatchdogJitterMs));
+  }
+}
+
+void DoStartHookWatchdog() {
+  bool expected = false;
+  if (!g_hook_wd_active.compare_exchange_strong(expected, true)) return;
+  HANDLE h = ::CreateThread(nullptr, 0, HookWatchdogMain, nullptr, 0, nullptr);
+  if (!h) {
+    g_hook_wd_active.store(false);  // fail-open (Dart بيسجّل إنه مش شغّال)
+    return;
+  }
+  ::CloseHandle(h);
+}
+
+bool DoHookGateAllowsSecret() {
+  // فحص فوري (بحد أدنى بين فحصين) عشان hook موجود *دلوقتي* يتسجّل حتى لو
+  // المراقب لسه ما لحقوش. السر ما بيتمنعش إلا لو api_hook مفعّل للحجب.
+  const ULONGLONG now = ::GetTickCount64();
+  if (now - g_hook_last_scan_tick.load() >= kHookGateMinGapMs) {
+    const std::string sig = ScanCriticalHooksOnce();
+    if (!sig.empty()) LatchHook(sig);
+  }
+  if (!g_hook_enforced.load()) return true;
+  return !HookLatched();
+}
+
+void SnapshotHookWatchdog(NativeCheckResult* r) {
+  r->hook_watchdog_active = g_hook_wd_active.load();
+  r->hook_watchdog_beat =
+      static_cast<int>(g_hook_beat.load(std::memory_order_relaxed) & 0x7FFFFFFFu);
+  int hits = 0;
+  r->hook_latched = LatchedText(&hits);
+  r->hook_latched_hits = hits;
+}
 
 // ---------------------------------------------------------------------------
 // 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة القابلة للتنفيذ (كود محقون/مُحمَّل يدويًا
@@ -686,6 +864,59 @@ bool NtPathToDosPath(const std::wstring& nt, std::wstring* dos) {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// 🔒 [سياسة الثقة] حالة الثقة بمجلد التطبيق.
+// قبل كده أي ملف مساره بيبدأ بمجلد التطبيق كان "موثوق" تلقائي، فأي DLL يتزرع
+// جنب الـ exe (DLL sideloading، أو حتى بعد الإقلاع) كان بيعدّي من كل الفحوصات.
+// دلوقتي بنعتمد على قايمة المانيفست الموقّع (integrity.manifest: SHA-256 متحقق
+// منه وقت الإقلاع، وفحص "ملف زيادة" في نفس الفحص):
+//  • kStrict  : الموثوق هو بس الملف اللي مساره النسبي في القايمة.
+//  • kLegacy  : مفيش مانيفست متحقق منه (بناء محلي / فحص فاشل) → السلوك القديم.
+//  • kPending : القايمة لسه ما وصلتش (بين main() الأولى والـintegrity). كولباك
+//               الإشعار الفوري بيأجّل تحميلات مجلد التطبيق ويقيّمها بعدين.
+// ---------------------------------------------------------------------------
+enum class AppTrustState { kPending, kStrict, kLegacy };
+enum class AppTrust { kListed, kUnlisted, kLegacy, kPending };
+
+// قفل واحد بيحمي حالة الإشعار الفوري وحالة الثقة معًا: كولباك الـloader بياخد
+// قفل واحد بس (مفيش تداخل أقفال → مفيش deadlock). متعرّف هنا (مش مع باقي حالة
+// الإشعار) عشان IsTrustedModulePath تحت محتاجاه.
+CRITICAL_SECTION g_dll_notify_lock;
+bool g_dll_notify_lock_ready = false;
+AppTrustState g_app_trust_state = AppTrustState::kPending;
+std::set<std::wstring> g_app_allowed;             // مسارات نسبية lowercase
+std::vector<std::wstring> g_dll_notify_deferred;  // تحميلات مؤجّلة (مسار أصلي)
+constexpr size_t kMaxDeferredLoads = 512;
+
+// بيتنادى من thread واحد بس في البداية (main) قبل أي thread تاني يلمس القفل.
+void EnsureDllNotifyLock() {
+  if (!g_dll_notify_lock_ready) {
+    ::InitializeCriticalSection(&g_dll_notify_lock);
+    g_dll_notify_lock_ready = true;
+  }
+}
+
+// [lpath] لازم يبدأ بـ[app_dir] (المستدعي بيتأكد).
+AppTrust AppDirTrust(const std::wstring& lpath, const std::wstring& app_dir) {
+  if (!g_dll_notify_lock_ready) return AppTrust::kPending;
+  AppTrust result = AppTrust::kPending;
+  ::EnterCriticalSection(&g_dll_notify_lock);
+  switch (g_app_trust_state) {
+    case AppTrustState::kLegacy:
+      result = AppTrust::kLegacy;
+      break;
+    case AppTrustState::kStrict:
+      result = g_app_allowed.count(lpath.substr(app_dir.size())) != 0
+                   ? AppTrust::kListed
+                   : AppTrust::kUnlisted;
+      break;
+    case AppTrustState::kPending:
+      break;
+  }
+  ::LeaveCriticalSection(&g_dll_notify_lock);
+  return result;
+}
+
 // 🔒 منطق الثقة في مسار DLL (مشترك بين فحص "DLL غير موثوق" وفحص الـthread الغريب
 // عشان القرارين يفضلوا متطابقين): مجلد التطبيق / ويندوز / قايمة الأسماء /
 // توقيع صالح = موثوق.
@@ -694,7 +925,14 @@ bool IsTrustedModulePath(const std::wstring& path,
                          const std::wstring& app_dir,
                          const std::wstring& win_dir) {
   const std::wstring lpath = LowerW(path);
-  if (StartsWith(lpath, app_dir) || StartsWith(lpath, win_dir)) return true;
+  if (IsInTrustedWindowsDir(lpath, win_dir)) return true;
+  if (StartsWith(lpath, app_dir)) {
+    // 🔒 [سياسة الثقة] جوّه مجلد التطبيق: الموثوق هو الملف المذكور في المانيفست
+    // بس. ملف غير مذكور = غير موثوق نهائيًا، من غير عفو "الأسماء" ولا "موقّع"
+    // (مفيش DLL شرعي المفروض يتحط هناك من غير ما يتضمّن في المانيفست).
+    // kPending (القايمة لسه ما وصلتش) بيعتبر موثوق (fail-open، حالة نادرة).
+    return AppDirTrust(lpath, app_dir) != AppTrust::kUnlisted;
+  }
   const std::wstring lname = LowerW(BaseName(path));
   for (const std::wstring& t : trusted_markers) {
     if (lname.find(t) != std::wstring::npos) return true;
@@ -702,24 +940,9 @@ bool IsTrustedModulePath(const std::wstring& path,
   return IsModuleSigned(path);
 }
 
-// نسخة "آمنة جوّه الـloader lock" من IsTrustedModulePath فوق: مقارنة
-// مسار/اسم بس، من غير IsModuleSigned (بتعمل I/O وWinVerifyTrust، واللي ممكن
-// تاخد أقفال تانية أو تستغرق وقت — خطر لو اتنادت من جوّه كولباك
-// LdrRegisterDllNotification، اللي بينفذ جوّه loader lock ويندوز نفسه).
-// false هنا معناها "لسه مش مؤكد موثوق بالفحص السريع ده"، مش "مؤكد untrusted
-// بتوقيع" — الفرق مقصود ومهم لتفسير النتيجة صح.
-bool IsTrustedModulePathFast(const std::wstring& path,
-                             const std::vector<std::wstring>& trusted_markers,
-                             const std::wstring& app_dir,
-                             const std::wstring& win_dir) {
-  const std::wstring lpath = LowerW(path);
-  if (StartsWith(lpath, app_dir) || StartsWith(lpath, win_dir)) return true;
-  const std::wstring lname = LowerW(BaseName(path));
-  for (const std::wstring& t : trusted_markers) {
-    if (lname.find(t) != std::wstring::npos) return true;
-  }
-  return false;
-}
+// (نسخة الفحص السريع "الآمنة جوّه الـloader lock" بقت جوّه DllNotifyCallback نفسه
+// تحت: مقارنة مسار/اسم بس، من غير IsModuleSigned لأنه بيعمل I/O وWinVerifyTrust
+// وممكن يعمل deadlock جوّه الـloader lock.)
 
 // ---------------------------------------------------------------------------
 // 🔒 [تطوير ١] LdrRegisterDllNotification — إشعار فوري (event-driven) عند أي
@@ -764,8 +987,6 @@ struct DllNotifyContext {
 
 // 🔒 حالة عامة طول عمر العملية (عمدًا من غير تنظيف — التسجيل نفسه مرة واحدة
 // ومفيش استدعاء لإلغائه، فالحالة دي المفروض تفضل حية لحد خروج العملية).
-CRITICAL_SECTION g_dll_notify_lock;
-bool g_dll_notify_lock_ready = false;
 bool g_dll_notify_registered = false;
 DllNotifyContext* g_dll_notify_ctx = nullptr;
 std::wstring g_dll_notify_untrusted_name;
@@ -788,11 +1009,44 @@ VOID NTAPI DllNotifyCallback(ULONG reason,
   if (!us.Buffer || us.Length == 0) return;
 
   const std::wstring path(us.Buffer, us.Length / sizeof(wchar_t));
-  const bool trusted = IsTrustedModulePathFast(path, ctx->trusted_markers,
-                                                ctx->app_dir, ctx->win_dir);
+  const std::wstring lpath = LowerW(path);
+  const std::wstring lname = LowerW(BaseName(path));
 
+  // 🔒 كل القرار جوّه قفلنا إحنا (مفيش I/O): قراءة trusted_markers كانت قبل كده
+  // برّه القفل بينما UpdateDllMonitorMarkers بتكتب فيها جواه (data race على
+  // vector جوّه loader lock) — دلوقتي القراءة والكتابة تحت نفس القفل.
   ::EnterCriticalSection(&g_dll_notify_lock);
   ++g_dll_notify_total_count;
+  bool trusted = false;
+  if (IsInTrustedWindowsDir(lpath, ctx->win_dir)) {
+    trusted = true;
+  } else if (StartsWith(lpath, ctx->app_dir)) {
+    // 🔒 [سياسة الثقة] مجلد التطبيق: allowlist المانيفست الموقّع بس.
+    switch (g_app_trust_state) {
+      case AppTrustState::kLegacy:
+        trusted = true;
+        break;
+      case AppTrustState::kStrict:
+        trusted = g_app_allowed.count(lpath.substr(ctx->app_dir.size())) != 0;
+        break;
+      case AppTrustState::kPending:
+        // القايمة لسه ما وصلتش: بنأجّل الحكم (يتقيّم في ConfigureAppDirTrust).
+        // لو المؤجّلات زادت عن السقف (غير متوقع) بنعتبره غير موثوق (fail-closed).
+        if (g_dll_notify_deferred.size() < kMaxDeferredLoads) {
+          g_dll_notify_deferred.push_back(path);
+          ::LeaveCriticalSection(&g_dll_notify_lock);
+          return;
+        }
+        break;
+    }
+  } else {
+    for (const std::wstring& t : ctx->trusted_markers) {
+      if (lname.find(t) != std::wstring::npos) {
+        trusted = true;
+        break;
+      }
+    }
+  }
   if (!trusted) {
     ++g_dll_notify_untrusted_count;
     if (g_dll_notify_untrusted_name.empty()) {
@@ -805,10 +1059,7 @@ VOID NTAPI DllNotifyCallback(ULONG reason,
 
 void DoRegisterDllLoadMonitor(const std::vector<std::string>& markers) {
   if (g_dll_notify_registered) return;  // مرة واحدة بس طول عمر العملية
-  if (!g_dll_notify_lock_ready) {
-    ::InitializeCriticalSection(&g_dll_notify_lock);
-    g_dll_notify_lock_ready = true;
-  }
+  EnsureDllNotifyLock();
 
   // الـContext لازم يعيش طول عمر العملية (الكولباك ممكن ينفذ في أي وقت لحد
   // الخروج) — leak مقصود، مش bug.
@@ -854,6 +1105,51 @@ void SnapshotDllNotify(NativeCheckResult* r) {
   r->dll_notify_untrusted_count = g_dll_notify_untrusted_count;
   r->dll_notify_total_count = g_dll_notify_total_count;
   ::LeaveCriticalSection(&g_dll_notify_lock);
+}
+
+// 🔒 [سياسة الثقة] بيحط allowlist مجلد التطبيق (من المانيفست الموقّع) ويقيّم
+// التحميلات اللي اتأجّلت قبل وصولها. بيتنادى مرة واحدة من main() (thread واحد،
+// برّه الـloader lock، فمسموح بـallocation/عمليات set هنا).
+void DoConfigureAppDirTrust(bool strict,
+                            const std::vector<std::wstring>& verified_rel_paths) {
+  EnsureDllNotifyLock();
+  std::set<std::wstring> allowed;
+  if (strict) {
+    for (const std::wstring& p : verified_rel_paths) {
+      std::wstring key = LowerW(p);
+      std::replace(key.begin(), key.end(), L'/', L'\\');
+      if (!key.empty()) allowed.insert(std::move(key));
+    }
+  }
+  std::vector<std::wstring> deferred;
+  bool now_strict = false;
+  ::EnterCriticalSection(&g_dll_notify_lock);
+  if (g_app_trust_state != AppTrustState::kPending) {  // مرة واحدة بس
+    ::LeaveCriticalSection(&g_dll_notify_lock);
+    return;
+  }
+  now_strict = strict && !allowed.empty();
+  g_app_allowed.swap(allowed);
+  g_app_trust_state = now_strict ? AppTrustState::kStrict : AppTrustState::kLegacy;
+  deferred.swap(g_dll_notify_deferred);
+  ::LeaveCriticalSection(&g_dll_notify_lock);
+
+  if (!now_strict) return;  // legacy: كل المؤجّلات موثوقة بالتعريف
+  const std::wstring app_dir = AppDirLower();
+  for (const std::wstring& original : deferred) {
+    const std::wstring lp = LowerW(original);
+    if (!StartsWith(lp, app_dir)) continue;
+    const std::wstring rel_path = lp.substr(app_dir.size());
+    ::EnterCriticalSection(&g_dll_notify_lock);
+    if (g_app_allowed.count(rel_path) == 0) {
+      ++g_dll_notify_untrusted_count;
+      if (g_dll_notify_untrusted_name.empty()) {
+        g_dll_notify_untrusted_name = BaseName(original);
+        g_dll_notify_untrusted_path = original;
+      }
+    }
+    ::LeaveCriticalSection(&g_dll_notify_lock);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,6 +1534,17 @@ void UpdateDllMonitorMarkers(const std::vector<std::string>& trusted_name_marker
   DoUpdateDllMonitorMarkers(trusted_name_markers);
 }
 
+void ConfigureAppDirTrust(bool strict,
+                          const std::vector<std::wstring>& verified_rel_paths) {
+  DoConfigureAppDirTrust(strict, verified_rel_paths);
+}
+
+void StartHookWatchdog() { DoStartHookWatchdog(); }
+
+void SetHookEnforced(bool enforced) { g_hook_enforced.store(enforced); }
+
+bool HookGateAllowsSecret() { return DoHookGateAllowsSecret(); }
+
 ParentProcessInfo GetParentProcessInfo() { return DoGetParentProcessInfo(); }
 
 NativeCheckResult RunNativeChecks(
@@ -1291,7 +1598,10 @@ NativeCheckResult RunNativeChecks(
     const HookScan hs = DetectApiHooks();
     r.hook_signal = hs.critical;
     r.hook_info = hs.info;
+    // أي hook حرج اتشاف هنا بيدخل الـ latch برضه (تاريخ واحد للمصدرين).
+    if (!hs.critical.empty()) LatchHook(hs.critical);
   }
+  SnapshotHookWatchdog(&r);
   ScanExecutablePrivate(&r);
 
   // 🔒 [إضافة] thread بعنوان بداية برّه أي موديول معروف (كود manual-mapped،

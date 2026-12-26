@@ -2,6 +2,7 @@
 #define RUNNER_INTEGRITY_CHECK_H_
 
 #include <string>
+#include <vector>
 
 // 🔒 [المرحلة 1 - بند 1] فحص سلامة ملفات التطبيق قبل تشغيل الـ engine.
 //
@@ -57,5 +58,11 @@ const IntegrityResult& LastIntegrityResult();
 // ⚠️ حدّها: مهاجم بيعدّل ملف ويرجّع نفس الحجم ووقت التعديل مش هيتلقط هنا (الفحص
 // الكامل بيحصل عند كل تشغيل).
 IntegrityResult RecheckAppIntegrity();
+
+// 🔒 [سياسة الثقة] نسخة من قايمة الملفات اللي المانيفست الموقّع ذكرها واتحقق
+// من الـ hash بتاعها فعلًا في أول فحص ناجح (مسارات نسبية lowercase بـ "\\").
+// بترجّع false (والقايمة فاضية) لو الفحص ما نجحش أو مفيش مانيفست (بناء محلي).
+// بتتاخد مرة واحدة وقت الإقلاع وبتتجمّد: مش بتتحدّث لو الملفات اتغيّرت بعدها.
+bool GetVerifiedBinaryList(std::vector<std::wstring>* out);
 
 #endif  // RUNNER_INTEGRITY_CHECK_H_

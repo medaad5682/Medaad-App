@@ -39,6 +39,18 @@ struct NativeCheckResult {
   // ممكن تكون أكتر من دالة: "patch:A,eat:B,+2" (أول ٦ + عدّاد الباقي).
   std::string hook_signal;
 
+  // 🔒 [تقوية فحص الـ hooks] مراقب مستمر (thread خاص، كل ~120-280ms) بدل الاعتماد
+  // على الفحص الدوري (4-7 ثواني) بس. أول ما أي دالة حرجة تتلقى فيها hook بيتسجّل
+  // "latch" دايم (مش بيتصفّر حتى لو الـ hook اتشال بعدها بمللي ثواني). نفس صيغة
+  // hook_signal ("patch:A,eat:B"). فاضي = مفيش hook اتلقط من أول تشغيل المراقب.
+  std::string hook_latched;
+  int hook_latched_hits = 0;  // كام مرة المراقب لقط hook (مؤشر استمراريته)
+  // false = المراقب ما اشتغلش (CreateThread فشل): fail-open بس بيتسجّل.
+  bool hook_watchdog_active = false;
+  // عدّاد نبض (بيزيد كل دورة). Dart بيعتبر المراقب واقف لو فضل ثابت في فحصين
+  // متتاليين (thread اتعمله suspend/kill = محاولة تعمية).
+  int hook_watchdog_beat = 0;
+
   // 🔒 [توسعة فحص الـ hooks] نفس الصيغة بس للدوال اللي مضادات الفيروسات/EDR
   // بتعمل عليها hooks شرعية (ذاكرة/عمليات/ملفات/registry/تحميل DLLs). للتشخيص
   // والتقارير فقط — Dart ما بيحجبش عليها أبدًا.
@@ -133,6 +145,32 @@ struct ParentProcessInfo {
   bool unknown = false;
 };
 ParentProcessInfo GetParentProcessInfo();
+
+// 🔒 [سياسة الثقة] بيحدد إزاي مجلد التطبيق بيتعامل معاه فحوصات "DLL غير موثوق"
+// (untrusted_module / dll_notify / foreign_thread-image). بيتنادى مرة واحدة من
+// main() بعد VerifyAppIntegrity:
+//  • strict=true  : الملف الموثوق جوّه مجلد التطبيق هو *بس* اللي المسار النسبي
+//    بتاعه في [verified_rel_paths] (قايمة المانيفست الموقّع). أي DLL تاني جنب
+//    الـ exe (حتى لو اتزرع بعد الإقلاع) = غير موثوق، من غير عفو "موقّع".
+//  • strict=false : مفيش مانيفست متحقق منه (بناء محلي / فحص فاشل) → السلوك
+//    القديم (مجلد التطبيق كله موثوق) عشان ما نكسرش الطالب/المطوّر.
+// لحد ما تتنادى، أي تحميل من مجلد التطبيق في كولباك الإشعار الفوري بيتأجّل
+// (مش بيتحكم عليه) وبيتقيّم أول ما القايمة توصل.
+void ConfigureAppDirTrust(bool strict,
+                          const std::vector<std::wstring>& verified_rel_paths);
+
+// 🔒 [تقوية فحص الـ hooks] بيشغّل thread المراقبة (مرة واحدة، من main() بعد
+// الـ integrity). آمن يتنادى أكتر من مرة.
+void StartHookWatchdog();
+
+// 🔒 Dart بيبلّغ native هل فحص api_hook مفعّل للحجب من لوحة التحكم ولا مراقبة
+// بس. بيتحكم في [HookGateAllowsSecret] تحت (الافتراضي false = مراقبة).
+void SetHookEnforced(bool enforced);
+
+// 🔒 بيتنادى قبل إرجاع x-app-secret لـ Dart: بيعمل فحص hooks فوري (بحد أدنى
+// ~250ms بين فحصين) وبيسجّله في الـ latch. بيرجّع false (= امنع السر) فقط لو
+// فيه hook مسجّل *و* api_hook مفعّل للحجب. في وضع المراقبة دايمًا true.
+bool HookGateAllowsSecret();
 
 struct HardwareFingerprint {
   // كل واحد = SHA-256 مملّح (hex، 32 حرف). فاضي = العنصر ده مش متاح.

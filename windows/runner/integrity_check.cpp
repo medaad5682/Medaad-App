@@ -411,6 +411,16 @@ IntegrityResult VerifyAppIntegrity(const std::wstring& app_dir) {
 
 const IntegrityResult& LastIntegrityResult() { return g_last; }
 
+bool GetVerifiedBinaryList(std::vector<std::wstring>* out) {
+  if (!out) return false;
+  out->clear();
+  if (g_last.status != IntegrityResult::Status::kOk || g_listed.empty()) {
+    return false;
+  }
+  out->assign(g_listed.begin(), g_listed.end());
+  return true;
+}
+
 IntegrityResult RecheckAppIntegrity() {
   if (g_last.status != IntegrityResult::Status::kOk) return g_last;
   if (g_snap.empty() || g_app_dir.empty()) return g_last;
