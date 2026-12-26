@@ -118,12 +118,14 @@ class SecurityMonitor {
     SecurityBlockReason.untrustedModuleFast,
     // 🔒 [تطوير ٢ - تحديث] اسم ثابت لثنائي فريدا — حالة العملية نفسها، مش بيئة.
     SecurityBlockReason.suspiciousParent,
+    // 🔒 [allowlist] مين شغّل العملية حقيقة ثابتة طول عمرها (مش بيئة بتتغيّر).
+    SecurityBlockReason.unexpectedParent,
   };
 
   /// 🔒 أسباب الحجب القوية اللي false-positive فيها شبه معدوم، فبتحجب فورًا حتى
   /// في الفحص الدوري (راجع [SecurityPolicy.immediateBlockNearZeroFp]). مقصود إنها
   /// قايمة ضيقة: اللي معتمد على قايمة استثناءات لسه مش مجرّبة ميدانيًا (DLL غير
-  /// موثوق) أو على عتبات (RWX / hooks) أو سياسة (VM / Remote Desktop) مش هنا.
+  /// موثوق) أو على عتبات (RWX) أو سياسة (VM / Remote Desktop) مش هنا.
   static const Set<SecurityBlockReason> _immediateReasons = <SecurityBlockReason>{
     SecurityBlockReason.debugger,
     SecurityBlockReason.instrumentation,
@@ -131,6 +133,14 @@ class SecurityMonitor {
     // يخلّي أب عملية طالب عادي يبقى اسمه كده) — نفس درجة الثقة في
     // instrumentation (مطابقة اسم موديول frida) بالظبط، فمعاملتها زيها هنا.
     SecurityBlockReason.suspiciousParent,
+    // 🔒 [قرار صريح] hook على دالة حرجة (kCritical بس) = حجب فوري من أول رصد
+    // (kHookLatchConfirmations = 1)، من غير التأخير العشوائي. ⚠️ الحجب لاصق، فأي
+    // false positive (مضاد فيروسات بيعمل hook على دالة حرجة) بيكلّف الجلسة كلها —
+    // راقب تقارير event=api_hook، ومفتاح api_hook في اللوحة هو الـkill switch.
+    SecurityBlockReason.apiHook,
+    // 🔒 [allowlist] أب مش explorer.exe ولا نفس الـexe → حجب فوري (راجع
+    // SecurityBlockReason.unexpectedParent). kill switch = مفتاح parent_process.
+    SecurityBlockReason.unexpectedParent,
   };
 
   /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
@@ -202,8 +212,25 @@ class SecurityMonitor {
       await _reportIntegrity();
       await _reportHardening();
     }());
+    // 🔒 native (watchdog) بيبلّغنا لحظة ما يلقط hook جديد → فحص + حجب فورًا.
+    NativeSecurity.setHookLatchedListener(_onHookLatched);
     unawaited(_runChecks());
     _scheduleNext();
+  }
+
+  /// 🔒 [إبلاغ فوري] بيتنادى من native لحظة ما الـ latch يسجّل hook جديد على دالة
+  /// حرجة. بنشغّل فحص دلوقتي بدل ما ننتظر الفحص الدوري (٤–٧ ثواني)؛ وبما إن
+  /// apiHook في [_immediateReasons] فالحجب بيتطبّق في نفس الفحص من غير تأخير.
+  /// لو فيه فحص شغّال حاليًا ممكن يكون عدّى على خطوة الـ hook قبل الـ latch، فنعيد
+  /// الفحص بعد ما يخلص (الفحص الدوري التالي مش هنستناه).
+  void _onHookLatched() {
+    SecurityLog.write('hook_watchdog', 'native push: hook latched -> immediate scan');
+    final running = _inflight;
+    if (running != null) {
+      unawaited(running.whenComplete(() => _runChecks()));
+    } else {
+      unawaited(_runChecks());
+    }
   }
 
   /// 🛡️ لما إعدادات الفحوصات تتغيّر من اللوحة: فك أي حجب (لاصق أو مجدول) تابع
@@ -697,6 +724,26 @@ class SecurityMonitor {
       if (d != null) return d;
     }
 
+    // 🔒 [allowlist] الأب مش explorer.exe الأصلي ولا نفس الـexe (بدل الاعتماد على
+    // أسماء معيّنة). الـexe / shortcut / pin to start / pin to taskbar / pin to
+    // desktop كلها بتعدّي من explorer.exe. `parentProcessNotAllowed` بيبقى true
+    // بس لو الأب معروف ومتأكدين إنه الأب الحقيقي (native بيرفض PID reuse
+    // وبيرجّع unknown لو الأب خلص) — unknown = مفيش حكم (fail-open). نفس مفتاح
+    // parent_process للتحكم من اللوحة؛ الحجب فوري ولاصق.
+    if (native != null &&
+        native.parentProcessNotAllowed &&
+        cfg.runs('parent_process')) {
+      SecurityLog.write('parent',
+          'not allowed: ${native.parentProcessName} @ ${native.parentProcessPath}');
+      final d = _gate(_Detection(
+          SecurityBlockReason.unexpectedParent,
+          'parent_process',
+          'not_allowed:${native.parentProcessName}',
+          strong: true,
+          checkId: 'parent_process'));
+      if (d != null) return d;
+    }
+
     // 🔒 [الجزء 2] بترجّع (اسم، مسار) أول DLL غير موثوق، أو null لو مفيش.
     // بنبلّغ بالاسم + المسار بعد إزالة اسم مستخدم ويندوز منه
     // ([SecurityReporter.sanitize])، عشان لو طلع false positive كتير يبان أنهي
@@ -771,15 +818,23 @@ class SecurityMonitor {
     final watchdogStall = _trackHookWatchdog(native);
     if (native != null && cfg.runs('api_hook')) {
       String? hookDetail;
+      var hookOwners = '';
       if (native.hookSignal.isNotEmpty) {
         hookDetail = native.hookSignal;
+        hookOwners = native.hookSignalOwners.isNotEmpty
+            ? native.hookSignalOwners
+            : native.hookLatchedOwners;
       } else if (native.hookLatched.isNotEmpty) {
         hookDetail =
             'latched:${native.hookLatched}(hits=${native.hookLatchedHits})';
+        hookOwners = native.hookLatchedOwners;
       } else if (watchdogStall != null) {
         hookDetail = watchdogStall;
       }
       if (hookDetail != null) {
+        // 🔒 صاحب الـ hook في الأول (التفصيلة بتتقص عند ٢٠٠ حرف): AV/EDR (false
+        // positive) = اسم DLL بتاعه، أداة حقن = غالبًا private-memory.
+        if (hookOwners.isNotEmpty) hookDetail = 'by:$hookOwners | $hookDetail';
         final d = _gate(_Detection(
             SecurityBlockReason.apiHook, 'api_hook', hookDetail,
             strong: true, checkId: 'api_hook'));
@@ -787,12 +842,29 @@ class SecurityMonitor {
       }
     }
 
-    // 🔒 [توسعة فحص الـ hooks] دوال عرضة لـ hooks شرعية (AV/EDR): تسجيل فقط،
-    // مفيش حجب ولا تقرير. بنكتب في اللوج لما القيمة تتغيّر بس.
-    if (native != null && native.hookInfo != _lastHookInfo) {
-      _lastHookInfo = native.hookInfo;
-      SecurityLog.write('hook_info',
-          native.hookInfo.isEmpty ? 'cleared' : native.hookInfo);
+    // 🔒 [توسعة فحص الـ hooks] دوال عرضة لـ hooks شرعية (AV/EDR): عمرها ما
+    // بتحجب. بنكتب في اللوج لما القيمة تتغيّر بس، وكمان بنبلّغ السيرفر
+    // (enforced=false، تقرير فقط) عشان تشوف أنهي دوال بتتعمل لها hook على أجهزة
+    // الطلبة فعلًا وبأي نسبة (AV/EDR = false positive محتمل) قبل ما تقرر تنقل
+    // أي دالة منهم لـ kCritical في kTargets (native_checks.cpp). التقرير بيتبعت
+    // مرة واحدة لكل قيمة مختلفة في الجلسة، وبيتحكم فيه مفتاح تقارير api_hook.
+    if (native != null) {
+      final infoKey = native.hookInfo.isEmpty
+          ? ''
+          : '${native.hookInfoOwners}|${native.hookInfo}';
+      if (infoKey != _lastHookInfo) {
+        _lastHookInfo = infoKey;
+        // صاحب الـ hook (اسم الـ DLL + الشركة) في الأول: بيقولك أنهي مضاد فيروسات.
+        final infoText = native.hookInfoOwners.isEmpty
+            ? native.hookInfo
+            : 'by:${native.hookInfoOwners} | ${native.hookInfo}';
+        SecurityLog.write(
+            'hook_info', native.hookInfo.isEmpty ? 'cleared' : infoText);
+        if (native.hookInfo.isNotEmpty) {
+          SecurityReporter.report('hook_info',
+              detail: infoText, enforced: false, checkId: 'api_hook');
+        }
+      }
     }
 
     // 🔒 [المرحلة 2 - ٣] نمو مناطق RWX الخاصة عن أول فحص. التفاصيل الدقيقة في

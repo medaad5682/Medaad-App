@@ -66,6 +66,14 @@ enum SecurityBlockReason {
   // knownToolHighConfidence بالظبط. "الأب خلص/مقدرناش نوصله" (unknown) حالة
   // منفصلة تمامًا وعمرها ما بتدخل هنا (fail-open).
   suspiciousParent,
+  // 🔒 [allowlist] أب العملية معروف (مش unknown) لكنه *مش* explorer.exe الأصلي
+  // ولا نفس الـexe. الطالب العادي بيفتح التطبيق من الـexe / shortcut / pin to
+  // start / pin to taskbar / pin to desktop، وكلهم بيعدّوا من explorer.exe —
+  // فأي أب تاني (launcher / سكريبت / أداة spawn بأي اسم، حتى لو اتعمل rename)
+  // بيتحجب. "الأب خلص/مقدرناش نوصله" عمره ما بيدخل هنا (fail-open).
+  // بيتحكم فيه نفس مفتاح parent_process (قفله من اللوحة يقفل الاتنين، ومفيش id
+  // جديد محتاج تعديل في الباك إند).
+  unexpectedParent,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -87,6 +95,7 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.instrumentationConfirmed: '0xE1E8',
   SecurityBlockReason.untrustedModuleFast: '0xE1ED',
   SecurityBlockReason.suspiciousParent: '0xE1F2',
+  SecurityBlockReason.unexpectedParent: '0xE1F7',
 };
 
 /// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
@@ -112,4 +121,6 @@ const Map<SecurityBlockReason, String> securityCheckIds = {
   SecurityBlockReason.instrumentationConfirmed: 'foreign_thread',
   SecurityBlockReason.untrustedModuleFast: 'dll_notify',
   SecurityBlockReason.suspiciousParent: 'parent_process',
+  // نفس مفتاح parent_process: قفله من اللوحة بيفك الحجب اللاصق للاتنين.
+  SecurityBlockReason.unexpectedParent: 'parent_process',
 };

@@ -38,12 +38,18 @@ struct NativeCheckResult {
   // فاضي = سليم أو مش قادرين نحكم.
   // ممكن تكون أكتر من دالة: "patch:A,eat:B,+2" (أول ٦ + عدّاد الباقي).
   std::string hook_signal;
+  // 🔒 أصحاب الـ hooks اللي فوق (الموديول اللي القفزة رايحة له + اسم الشركة من
+  // Version Info)، مفصولين بـ ";" وأقصاها ٣ + عدّاد: "avghookx.dll(AVG Technologies)".
+  // "private-memory" = العنوان مش في أي موديول (غالبًا trampoline محقون).
+  // فاضي = ما قدرناش نحدد (مثلًا بايتات مبدّلة مش قفزة).
+  std::string hook_signal_owners;
 
   // 🔒 [تقوية فحص الـ hooks] مراقب مستمر (thread خاص، كل ~120-280ms) بدل الاعتماد
   // على الفحص الدوري (4-7 ثواني) بس. أول ما أي دالة حرجة تتلقى فيها hook بيتسجّل
   // "latch" دايم (مش بيتصفّر حتى لو الـ hook اتشال بعدها بمللي ثواني). نفس صيغة
   // hook_signal ("patch:A,eat:B"). فاضي = مفيش hook اتلقط من أول تشغيل المراقب.
   std::string hook_latched;
+  std::string hook_latched_owners;  // أصحاب الـ hooks في الـ latch (نفس صيغة hook_signal_owners)
   int hook_latched_hits = 0;  // كام مرة المراقب لقط hook (مؤشر استمراريته)
   // false = المراقب ما اشتغلش (CreateThread فشل): fail-open بس بيتسجّل.
   bool hook_watchdog_active = false;
@@ -55,6 +61,7 @@ struct NativeCheckResult {
   // بتعمل عليها hooks شرعية (ذاكرة/عمليات/ملفات/registry/تحميل DLLs). للتشخيص
   // والتقارير فقط — Dart ما بيحجبش عليها أبدًا.
   std::string hook_info;
+  std::string hook_info_owners;  // أصحاب الـ hooks في hook_info — بيفرّق AV/EDR (false positive) عن أداة حقن
 
   // 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة (MEM_PRIVATE) القابلة للتنفيذ.
   // ⚠️ العدد الكلي مش مؤشر مفيد (محرك Dart وتعريفات الكارت بتحجز كود تنفيذي
@@ -116,6 +123,11 @@ struct NativeCheckResult {
   std::string parent_process_path;
   bool parent_process_suspicious = false;  // اسم من قايمة ضيقة (أدوات فريدا بس)
   bool parent_process_unknown = false;     // خلصت/مقدرناش نوصلها
+  // 🔒 [allowlist] true = الأب معروف (مش unknown) *ومش* من الأباء المسموحين:
+  // explorer.exe الأصلي (%SystemRoot%\\explorer.exe — بيغطي الـexe / shortcut /
+  // pin to start / pin to taskbar / pin to desktop / Win+R) أو نفس الـexe
+  // (RelaunchSelf). unknown دايمًا بيبقى false هنا (fail-open).
+  bool parent_process_not_allowed = false;
 };
 
 // [trusted_name_markers]: أجزاء أسماء (lowercase) لـ DLLs شرعية بتتحقن في كل
@@ -143,6 +155,9 @@ struct ParentProcessInfo {
   std::string path;
   bool suspicious = false;  // من قايمة ضيقة (أدوات حقن فريدا بس)
   bool unknown = false;
+  // 🔒 [allowlist] الأب مش explorer.exe الأصلي ولا نفس الـexe. بيتحسب مرة واحدة
+  // (أول نداء ناجح، ويتخزّن) ويتخطى بناء Debug (_DEBUG) عشان المطوّر.
+  bool not_allowed = false;
 };
 ParentProcessInfo GetParentProcessInfo();
 
@@ -162,6 +177,16 @@ void ConfigureAppDirTrust(bool strict,
 // 🔒 [تقوية فحص الـ hooks] بيشغّل thread المراقبة (مرة واحدة، من main() بعد
 // الـ integrity). آمن يتنادى أكتر من مرة.
 void StartHookWatchdog();
+
+// 🔒 callback بيتنادى (من أي thread) لحظة ما الـ latch يتسجّل فيه hook جديد
+// (أول رصد، أو دالة حرجة جديدة). لازم يكون خفيف وغير blocking (بيعمل PostMessage
+// بس). بيتسجّل من RegisterAppSecretChannel، وبينقل الخبر لـ Dart فورًا بدل ما
+// ينتظر الفحص الدوري (٤–٧ ثواني).
+void SetHookLatchNotifier(void (*notifier)());
+
+// 🔒 [allowlist] بيقرا العملية الأب ويخزّنها. بيتنادى في أول wWinMain قبل أي
+// حاجة (الأب ممكن يخلص بعد كده). آمن يتنادى أكتر من مرة.
+void PrimeParentProcessInfo();
 
 // 🔒 Dart بيبلّغ native هل فحص api_hook مفعّل للحجب من لوحة التحكم ولا مراقبة
 // بس. بيتحكم في [HookGateAllowsSecret] تحت (الافتراضي false = مراقبة).

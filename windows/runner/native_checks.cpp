@@ -23,8 +23,12 @@
 #include <string>
 #include <vector>
 
+#include <winver.h>
+
 #ifdef _MSC_VER
 #pragma comment(lib, "wintrust.lib")
+// 🔒 GetFileVersionInfo*/VerQueryValue (اسم شركة صاحب الـ hook — DescribeAddressOwner)
+#pragma comment(lib, "version.lib")
 #endif
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
@@ -394,6 +398,121 @@ bool AddressInSystemModule(const void* addr) {
   return IsInTrustedWindowsDir(LowerW(std::wstring(buf, n)), win_dir);
 }
 
+// ---------------------------------------------------------------------------
+// 🔒 [نسب الـ hook لصاحبه] لما نلاقي hook، بنحدّد *مين* صاحب كود التحويلة (الموديول
+// اللي القفزة رايحة له): اسم الملف + اسم الشركة من Version Info بتاع الملف نفسه
+// (مش جدول أسماء من عندنا). ده اللي بيفرّق مضاد فيروسات/EDR (false positive) عن
+// أداة حقن: الأولى بتشاور على DLL بتاعها، والتانية غالبًا على "private-memory".
+// ⚠️ اسم الملف بس (من غير مسار — الملف ممكن يكون تحت مجلد المستخدم).
+// ---------------------------------------------------------------------------
+// بيشيل الفواصل والأقواس والـ| والمحارف التحكّمية (الإشارة بتتقسّم عليها) ويقصّ.
+std::string CleanTag(const std::string& in, size_t max_len) {
+  std::string out;
+  for (const char ch : in) {
+    const unsigned char u = static_cast<unsigned char>(ch);
+    if (u < 0x20 || ch == ',' || ch == ';' || ch == '|' || ch == '(' ||
+        ch == ')' || ch == '[' || ch == ']') {
+      continue;
+    }
+    out += ch;
+    if (out.size() >= max_len) break;
+  }
+  return out;
+}
+
+std::wstring Hex4(WORD v) {
+  static const wchar_t kDigits[] = L"0123456789abcdef";
+  std::wstring s(4, L'0');
+  for (size_t i = 4; i > 0; --i) {
+    s[i - 1] = kDigits[v & 0xF];
+    v = static_cast<WORD>(v >> 4);
+  }
+  return s;
+}
+
+bool QueryVerString(const BYTE* data, const std::wstring& base,
+                    const wchar_t* field, std::string* out) {
+  const std::wstring sub = base + field;
+  LPVOID val = nullptr;
+  UINT len = 0;
+  if (!::VerQueryValueW(data, sub.c_str(), &val, &len) || !val || len == 0) {
+    return false;
+  }
+  const wchar_t* w = static_cast<const wchar_t*>(val);
+  std::wstring text;
+  for (UINT i = 0; i < len && w[i] != L'\0'; ++i) text += w[i];
+  *out = Narrow(text);
+  return !out->empty();
+}
+
+// اسم الشركة (CompanyName، وإلا ProductName، وإلا FileDescription) من Version
+// Info. بيتخزّن في كاش لكل مسار عشان ما نقراش القرص كل فحص (المراقب ~كل 200ms).
+std::string ModuleVendor(const std::wstring& path) {
+  static std::mutex mu;
+  static std::map<std::wstring, std::string> cache;
+  const std::wstring key = LowerW(path);
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+  }
+  std::string vendor;
+  DWORD ignored = 0;
+  const DWORD size = ::GetFileVersionInfoSizeW(path.c_str(), &ignored);
+  if (size > 0 && size < (1u << 20)) {
+    std::vector<BYTE> data(size);
+    if (::GetFileVersionInfoW(path.c_str(), 0, size, data.data())) {
+      struct LangCodePage {
+        WORD lang;
+        WORD codepage;
+      };
+      std::vector<std::wstring> bases;
+      LangCodePage* tr = nullptr;
+      UINT tr_len = 0;
+      if (::VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation",
+                           reinterpret_cast<LPVOID*>(&tr), &tr_len) &&
+          tr && tr_len >= sizeof(LangCodePage)) {
+        bases.push_back(L"\\StringFileInfo\\" + Hex4(tr[0].lang) +
+                        Hex4(tr[0].codepage) + L"\\");
+      }
+      bases.push_back(L"\\StringFileInfo\\040904b0\\");  // en-US Unicode
+      bases.push_back(L"\\StringFileInfo\\040904e4\\");  // en-US Latin-1
+      static const wchar_t* const kFields[] = {L"CompanyName", L"ProductName",
+                                               L"FileDescription"};
+      for (const std::wstring& base : bases) {
+        for (const wchar_t* field : kFields) {
+          if (QueryVerString(data.data(), base, field, &vendor)) break;
+        }
+        if (!vendor.empty()) break;
+      }
+    }
+  }
+  std::lock_guard<std::mutex> lk(mu);
+  cache[key] = vendor;
+  return vendor;
+}
+
+// "avghookx.dll(AVG Technologies)" | "private-memory" (العنوان مش في أي موديول،
+// غالبًا trampoline محقون) | "unknown-module".
+std::string DescribeAddressOwner(const void* addr) {
+  HMODULE m = nullptr;
+  if (!addr ||
+      !::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(addr), &m) ||
+      !m) {
+    return "private-memory";
+  }
+  wchar_t buf[MAX_PATH * 2];
+  const DWORD n = ::GetModuleFileNameW(m, buf, ARRAYSIZE(buf));
+  if (n == 0 || n >= ARRAYSIZE(buf)) return "unknown-module";
+  const std::wstring path(buf, n);
+  const std::string name = CleanTag(Narrow(LowerW(BaseName(path))), 28);
+  if (name.empty()) return "unknown-module";
+  const std::string vendor = CleanTag(ModuleVendor(path), 22);
+  return vendor.empty() ? name : name + "(" + vendor + ")";
+}
+
 bool DecodeJumpTarget(const BYTE* p, const BYTE** target) {
   if (p[0] == 0xE9 || p[0] == 0xE8) {  // jmp/call rel32
     int32_t rel = 0;
@@ -454,7 +573,8 @@ bool DiskBytesAtRva(const std::wstring& path, DWORD rva, BYTE* out) {
   return ok;
 }
 
-std::string CheckOneHook(const HookTarget& t) {
+// [owner] (اختياري): لو لقينا hook وعرفنا صاحبه بيتكتب هنا (راجع DescribeAddressOwner).
+std::string CheckOneHook(const HookTarget& t, std::string* owner_out = nullptr) {
   HMODULE m = ::GetModuleHandleW(t.module);
   if (!m) return "";
   const FARPROC proc = ::GetProcAddress(m, t.func);
@@ -466,9 +586,13 @@ std::string CheckOneHook(const HookTarget& t) {
                                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(mem), &owner) ||
       !owner) {
+    if (owner_out) *owner_out = "private-memory";
     return std::string("eat:") + t.func;  // العنوان في ذاكرة خاصة مش في موديول
   }
-  if (!AddressInSystemModule(mem)) return std::string("eat:") + t.func;
+  if (!AddressInSystemModule(mem)) {
+    if (owner_out) *owner_out = DescribeAddressOwner(mem);
+    return std::string("eat:") + t.func;
+  }
 
   wchar_t pbuf[MAX_PATH * 2];
   const DWORD pn = ::GetModuleFileNameW(owner, pbuf, ARRAYSIZE(pbuf));
@@ -502,16 +626,39 @@ std::string CheckOneHook(const HookTarget& t) {
   if (std::memcmp(mem, cached.bytes.data(), kProbe) == 0) return "";
 
   const BYTE* target = nullptr;
-  if (DecodeJumpTarget(mem, &target) && target && AddressInSystemModule(target)) {
+  const bool decoded = DecodeJumpTarget(mem, &target) && target;
+  if (decoded && AddressInSystemModule(target)) {
     return "";  // تعديل الـ loader الشرعي
   }
+  // لو التحويلة قفزة معروفة نعرف رايحة لمين؛ غير كده (بايتات مبدّلة) مفيش صاحب.
+  if (owner_out && decoded) *owner_out = DescribeAddressOwner(target);
   return std::string("patch:") + t.func;
 }
 
 struct HookScan {
   std::string critical;  // → hook_signal (بتتحجب حسب إعداد api_hook)
   std::string info;      // → hook_info (تشخيص فقط، عمرها ما بتحجب)
+  // أصحاب الـ hooks (مفصولين بـ ";"، أقصاها ٣ + عدّاد): "avghookx.dll(AVG...)".
+  std::string critical_owners;
+  std::string info_owners;
 };
+
+std::string JoinOwners(const std::set<std::string>& owners) {
+  constexpr size_t kMaxOwnersListed = 3;
+  std::string out;
+  size_t shown = 0;
+  for (const std::string& o : owners) {
+    if (shown < kMaxOwnersListed) {
+      if (!out.empty()) out += ';';
+      out += o;
+    }
+    ++shown;
+  }
+  if (shown > kMaxOwnersListed) {
+    out += ";+" + std::to_string(shown - kMaxOwnersListed);
+  }
+  return out;
+}
 
 HookScan DetectApiHooks(bool critical_only = false) {
   using T = HookTier;
@@ -632,11 +779,18 @@ HookScan DetectApiHooks(bool critical_only = false) {
   constexpr int kMaxListed = 6;
   HookScan out;
   int n_crit = 0, n_info = 0;
+  std::set<std::string> crit_owners, info_owners;
   for (const HookTarget& t : kTargets) {
     // المراقب المستمر بيفحص الدوال الحرجة بس (أرخص بكتير، وهي اللي بتتحجب).
     if (critical_only && t.tier != HookTier::kCritical) continue;
-    const std::string s = CheckOneHook(t);
+    std::string owner;
+    const std::string s = CheckOneHook(t, &owner);
     if (s.empty()) continue;
+    if (!owner.empty()) {
+      std::set<std::string>& owners =
+          (t.tier == HookTier::kCritical) ? crit_owners : info_owners;
+      if (owners.size() < 8) owners.insert(owner);
+    }
     std::string& dst = (t.tier == HookTier::kCritical) ? out.critical : out.info;
     int& n = (t.tier == HookTier::kCritical) ? n_crit : n_info;
     if (n < kMaxListed) {
@@ -647,12 +801,16 @@ HookScan DetectApiHooks(bool critical_only = false) {
   }
   if (n_crit > kMaxListed) out.critical += ",+" + std::to_string(n_crit - kMaxListed);
   if (n_info > kMaxListed) out.info += ",+" + std::to_string(n_info - kMaxListed);
+  out.critical_owners = JoinOwners(crit_owners);
+  out.info_owners = JoinOwners(info_owners);
   return out;
 }
 #else
 struct HookScan {
   std::string critical;
   std::string info;
+  std::string critical_owners;
+  std::string info_owners;
 };
 HookScan DetectApiHooks(bool = false) { return HookScan{}; }
 #endif
@@ -668,7 +826,9 @@ HookScan DetectApiHooks(bool = false) { return HookScan{}; }
 // foreign_thread / code_injection بتغطي الأثر اللي بيسيبه عادة).
 // ---------------------------------------------------------------------------
 // عدد مرات الرصد المتتالية (لنفس الإشارة) اللازمة قبل الـ latch. 1 = من أول رصد
-// (أقوى). ارفعه لـ 2 لو ظهرت false positives عابرة من تقارير event=api_hook.
+// (قرار صريح: فوري، من غير تأكيد تاني). الـ latch ماسك kCritical بس (الدوال
+// القوية)؛ kEdrProne تشخيص فقط ومش بتدخل الـ latch ولا بتبلّغ Dart.
+// ارفعه لـ 2 لو ظهرت false positives عابرة من تقارير event=api_hook.
 constexpr int kHookLatchConfirmations = 1;
 constexpr DWORD kHookWatchdogMinMs = 120;
 constexpr DWORD kHookWatchdogJitterMs = 160;
@@ -678,26 +838,56 @@ constexpr size_t kHookLatchListed = 6;
 
 std::mutex g_hook_mu;  // بيحمي المتغيرات الاتنين تحت
 std::set<std::string> g_hook_latched_set;
+std::set<std::string> g_hook_latched_owners;  // أصحاب الـ hooks (محمي بـ g_hook_mu)
 int g_hook_latched_hits = 0;
 std::atomic<uint32_t> g_hook_beat{0};
 std::atomic<ULONGLONG> g_hook_last_scan_tick{0};
 std::atomic<bool> g_hook_wd_active{false};
 std::atomic<bool> g_hook_enforced{false};
 
+// 🔒 callback الإبلاغ الفوري لـ Dart (بيتسجّل من app_secret_channel.cpp).
+std::atomic<void (*)()> g_hook_notifier{nullptr};
+
 // [signal] بصيغة DetectApiHooks: "patch:A,eat:B,+2".
-void LatchHook(const std::string& signal) {
-  std::lock_guard<std::mutex> lk(g_hook_mu);
-  ++g_hook_latched_hits;
-  size_t start = 0;
-  while (start <= signal.size()) {
-    size_t end = signal.find(',', start);
-    if (end == std::string::npos) end = signal.size();
-    const std::string tok = signal.substr(start, end - start);
-    if (!tok.empty() && tok[0] != '+' &&
-        g_hook_latched_set.size() < kHookLatchMaxDistinct) {
-      g_hook_latched_set.insert(tok);
+// [notify]: true = لو ده رصد *جديد* (أول مرة، أو دالة حرجة ما كانتش في الـ latch)
+// ابعت إشعار فوري لـ Dart عشان يعمل فحص + حجب دلوقتي. false من الفحص الدوري
+// (Dart أصلًا جوّه فحص وهياخد hookSignal في نفس النتيجة). الإشعار بيتبعت بعد
+// ما القفل يتفك، ومش بيتكرر مع كل فحص للمراقب (بس لما يبقى فيه جديد).
+void LatchHook(const std::string& signal, const std::string& owners,
+               bool notify = true) {
+  bool fresh = false;
+  {
+    std::lock_guard<std::mutex> lk(g_hook_mu);
+    if (g_hook_latched_hits == 0) fresh = true;
+    ++g_hook_latched_hits;
+    const size_t before = g_hook_latched_set.size();
+    size_t start = 0;
+    while (start <= signal.size()) {
+      size_t end = signal.find(',', start);
+      if (end == std::string::npos) end = signal.size();
+      const std::string tok = signal.substr(start, end - start);
+      if (!tok.empty() && tok[0] != '+' &&
+          g_hook_latched_set.size() < kHookLatchMaxDistinct) {
+        g_hook_latched_set.insert(tok);
+      }
+      start = end + 1;
     }
-    start = end + 1;
+    if (g_hook_latched_set.size() > before) fresh = true;
+    // أصحاب الـ hooks ("a.dll(X);b.dll(Y);+2") — بنتخطى عدّاد "+N".
+    size_t ostart = 0;
+    while (ostart <= owners.size()) {
+      size_t oend = owners.find(';', ostart);
+      if (oend == std::string::npos) oend = owners.size();
+      const std::string o = owners.substr(ostart, oend - ostart);
+      if (!o.empty() && o[0] != '+' && g_hook_latched_owners.size() < 8) {
+        g_hook_latched_owners.insert(o);
+      }
+      ostart = oend + 1;
+    }
+  }
+  if (fresh && notify) {
+    void (*fn)() = g_hook_notifier.load();
+    if (fn) fn();
   }
 }
 
@@ -719,14 +909,33 @@ std::string LatchedText(int* hits) {
   return text;
 }
 
+std::string LatchedOwnersText() {
+  std::lock_guard<std::mutex> lk(g_hook_mu);
+  constexpr size_t kMaxOwnersListed = 3;
+  std::string text;
+  size_t shown = 0;
+  for (const std::string& o : g_hook_latched_owners) {
+    if (shown < kMaxOwnersListed) {
+      if (!text.empty()) text += ';';
+      text += o;
+    }
+    ++shown;
+  }
+  if (shown > kMaxOwnersListed) {
+    text += ";+" + std::to_string(shown - kMaxOwnersListed);
+  }
+  return text;
+}
+
 bool HookLatched() {
   std::lock_guard<std::mutex> lk(g_hook_mu);
   return g_hook_latched_hits > 0;
 }
 
-std::string ScanCriticalHooksOnce() {
+std::string ScanCriticalHooksOnce(std::string* owners = nullptr) {
   const HookScan hs = DetectApiHooks(true);
   g_hook_last_scan_tick.store(::GetTickCount64());
+  if (owners) *owners = hs.critical_owners;
   return hs.critical;
 }
 
@@ -738,7 +947,8 @@ DWORD WINAPI HookWatchdogMain(LPVOID) {
   int streak = 0;
   for (;;) {
     try {
-      const std::string sig = ScanCriticalHooksOnce();
+      std::string owners;
+      const std::string sig = ScanCriticalHooksOnce(&owners);
       if (!sig.empty()) {
         if (sig == last) {
           ++streak;
@@ -746,7 +956,7 @@ DWORD WINAPI HookWatchdogMain(LPVOID) {
           last = sig;
           streak = 1;
         }
-        if (streak >= kHookLatchConfirmations) LatchHook(sig);
+        if (streak >= kHookLatchConfirmations) LatchHook(sig, owners);
       } else {
         last.clear();
         streak = 0;
@@ -778,8 +988,9 @@ bool DoHookGateAllowsSecret() {
   // المراقب لسه ما لحقوش. السر ما بيتمنعش إلا لو api_hook مفعّل للحجب.
   const ULONGLONG now = ::GetTickCount64();
   if (now - g_hook_last_scan_tick.load() >= kHookGateMinGapMs) {
-    const std::string sig = ScanCriticalHooksOnce();
-    if (!sig.empty()) LatchHook(sig);
+    std::string owners;
+    const std::string sig = ScanCriticalHooksOnce(&owners);
+    if (!sig.empty()) LatchHook(sig, owners);
   }
   if (!g_hook_enforced.load()) return true;
   return !HookLatched();
@@ -791,6 +1002,7 @@ void SnapshotHookWatchdog(NativeCheckResult* r) {
       static_cast<int>(g_hook_beat.load(std::memory_order_relaxed) & 0x7FFFFFFFu);
   int hits = 0;
   r->hook_latched = LatchedText(&hits);
+  r->hook_latched_owners = LatchedOwnersText();
   r->hook_latched_hits = hits;
 }
 
@@ -1183,7 +1395,32 @@ bool IsSuspiciousParentName(const std::wstring& lower_name) {
   return false;
 }
 
-ParentProcessInfo DoGetParentProcessInfo() {
+// 🔒 [allowlist] الأب المسموح: الشل الأصلي بس (explorer.exe من مجلد ويندوز)
+// + نفس الـexe (RelaunchSelf في main.cpp بيشغّل التطبيق من نفسه عند fallback
+// الجرافيكس). المقارنة بالمسار الكامل مش بالاسم: أي حد يقدر يسمّي ملفه
+// explorer.exe، لكن مجلد ويندوز محمي.
+// ⚠️ لو مش قادرين نحسب مسار explorer.exe (GetWindowsDirectoryW فشلت) نرجّع true
+// (fail-open) بدل ما نحجب الكل.
+// لو هتضيف installer/updater/MSIX بيشغّل التطبيق بعد كده، ضيف مساره هنا.
+bool IsAllowedParentPath(const std::wstring& path) {
+  wchar_t win[MAX_PATH] = {};
+  const UINT wn = ::GetWindowsDirectoryW(win, ARRAYSIZE(win));
+  if (wn == 0 || wn >= ARRAYSIZE(win)) return true;  // fail-open
+  std::wstring explorer(win, wn);
+  if (!explorer.empty() && explorer.back() == L'\\') explorer.pop_back();
+  explorer += L"\\explorer.exe";
+  const std::wstring lp = LowerW(path);
+  if (lp == LowerW(explorer)) return true;
+
+  wchar_t self[MAX_PATH * 2] = {};
+  const DWORD sn = ::GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+  if (sn > 0 && sn < ARRAYSIZE(self) && lp == LowerW(std::wstring(self, sn))) {
+    return true;
+  }
+  return false;
+}
+
+ParentProcessInfo ComputeParentProcessInfo() {
   ParentProcessInfo out;
   const auto qip = GetNtQip();
   if (!qip) {
@@ -1214,8 +1451,23 @@ ParentProcessInfo DoGetParentProcessInfo() {
   wchar_t buf[MAX_PATH * 2];
   DWORD n = ARRAYSIZE(buf);
   const bool ok = ::QueryFullProcessImageNameW(h, 0, buf, &n);
+  FILETIME pc{}, pe{}, pk{}, pu{};
+  const bool have_parent_times = ::GetProcessTimes(h, &pc, &pe, &pk, &pu) != FALSE;
   ::CloseHandle(h);
   if (!ok || n == 0) {
+    out.unknown = true;
+    return out;
+  }
+
+  // 🔒 حماية PID reuse: الأب الحقيقي لازم يكون اتعمل *قبل* عمليتنا. لو الـPID
+  // اتعاد استخدامه لعملية أحدث (الأب الأصلي خلص) فالمسار اللي قريناه يخص عملية
+  // تانية خالص → unknown (مش بنحكم). ده ضروري في الـallowlist لأن الحكم بقى
+  // على "أي حاجة غير explorer" مش على اسم فريدا الضيق.
+  FILETIME cc{}, ce{}, ck{}, cu{};
+  const bool have_self_times =
+      ::GetProcessTimes(::GetCurrentProcess(), &cc, &ce, &ck, &cu) != FALSE;
+  if (!have_parent_times || !have_self_times ||
+      ::CompareFileTime(&pc, &cc) > 0) {
     out.unknown = true;
     return out;
   }
@@ -1225,7 +1477,33 @@ ParentProcessInfo DoGetParentProcessInfo() {
   out.name = Narrow(name);
   out.path = Narrow(path);
   out.suspicious = IsSuspiciousParentName(name);
+  const bool allowed = IsAllowedParentPath(path);
+#if defined(_DEBUG)
+  // بناء Debug (flutter run / IDE) أبوه عادةً cmd/dart/IDE، فمش بنحكم عليه.
+  // (بنحسب allowed برضه عشان الدالة تفضل مستخدمة وما يطلعش تحذير C4505 مع /WX.)
+  (void)allowed;
+#else
+  out.not_allowed = !allowed;
+#endif
   return out;
+}
+
+// أول نتيجة *معروفة* (مش unknown) بتتخزّن وتتعاد بعد كده: الأب ممكن يخلص بعد
+// الإقلاع، لكن اللي يهمنا مين اللي شغّلنا. PrimeParentProcessInfo() بتتنادى
+// في أول main() عشان نلحق الأب قبل ما يخلص.
+std::mutex g_parent_mu;
+bool g_parent_cached = false;
+ParentProcessInfo g_parent_cache;
+
+ParentProcessInfo DoGetParentProcessInfo() {
+  std::lock_guard<std::mutex> lk(g_parent_mu);
+  if (g_parent_cached) return g_parent_cache;
+  const ParentProcessInfo info = ComputeParentProcessInfo();
+  if (!info.unknown) {
+    g_parent_cache = info;
+    g_parent_cached = true;
+  }
+  return info;
 }
 
 // الترتيب = الخطورة (الأكبر هو اللي بيتبلّغ عنه لو لقينا أكتر من thread).
@@ -1547,6 +1825,12 @@ bool HookGateAllowsSecret() { return DoHookGateAllowsSecret(); }
 
 ParentProcessInfo GetParentProcessInfo() { return DoGetParentProcessInfo(); }
 
+void PrimeParentProcessInfo() { (void)DoGetParentProcessInfo(); }
+
+void SetHookLatchNotifier(void (*notifier)()) {
+  g_hook_notifier.store(notifier);
+}
+
 NativeCheckResult RunNativeChecks(
     const std::vector<std::string>& trusted_name_markers) {
   NativeCheckResult r;
@@ -1598,8 +1882,13 @@ NativeCheckResult RunNativeChecks(
     const HookScan hs = DetectApiHooks();
     r.hook_signal = hs.critical;
     r.hook_info = hs.info;
+    r.hook_signal_owners = hs.critical_owners;
+    r.hook_info_owners = hs.info_owners;
     // أي hook حرج اتشاف هنا بيدخل الـ latch برضه (تاريخ واحد للمصدرين).
-    if (!hs.critical.empty()) LatchHook(hs.critical);
+    // notify=false: Dart جوّه الفحص الدوري دلوقتي وهياخد hookSignal في نفس النتيجة.
+    if (!hs.critical.empty()) {
+      LatchHook(hs.critical, hs.critical_owners, /*notify=*/false);
+    }
   }
   SnapshotHookWatchdog(&r);
   ScanExecutablePrivate(&r);
@@ -1624,6 +1913,7 @@ NativeCheckResult RunNativeChecks(
     r.parent_process_path = pp.path;
     r.parent_process_suspicious = pp.suspicious;
     r.parent_process_unknown = pp.unknown;
+    r.parent_process_not_allowed = pp.not_allowed;
   }
 
   return r;

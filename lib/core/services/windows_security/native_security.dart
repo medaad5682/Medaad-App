@@ -25,6 +25,9 @@ class NativeCheckResult {
     required this.vmSignal,
     this.hookSignal = '',
     this.hookInfo = '',
+    this.hookSignalOwners = '',
+    this.hookInfoOwners = '',
+    this.hookLatchedOwners = '',
     this.hookLatched = '',
     this.hookLatchedHits = 0,
     this.hookWatchdogActive = false,
@@ -43,6 +46,7 @@ class NativeCheckResult {
     this.parentProcessPath = '',
     this.parentProcessSuspicious = false,
     this.parentProcessUnknown = false,
+    this.parentProcessNotAllowed = false,
   });
 
   final bool debugger;
@@ -61,6 +65,15 @@ class NativeCheckResult {
   /// 🔒 [توسعة فحص الـ hooks] نفس الصيغة للدوال اللي الـ AV/EDR بتعمل عليها hooks
   /// شرعية (ذاكرة/عمليات/ملفات/registry...). للتشخيص فقط — **مش بتتحجب عليها**.
   final String hookInfo;
+
+  /// 🔒 أصحاب الـ hooks: الموديول اللي القفزة رايحة له + اسم الشركة من Version Info،
+  /// مفصولين بـ ";" ("avghookx.dll(AVG Technologies);+1"). "private-memory" =
+  /// العنوان مش في أي موديول (غالبًا trampoline محقون = مش AV). فاضي = مش معروف.
+  /// [hookSignalOwners] للحرجة (لقطة لحظية)، [hookInfoOwners] لغير الحرجة،
+  /// [hookLatchedOwners] للـ latch الدايم.
+  final String hookSignalOwners;
+  final String hookInfoOwners;
+  final String hookLatchedOwners;
 
   /// 🔒 [تقوية فحص الـ hooks] آخر ما سجّله المراقب المستمر (thread native كل
   /// ~120-280ms) من hooks على دوال حرجة، بنفس صيغة [hookSignal]. **دايم**: بيفضل
@@ -117,6 +130,11 @@ class NativeCheckResult {
   /// true = العملية الأب خلصت أو مقدرناش نوصلها (شائع جدًا وطبيعي).
   final bool parentProcessUnknown;
 
+  /// 🔒 [allowlist] true = الأب معروف *ومش* explorer.exe الأصلي ولا نفس الـexe.
+  /// (الـexe / shortcut / pin to start / pin to taskbar / pin to desktop كلها
+  /// بتعدّي من explorer.exe). unknown عمره ما بيبقى not-allowed (fail-open).
+  final bool parentProcessNotAllowed;
+
   /// 🔒 [تحسين الدقة] النوع المستخرج من الإشارة (`thread:<hex>:<kind>`):
   /// `private` (MEM_PRIVATE ← توقيع manual mapping) / `image` / `mapped` /
   /// `unknown`. فاضي لو مفيش إشارة. صيغة قديمة من غير kind = `unknown`.
@@ -140,6 +158,7 @@ class NativeCheckResult {
       'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal} '
       'hook=${hookSignal.isEmpty ? '-' : hookSignal} '
       'hookInfo=${hookInfo.isEmpty ? '-' : hookInfo} '
+      'hookBy=${hookSignalOwners.isEmpty ? '-' : hookSignalOwners}/${hookInfoOwners.isEmpty ? '-' : hookInfoOwners}/${hookLatchedOwners.isEmpty ? '-' : hookLatchedOwners} '
       'hookLatched=${hookLatched.isEmpty ? '-' : '$hookLatched(x$hookLatchedHits)'} '
       'hookWd=${hookWatchdogActive ? 'on' : 'OFF'} '
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
@@ -149,7 +168,8 @@ class NativeCheckResult {
       '${dllNotifyUntrustedName.isEmpty ? '-' : dllNotifyUntrustedName}'
       '(total=$dllNotifyTotalCount,untrusted=$dllNotifyUntrustedCount) '
       'parent=${parentProcessUnknown ? '?' : (parentProcessName.isEmpty ? '-' : parentProcessName)}'
-      '${parentProcessSuspicious ? '!' : ''}';
+      '${parentProcessSuspicious ? '!' : ''}'
+      '${parentProcessNotAllowed ? '#notallowed' : ''}';
 }
 
 /// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
@@ -245,6 +265,24 @@ class NativeSecurity {
   static String _str(Object? v) => v is String ? v : '';
   static int _int(Object? v) => v is int ? v : 0;
 
+  /// 🔒 native بيبعت `onHookLatched` لحظة ما المراقب يلقط hook جديد على دالة
+  /// حرجة (بدل ما ننتظر الفحص الدوري). [onLatched] = null بيشيل المستمع.
+  /// أي استثناء جوّه المستمع بيتبلع (مفيش حاجة ترجع لـ native).
+  static void setHookLatchedListener(void Function()? onLatched) {
+    if (onLatched == null) {
+      _channel.setMethodCallHandler(null);
+      return;
+    }
+    _channel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'onHookLatched') {
+        try {
+          onLatched();
+        } catch (_) {}
+      }
+      return null;
+    });
+  }
+
   /// [trustedModuleMarkers]: أجزاء أسماء DLLs شرعية تُستثنى من فحص "DLL غير
   /// موثوق" (مصدرها TamperGuard).
   static Future<NativeCheckResult?> runChecks(
@@ -267,6 +305,9 @@ class NativeSecurity {
         vmSignal: _str(raw['vmSignal']),
         hookSignal: _str(raw['hookSignal']),
         hookInfo: _str(raw['hookInfo']),
+        hookSignalOwners: _str(raw['hookSignalOwners']),
+        hookInfoOwners: _str(raw['hookInfoOwners']),
+        hookLatchedOwners: _str(raw['hookLatchedOwners']),
         hookLatched: _str(raw['hookLatched']),
         hookLatchedHits: _int(raw['hookLatchedHits']),
         hookWatchdogActive: raw['hookWatchdogActive'] == true,
@@ -285,6 +326,7 @@ class NativeSecurity {
         parentProcessPath: _str(raw['parentProcessPath']),
         parentProcessSuspicious: raw['parentProcessSuspicious'] == true,
         parentProcessUnknown: raw['parentProcessUnknown'] == true,
+        parentProcessNotAllowed: raw['parentProcessNotAllowed'] == true,
       );
     } catch (_) {
       return null;

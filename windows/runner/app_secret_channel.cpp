@@ -144,6 +144,43 @@ std::string MapString(const flutter::EncodableMap& m, const char* key) {
   return std::string();
 }
 
+// 🔒 [إبلاغ فوري بالـ hook] الـ MethodChannel لازم يتنادى من thread الـplatform
+// بس، والـwatchdog thread تاني. فبنعمل message-only window على thread الـplatform
+// (هنا، من OnCreate)، والـwatchdog بيعمل PostMessage ليها (آمن من أي thread)،
+// والـ WndProc بتنادي Dart بـ "onHookLatched". لو الـwindow فشلت، الفحص الدوري
+// لسه بيلقط الـlatch (٤–٧ ثواني) — يعني أسوأ حاجة نرجع لسلوك قبل التعديل.
+flutter::MethodChannel<flutter::EncodableValue>* g_channel = nullptr;
+HWND g_notify_hwnd = nullptr;
+constexpr UINT kMsgHookLatched = WM_APP + 0x4C1;
+const wchar_t kNotifyClass[] = L"MedaadHookNotifyWnd";
+
+LRESULT CALLBACK NotifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == kMsgHookLatched) {
+    if (g_channel) g_channel->InvokeMethod("onHookLatched", nullptr);
+    return 0;
+  }
+  return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// بيتنادى من أي thread (watchdog / بوابة السر). خفيف وغير blocking.
+void NotifyHookLatched() {
+  const HWND h = g_notify_hwnd;
+  if (h) ::PostMessageW(h, kMsgHookLatched, 0, 0);
+}
+
+void CreateHookNotifyWindow() {
+  if (g_notify_hwnd) return;
+  WNDCLASSW wc = {};
+  wc.lpfnWndProc = NotifyWndProc;
+  wc.hInstance = ::GetModuleHandleW(nullptr);
+  wc.lpszClassName = kNotifyClass;
+  ::RegisterClassW(&wc);  // لو متسجّل قبل كده بيفشل بهدوء (طبيعي)
+  g_notify_hwnd = ::CreateWindowExW(0, kNotifyClass, L"", 0, 0, 0, 0, 0,
+                                    HWND_MESSAGE, nullptr, wc.hInstance,
+                                    nullptr);
+  if (g_notify_hwnd) SetHookLatchNotifier(&NotifyHookLatched);
+}
+
 }  // namespace
 
 void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
@@ -155,6 +192,8 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
   // الـ channel لازم يفضل حي طول عمر الـ engine (زي أي plugin channel
   // تاني) — تسريب متعمَّد لكائن واحد بعمر التطبيق كله، آمن وعادي تمامًا.
   auto* channel_ptr = channel.release();
+  g_channel = channel_ptr;
+  CreateHookNotifyWindow();
 
   channel_ptr->SetMethodCallHandler(
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -315,6 +354,12 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.hook_signal);
           map[flutter::EncodableValue("hookInfo")] =
               flutter::EncodableValue(r.hook_info);
+          map[flutter::EncodableValue("hookSignalOwners")] =
+              flutter::EncodableValue(r.hook_signal_owners);
+          map[flutter::EncodableValue("hookInfoOwners")] =
+              flutter::EncodableValue(r.hook_info_owners);
+          map[flutter::EncodableValue("hookLatchedOwners")] =
+              flutter::EncodableValue(r.hook_latched_owners);
           // 🔒 [تقوية فحص الـ hooks] latch دايم + نبض المراقب المستمر.
           map[flutter::EncodableValue("hookLatched")] =
               flutter::EncodableValue(r.hook_latched);
@@ -360,6 +405,8 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.parent_process_suspicious);
           map[flutter::EncodableValue("parentProcessUnknown")] =
               flutter::EncodableValue(r.parent_process_unknown);
+          map[flutter::EncodableValue("parentProcessNotAllowed")] =
+              flutter::EncodableValue(r.parent_process_not_allowed);
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "setHookEnforced") {
           // 🔒 Dart بيبلّغ هل api_hook مفعّل للحجب (راجع HookGateAllowsSecret).

@@ -339,6 +339,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // اللي اتسجّل قبل كده.
   RegisterDllLoadMonitor({});
 
+  // 🔒 [allowlist] اقرا العملية الأب وخزّنها فورًا (الأب ممكن يخلص بعد كده).
+  PrimeParentProcessInfo();
+
   Log("=== startup begin ===");
   Log("dll load monitor registered (pre-markers)");
   {
