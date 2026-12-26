@@ -25,6 +25,10 @@ class NativeCheckResult {
     required this.vmSignal,
     this.hookSignal = '',
     this.hookInfo = '',
+    this.hookLatched = '',
+    this.hookLatchedHits = 0,
+    this.hookWatchdogActive = false,
+    this.hookWatchdogBeat = 0,
     this.execPrivate = 0,
     this.rwxPrivate = 0,
     this.rwxPrivateKb = 0,
@@ -57,6 +61,21 @@ class NativeCheckResult {
   /// 🔒 [توسعة فحص الـ hooks] نفس الصيغة للدوال اللي الـ AV/EDR بتعمل عليها hooks
   /// شرعية (ذاكرة/عمليات/ملفات/registry...). للتشخيص فقط — **مش بتتحجب عليها**.
   final String hookInfo;
+
+  /// 🔒 [تقوية فحص الـ hooks] آخر ما سجّله المراقب المستمر (thread native كل
+  /// ~120-280ms) من hooks على دوال حرجة، بنفس صيغة [hookSignal]. **دايم**: بيفضل
+  /// ظاهر حتى لو الـ hook اتشال بعد ما اتركّب (عكس [hookSignal] اللي لقطة لحظية).
+  /// فاضي = مفيش hook اتلقط من أول تشغيل المراقب.
+  final String hookLatched;
+
+  /// كام مرة المراقب لقط hook (مؤشر استمراريته).
+  final int hookLatchedHits;
+
+  /// false = thread المراقب ما اشتغلش (fail-open، بيتسجّل في اللوج مرة واحدة).
+  final bool hookWatchdogActive;
+
+  /// عدّاد نبض المراقب. ثابت في فحصين متتاليين = المراقب اتوقّف (suspend/kill).
+  final int hookWatchdogBeat;
 
   /// 🔒 [المرحلة 2 - ٣] مناطق الذاكرة الخاصة القابلة للتنفيذ (الكل / RWX / حجم RWX).
   final int execPrivate;
@@ -121,6 +140,8 @@ class NativeCheckResult {
       'modules=$moduleCount vm=${vmSignal.isEmpty ? '-' : vmSignal} '
       'hook=${hookSignal.isEmpty ? '-' : hookSignal} '
       'hookInfo=${hookInfo.isEmpty ? '-' : hookInfo} '
+      'hookLatched=${hookLatched.isEmpty ? '-' : '$hookLatched(x$hookLatchedHits)'} '
+      'hookWd=${hookWatchdogActive ? 'on' : 'OFF'} '
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
       'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}'
       '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'} '
@@ -246,6 +267,10 @@ class NativeSecurity {
         vmSignal: _str(raw['vmSignal']),
         hookSignal: _str(raw['hookSignal']),
         hookInfo: _str(raw['hookInfo']),
+        hookLatched: _str(raw['hookLatched']),
+        hookLatchedHits: _int(raw['hookLatchedHits']),
+        hookWatchdogActive: raw['hookWatchdogActive'] == true,
+        hookWatchdogBeat: _int(raw['hookWatchdogBeat']),
         execPrivate: _int(raw['execPrivate']),
         rwxPrivate: _int(raw['rwxPrivate']),
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
@@ -264,6 +289,17 @@ class NativeSecurity {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 🔒 [تقوية فحص الـ hooks] بيبلّغ native هل فحص api_hook مفعّل للحجب (مش
+  /// مراقبة بس). native بيستخدمها عشان ما يمنعش السر في وضع المراقبة. فشل
+  /// الاتصال صامت (native الافتراضي: مراقبة).
+  static Future<void> setHookEnforced(bool enforced) async {
+    try {
+      await _channel
+          .invokeMethod<bool>('setHookEnforced', enforced)
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
   }
 
   /// 🔒 [تطوير ١] بيبعت لـ native قايمة TamperGuard.trustedModuleMarkers

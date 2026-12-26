@@ -137,6 +137,16 @@ class SecurityMonitor {
   int? _execBaselineRwx;
   String _lastHookInfo = '';
 
+  /// 🔒 [تقوية فحص الـ hooks] تتبّع نبض المراقب المستمر (native). لو العدّاد فضل
+  /// ثابت في [_hookStallLimit] فحوصات متتالية يبقى الـ thread اتوقّف.
+  static const int _hookStallLimit = 2;
+  int? _lastHookBeat;
+  int _hookStallCount = 0;
+  bool _hookWatchdogInactiveLogged = false;
+
+  /// آخر قيمة enforce اتبعتت لـ native (null = لسه ما اتبعتتش).
+  bool? _hookEnforcedSent;
+
   /// 🔒 [تطوير ١] تسجيل مرة واحدة بس لو الإشعار الفوري مش شغّال (تشخيص، مش
   /// حجب)، عشان ما نكررش نفس السطر في اللوج كل فحص دوري.
   bool _dllNotifyInactiveLogged = false;
@@ -549,6 +559,35 @@ class SecurityMonitor {
     return null;
   }
 
+  /// 🔒 [تقوية فحص الـ hooks] بيتابع نبض المراقب المستمر. بيرجّع وصف الإشارة
+  /// (`watchdog_stalled(...)`) لو العدّاد ثابت في [_hookStallLimit] فحوصات
+  /// متتالية، وإلا null. المراقب مش شغّال أصلًا (CreateThread فشل) = fail-open +
+  /// سطر واحد في اللوج بس.
+  String? _trackHookWatchdog(NativeCheckResult? native) {
+    if (native == null) return null;
+    if (!native.hookWatchdogActive) {
+      if (!_hookWatchdogInactiveLogged) {
+        _hookWatchdogInactiveLogged = true;
+        SecurityLog.write('hook_watchdog', 'inactive (thread not started)');
+      }
+      _lastHookBeat = null;
+      _hookStallCount = 0;
+      return null;
+    }
+    final beat = native.hookWatchdogBeat;
+    final last = _lastHookBeat;
+    _lastHookBeat = beat;
+    if (last == null || beat != last) {
+      _hookStallCount = 0;
+      return null;
+    }
+    _hookStallCount++;
+    if (_hookStallCount >= _hookStallLimit) {
+      return 'watchdog_stalled(beat=$beat,scans=$_hookStallCount)';
+    }
+    return null;
+  }
+
   /// بيشغّل كل الفحوصات بالترتيب (قوية ثم ضعيفة) ويرجّع أول اكتشاف، أو null.
   /// كل فحص بيتنفّذ بس لو مفعّل أو تقاريره شغّالة (SecurityConfig.runs).
   Future<_Detection?> _scan({String? operation}) async {
@@ -564,6 +603,16 @@ class SecurityMonitor {
     if (nativeSummary != _lastNativeSummary) {
       _lastNativeSummary = nativeSummary;
       SecurityLog.write('native', nativeSummary);
+    }
+
+    // 🔒 [تقوية فحص الـ hooks] بلّغ native بوضع api_hook (حجب/مراقبة) عند أول
+    // فحص وعند أي تغيير من لوحة التحكم، عشان بوابة السر ما تمنعش في المراقبة.
+    if (native != null) {
+      final hookEnforced = cfg.enforce('api_hook');
+      if (_hookEnforcedSent != hookEnforced) {
+        _hookEnforcedSent = hookEnforced;
+        unawaited(NativeSecurity.setHookEnforced(hookEnforced));
+      }
     }
 
     // 🔒 [تحسين الدقة] لازم يتنفّذ في كل فحص (حتى لو فحص تاني رجّع بدري) عشان
@@ -713,12 +762,29 @@ class SecurityMonitor {
       }
     }
 
-    // 🔒 [المرحلة 2 - ٢] hook على دوال الأمان.
-    if (native != null && native.hookSignal.isNotEmpty && cfg.runs('api_hook')) {
-      final d = _gate(_Detection(
-          SecurityBlockReason.apiHook, 'api_hook', native.hookSignal,
-          strong: true, checkId: 'api_hook'));
-      if (d != null) return d;
+    // 🔒 [المرحلة 2 - ٢ + تقوية] hook على دوال الأمان. ثلاث مصادر بنفس الحجب
+    // (نفس checkId = api_hook، فقفله من اللوحة بيقفلهم كلهم):
+    //  1) hookSignal  : لقطة لحظية من الفحص الدوري (زي الأول).
+    //  2) hookLatched : المراقب المستمر لقط hook (حتى لو اتشال بعدها بمللي ثواني).
+    //  3) نبض المراقب واقف: thread المراقبة اتعمله suspend/kill (تعمية الفحص).
+    // أي واحد منهم لوحده كفاية (إشارة قوية، من غير انتظار إشارات تانية).
+    final watchdogStall = _trackHookWatchdog(native);
+    if (native != null && cfg.runs('api_hook')) {
+      String? hookDetail;
+      if (native.hookSignal.isNotEmpty) {
+        hookDetail = native.hookSignal;
+      } else if (native.hookLatched.isNotEmpty) {
+        hookDetail =
+            'latched:${native.hookLatched}(hits=${native.hookLatchedHits})';
+      } else if (watchdogStall != null) {
+        hookDetail = watchdogStall;
+      }
+      if (hookDetail != null) {
+        final d = _gate(_Detection(
+            SecurityBlockReason.apiHook, 'api_hook', hookDetail,
+            strong: true, checkId: 'api_hook'));
+        if (d != null) return d;
+      }
     }
 
     // 🔒 [توسعة فحص الـ hooks] دوال عرضة لـ hooks شرعية (AV/EDR): تسجيل فقط،
