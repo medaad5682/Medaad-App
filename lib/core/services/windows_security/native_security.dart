@@ -61,6 +61,8 @@ class NativeCheckResult {
     this.dllNotifyUntrustedPath = '',
     this.dllNotifyUntrustedCount = 0,
     this.dllNotifyTotalCount = 0,
+    this.dllGroupHit = '',
+    this.mappedLatchedThread = '',
     this.dllNotifyActive = false,
     this.parentProcessName = '',
     this.parentProcessPath = '',
@@ -176,6 +178,16 @@ class NativeCheckResult {
   /// false = الـAPI مش متاحة (ويندوز قديم جدًا) أو التسجيل فشل: fail-open.
   final bool dllNotifyActive;
 
+  /// 🔒 بصمة مجموعة DLLs: 3 من (lz32 / cabinet / wininet / winhttp) اتحمّلوا خلال
+  /// ثانية واحدة (latched). مؤيّد ضعيف بس (فئة env)، **مش حاجب لوحده أبدًا**.
+  /// فاضي = الشرط ما اتحققش. الصيغة: `lz32+cabinet+wininet`.
+  final String dllGroupHit;
+
+  /// 🔒 أول thread بدايته في MEM_MAPPED *تنفيذية* ومؤكَّد بـ latch منفصل في native
+  /// (`thread:<hex>:mapped`) أو فاضي. حقل مستقل عن [foreignThreadSignal] عمدًا:
+  /// بيتعدّ كفئة threads (مؤيّد) حسب [SecurityPolicy.mappedLatchedThreadEnforced].
+  final String mappedLatchedThread;
+
   /// 🔒 [تطوير ٢] العملية الأب — إشارة **مؤيّدة بس**، عمدًا بلا حجب مستقل بيها.
   final String parentProcessName;
   final String parentProcessPath;
@@ -267,6 +279,8 @@ class NativeCheckResult {
       'dllNotify=${dllNotifyActive ? '' : 'inactive:'}'
       '${dllNotifyUntrustedName.isEmpty ? '-' : dllNotifyUntrustedName}'
       '(total=$dllNotifyTotalCount,untrusted=$dllNotifyUntrustedCount) '
+      'dllGroup=${dllGroupHit.isEmpty ? '-' : dllGroupHit} '
+      'mappedLatch=${mappedLatchedThread.isEmpty ? '-' : mappedLatchedThread} '
       'parent=${parentProcessUnknown ? '?' : (parentProcessName.isEmpty ? '-' : parentProcessName)}'
       '${parentProcessSuspicious ? '!' : ''}'
       '${parentProcessNotAllowed ? '#notallowed' : ''} '
@@ -439,6 +453,8 @@ class NativeSecurity {
         dllNotifyUntrustedPath: _str(raw['dllNotifyUntrustedPath']),
         dllNotifyUntrustedCount: _int(raw['dllNotifyUntrustedCount']),
         dllNotifyTotalCount: _int(raw['dllNotifyTotalCount']),
+        dllGroupHit: _str(raw['dllGroupHit']),
+        mappedLatchedThread: _str(raw['mappedLatchedThread']),
         dllNotifyActive: raw['dllNotifyActive'] == true,
         parentProcessName: _str(raw['parentProcessName']),
         parentProcessPath: _str(raw['parentProcessPath']),

@@ -620,10 +620,17 @@ class SecurityMonitor {
 
     SecurityReporter.report(detection.event,
         detail: detection.detail, checkId: detection.checkId);
+    // 🔒 [تسريع الـ thread] مسار «thread بدايته private ومؤكَّد» المنفرد (detail بيبدأ
+    // بـ `private_start_thread`) بقى فوري هو كمان بدل التأخير العشوائي 3–15 ثانية.
+    // المسار المدعوم بإشارة تانية detail بتاعه بيبدأ بـ `thread:` فمش داخل هنا، فباقي
+    // الحالات الأضعف لسه بتتأخر. مفتاح الإيقاف: foreign_thread من اللوحة (أو
+    // SecurityPolicy.privateStartThreadStandaloneBlock = false).
     final immediateNow = immediate ||
         (SecurityPolicy.immediateBlockNearZeroFp &&
             detection.strong &&
-            _immediateReasons.contains(detection.reason));
+            (_immediateReasons.contains(detection.reason) ||
+                (detection.detail?.startsWith('private_start_thread') ??
+                    false)));
     if (immediateNow) {
       if (!immediate) {
         SecurityLog.write('scan',
@@ -1350,6 +1357,17 @@ class SecurityMonitor {
         (ft.kind == 'private' || ft.kind == 'mapped')) {
       add('threads', ft.signal);
     }
+    // 🔒 threads: latch الـ MEM_MAPPED التنفيذية (شبكة أمان، حقل native مستقل، مؤيّد
+    // مش حاجب لوحده). في الحجب الفعلي بس لو SecurityPolicy.mappedLatchedThreadEnforced
+    // = true (الافتراضي)؛ في dry-run بتظهر دايمًا (would_block).
+    if (n.mappedLatchedThread.isNotEmpty &&
+        (dry
+            ? cfg.runs('foreign_thread')
+            : (SecurityPolicy.mappedLatchedThreadEnforced &&
+                cfg.enforce('foreign_thread'))) &&
+        !(out['threads']?.contains(n.mappedLatchedThread) ?? false)) {
+      add('threads', n.mappedLatchedThread);
+    }
 
     // تعديل كود
     if (on('export_hooks') && n.exportHooks.isNotEmpty) {
@@ -1373,6 +1391,13 @@ class SecurityMonitor {
     }
     if (n.parentProcessNotAllowed && on('parent_process')) {
       add('env', 'parent:${n.parentProcessName}');
+    }
+    // 🔒 بصمة مجموعة DLLs (3 من lz32/cabinet/wininet/winhttp خلال ثانية): فئة env،
+    // مؤيّد ضعيف جدًا (لازم فئة مستقلة تانية، مش بتحجب لوحدها أبدًا).
+    if (SecurityPolicy.dllGroupCorroborates &&
+        n.dllGroupHit.isNotEmpty &&
+        on('dll_notify')) {
+      add('env', 'dll_group=${n.dllGroupHit}');
     }
     // 🔒 حاملو handles بصلاحيات حقن (بنيوي، مش بالأسماء): فئة env (مؤيّد).
     if (on('handle_holders') && n.handleHolders > 0) {
@@ -1460,6 +1485,22 @@ class SecurityMonitor {
     if (n.handleHolders > 0) {
       rep('handle_holders', 'handle_holders',
           '${n.handleHolders} ${n.handleHoldersFirst} | ${n.handleHoldersInfo}');
+    }
+    // 🔒 الإشارتين الجداد: بيتبلّغوا دايمًا (لقياس الـ baseline على أجهزة الطلبة)،
+    // و enforced بيعكس السياسة الفعلية مش مجرد مفتاح اللوحة.
+    if (n.mappedLatchedThread.isNotEmpty && cfg.runs('foreign_thread')) {
+      SecurityReporter.report('mapped_latched_thread',
+          detail: n.mappedLatchedThread,
+          enforced: SecurityPolicy.mappedLatchedThreadEnforced &&
+              cfg.enforce('foreign_thread'),
+          checkId: 'foreign_thread');
+    }
+    if (n.dllGroupHit.isNotEmpty && cfg.runs('dll_notify')) {
+      SecurityReporter.report('dll_group',
+          detail: n.dllGroupHit,
+          enforced: SecurityPolicy.dllGroupCorroborates &&
+              cfg.enforce('dll_notify'),
+          checkId: 'dll_notify');
     }
     if (n.fridaThreadNames > 0 || n.fridaPipes > 0) {
       rep('structural_names', 'structural_names',

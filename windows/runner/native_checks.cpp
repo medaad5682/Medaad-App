@@ -1353,6 +1353,21 @@ std::wstring g_dll_notify_untrusted_path;
 int g_dll_notify_untrusted_count = 0;
 int g_dll_notify_total_count = 0;
 
+// 🔒 [بصمة مجموعة DLLs - مؤيّد ضعيف بس، مش حاجب لوحده] بصمة Frida الأصلي مع الـ attach:
+// LZ32 + Cabinet + WININET + WINHTTP بيتحمّلوا مع بعض، والتطبيق نفسه مش بيستخدمهم
+// (مش ظاهرين في أي فحص baseline). الشرط: 3 من الأربعة اتحمّلوا بالـ loader خلال
+// kDllGroupWindowMs (أول تحميل لكل واحدة). لما يتحقق بيتقفل (latched) لحد نهاية
+// العملية. ⚠️ بتتغير بين إصدارات Frida، وبعض مكونات ويندوز/AV ممكن تحمّل WININET/
+// WINHTTP شرعيًا، فـ Dart بيعتبرها مؤيّد في فئة env بس (محتاجة فئة تانية مستقلة).
+// كل الحالة دي بتتلمس جوّه g_dll_notify_lock (نفس قفلنا فوق، مفيش I/O ولا قفل تاني).
+constexpr int kDllGroupSize = 4;
+constexpr ULONGLONG kDllGroupWindowMs = 1000;
+constexpr int kDllGroupMinHits = 3;
+const wchar_t* const kDllGroupNames[kDllGroupSize] = {
+    L"lz32.dll", L"cabinet.dll", L"wininet.dll", L"winhttp.dll"};
+ULONGLONG g_dll_group_tick[kDllGroupSize] = {0, 0, 0, 0};  // أول تحميل لكل واحدة
+std::string g_dll_group_hit;  // "lz32+cabinet+wininet" بعد ما الشرط يتحقق (latched)
+
 // 🔒 [بند 5 - حدود الآلية، مش عيب] الكولباك ده بيتنادى *بس* لما Windows loader نفسه
 // (LdrLoadDll، عن طريق LoadLibrary/LoadLibraryEx أو الـ import table) يحمّل
 // موديول. الـ manual mapping (حقن Frida الافتراضي على ويندوز: بيحجز الذاكرة بنفسه،
@@ -1386,6 +1401,39 @@ VOID NTAPI DllNotifyCallback(ULONG reason,
   // vector جوّه loader lock) — دلوقتي القراءة والكتابة تحت نفس القفل.
   ::EnterCriticalSection(&g_dll_notify_lock);
   ++g_dll_notify_total_count;
+
+  // 🔒 [بصمة مجموعة DLLs] مقارنة اسم + GetTickCount64 بس (آمن جوّه loader lock: مفيش
+  // تحميل موديولات ولا I/O). بنسجّل أول تحميل لكل DLL من الأربعة، ولما 3 منهم يبقوا
+  // جوّه نافذة kDllGroupWindowMs من اللحظة دي بنقفل الإشارة (latched). بنقيّمها في
+  // لحظة تحميل أي واحدة من الأربعة بس، فباقي التحميلات مبتكلّفش حاجة.
+  if (g_dll_group_hit.empty()) {
+    for (int i = 0; i < kDllGroupSize; ++i) {
+      if (lname != kDllGroupNames[i]) continue;
+      const ULONGLONG gnow = ::GetTickCount64();
+      if (g_dll_group_tick[i] == 0) g_dll_group_tick[i] = gnow;
+      int hits = 0;
+      for (int j = 0; j < kDllGroupSize; ++j) {
+        if (g_dll_group_tick[j] != 0 && gnow - g_dll_group_tick[j] <= kDllGroupWindowMs) {
+          ++hits;
+        }
+      }
+      if (hits >= kDllGroupMinHits) {
+        std::string hit;
+        for (int j = 0; j < kDllGroupSize; ++j) {
+          if (g_dll_group_tick[j] == 0 || gnow - g_dll_group_tick[j] > kDllGroupWindowMs) {
+            continue;
+          }
+          std::string n = Narrow(kDllGroupNames[j]);
+          if (n.size() > 4) n.resize(n.size() - 4);  // بدون ".dll"
+          if (!hit.empty()) hit += "+";
+          hit += n;
+        }
+        g_dll_group_hit = hit;
+      }
+      break;
+    }
+  }
+
   bool trusted = false;
   if (IsInTrustedWindowsDir(lpath, ctx->win_dir)) {
     trusted = true;
@@ -1473,6 +1521,7 @@ void SnapshotDllNotify(NativeCheckResult* r) {
   r->dll_notify_untrusted_path = Narrow(g_dll_notify_untrusted_path);
   r->dll_notify_untrusted_count = g_dll_notify_untrusted_count;
   r->dll_notify_total_count = g_dll_notify_total_count;
+  r->dll_group_hit = g_dll_group_hit;
   ::LeaveCriticalSection(&g_dll_notify_lock);
 }
 
@@ -1878,13 +1927,40 @@ UINT_PTR g_ftl_pending = 0;
 ULONGLONG g_ftl_pending_tick = 0;
 UINT_PTR g_ftl_confirmed = 0;
 
+// 🔒 [شبكة أمان - threads في ذاكرة MAPPED تنفيذية] latch *منفصل* تمامًا عن latch الـ
+// private فوق. Frida بتبدأ 5 threads (gmain / gdbus / gum-js-loop ...) من نفس العنوان
+// جوّه منطقة MEM_MAPPED تنفيذية (~27MB) وبتفضل حيّة طول الجلسة. بنعمل لها latch لوحدها
+// ومش بنخلطها مع الـ private عشان ما ترثش الحجب المنفرد: Dart بيستقبلها في حقل مستقل
+// (mapped_latched_thread) ومؤيّد بس (مش حاجب لوحده)، والتحكم فيه من
+// SecurityPolicy.mappedLatchedThreadEnforced (⚠️ لسه ما اتجرّب على أجهزة فيها WARP/AV).
+UINT_PTR g_ftl_m_pending = 0;
+ULONGLONG g_ftl_m_pending_tick = 0;
+UINT_PTR g_ftl_m_confirmed = 0;
+
+// 🔒 [تسريع تأكيد حاملي الـ handles] المتغيّرين دول كانوا معرَّفين تحت (جنب باقي حالة
+// فحص الـ handles). اتنقلوا هنا عشان DoPollForeignThreadLatch تقدر تصفّر
+// g_hh_next_tick أول ما الـ thread يتثبّت فتتاخد لقطة handles فورًا بدل ما تستنى
+// الفاصل (7 ثواني + حتى 6 عشوائية). g_hh_mu هو نفس القفل اللي بيحمي باقي حالة الفحص.
+std::mutex g_hh_mu;
+ULONGLONG g_hh_next_tick = 0;
+
+void RequestImmediateHandleHolderSnapshot() {
+  std::lock_guard<std::mutex> lk(g_hh_mu);
+  g_hh_next_tick = 0;
+}
+
 bool IsExecProtectFlag(DWORD p) {
   return (p & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
                PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
 // أول thread (غير الحالي) بدايته في MEM_PRIVATE ومعمول commit، أو 0.
-UINT_PTR FindPrivateStartThread() {
+// [mapped_exec_start] (اختياري): بيتملي بأول thread بدايته في MEM_MAPPED *تنفيذية*
+// (ومعمول commit)، أو 0. بتتحسب في نفس لقطة الـ threads (من غير لقطة تانية).
+// الـ private هو القيمة المرجَّعة (الأولوية له). بنكمّل اللفة بعد ما نلاقيه لحد ما نلاقي
+// mapped كمان (لو مطلوب)، وبنقف بدري لو مش مطلوب أو اتلقى خلاص.
+UINT_PTR FindPrivateStartThread(UINT_PTR* mapped_exec_start = nullptr) {
+  if (mapped_exec_start) *mapped_exec_start = 0;
   const auto qit = GetNtQit();
   if (!qit) return 0;
   HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -1908,9 +1984,18 @@ UINT_PTR FindPrivateStartThread() {
       if (st != 0 || !start) continue;
       MEMORY_BASIC_INFORMATION mbi;
       if (::VirtualQuery(start, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
-      if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE) {
-        found = reinterpret_cast<UINT_PTR>(start);
-        break;
+      if (mbi.State != MEM_COMMIT) continue;
+      if (mbi.Type == MEM_PRIVATE) {
+        if (found == 0) found = reinterpret_cast<UINT_PTR>(start);
+        // نكمّل لحد ما نلاقي mapped كمان (لو مطلوب) عشان لفة فيها private ما تبوّظش
+        // تتبّع الـ mapped (كان هيبان "مفيش thread حي" غلط ويتأكّد من الذاكرة بس).
+        if (!mapped_exec_start || *mapped_exec_start != 0) break;
+        continue;
+      }
+      // 🔒 MEM_MAPPED تنفيذية (مش image): أول واحد بس، والـ private يغلبه.
+      if (mapped_exec_start && *mapped_exec_start == 0 &&
+          mbi.Type == MEM_MAPPED && IsExecProtectFlag(mbi.Protect)) {
+        *mapped_exec_start = reinterpret_cast<UINT_PTR>(start);
       }
     } while (::Thread32Next(snap, &te));
   }
@@ -1918,35 +2003,69 @@ UINT_PTR FindPrivateStartThread() {
   return found;
 }
 
-void DoPollForeignThreadLatch() {
-  const UINT_PTR live = FindPrivateStartThread();
-  const ULONGLONG now = ::GetTickCount64();
-  std::lock_guard<std::mutex> lk(g_ftl_mu);
-  if (g_ftl_confirmed != 0) return;
+// خطوة latch واحدة (نفس المنطق القديم بالظبط، متعمَّم على نوع الذاكرة [mem_type]):
+// بترجّع true لو التثبيت حصل في الخطوة دي بالذات (لأول مرة). لازم g_ftl_mu مقفول.
+bool FtlStep(UINT_PTR live, ULONGLONG now, DWORD mem_type, UINT_PTR* pending,
+             ULONGLONG* pending_tick, UINT_PTR* confirmed) {
+  if (*confirmed != 0) return false;
   if (live != 0) {
-    if (g_ftl_pending == live) {
-      if (now - g_ftl_pending_tick >= kFtlConfirmMinGapMs) g_ftl_confirmed = live;
+    if (*pending == live) {
+      if (now - *pending_tick >= kFtlConfirmMinGapMs) {
+        *confirmed = live;
+        return true;
+      }
     } else {
-      g_ftl_pending = live;
-      g_ftl_pending_tick = now;
+      *pending = live;
+      *pending_tick = now;
     }
-    return;
+    return false;
   }
   // مفيش thread حي دلوقتي: لو كان فيه pending، نشوف الكود لسه موجود ولا لأ.
-  if (g_ftl_pending == 0 || now - g_ftl_pending_tick < kFtlConfirmMinGapMs) return;
+  if (*pending == 0 || now - *pending_tick < kFtlConfirmMinGapMs) return false;
+  bool newly = false;
   MEMORY_BASIC_INFORMATION mbi;
-  if (::VirtualQuery(reinterpret_cast<LPCVOID>(g_ftl_pending), &mbi,
-                     sizeof(mbi)) == sizeof(mbi) &&
-      mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE &&
+  if (::VirtualQuery(reinterpret_cast<LPCVOID>(*pending), &mbi, sizeof(mbi)) ==
+          sizeof(mbi) &&
+      mbi.State == MEM_COMMIT && mbi.Type == mem_type &&
       IsExecProtectFlag(mbi.Protect)) {
-    g_ftl_confirmed = g_ftl_pending;
+    *confirmed = *pending;
+    newly = true;
   }
-  g_ftl_pending = 0;
+  *pending = 0;
+  return newly;
+}
+
+void DoPollForeignThreadLatch() {
+  UINT_PTR live_mapped = 0;
+  const UINT_PTR live = FindPrivateStartThread(&live_mapped);
+  const ULONGLONG now = ::GetTickCount64();
+  bool newly_confirmed = false;
+  {
+    std::lock_guard<std::mutex> lk(g_ftl_mu);
+    if (FtlStep(live, now, MEM_PRIVATE, &g_ftl_pending, &g_ftl_pending_tick,
+                &g_ftl_confirmed)) {
+      newly_confirmed = true;
+    }
+    if (FtlStep(live_mapped, now, MEM_MAPPED, &g_ftl_m_pending,
+                &g_ftl_m_pending_tick, &g_ftl_m_confirmed)) {
+      newly_confirmed = true;
+    }
+  }
+  // 🔒 [تسريع] أول ما thread يتثبّت (private أو mapped) نطلب لقطة handles فورية.
+  // خارج g_ftl_mu عمدًا (مفيش قفلين متداخلين → مفيش احتمال deadlock).
+  // التأكيد بيحتاج نفس العملية في لقطتين، واللقطة الأولى بتكون اتاخدت أصلًا في أول
+  // فحص بعد الـ attach، فاللقطة دي هي التانية وبتأكّد في أول دورة للمراقب.
+  if (newly_confirmed) RequestImmediateHandleHolderSnapshot();
 }
 
 UINT_PTR LatchedForeignThreadAddr() {
   std::lock_guard<std::mutex> lk(g_ftl_mu);
   return g_ftl_confirmed;
+}
+
+UINT_PTR LatchedMappedForeignThreadAddr() {
+  std::lock_guard<std::mutex> lk(g_ftl_mu);
+  return g_ftl_m_confirmed;
 }
 
 // ---------------------------------------------------------------------------
@@ -2007,10 +2126,9 @@ struct HhHolder {
   std::string name;  // اسم الملف فقط (lowercase)
 };
 
-std::mutex g_hh_mu;
+// (g_hh_mu و g_hh_next_tick معرَّفين فوق، قبل DoPollForeignThreadLatch.)
 std::vector<std::wstring> g_hh_trusted;
 bool g_hh_have_markers = false;
-ULONGLONG g_hh_next_tick = 0;
 std::set<DWORD> g_hh_prev;
 int g_hh_confirmed = 0;
 std::string g_hh_first;
@@ -2830,6 +2948,18 @@ NativeCheckResult RunNativeChecks(
         r.foreign_thread_latched = true;
       }
       r.foreign_thread_diag += std::string(" latch=") + (lb + 7);
+    }
+
+    // 🔒 [شبكة أمان] latch الـ threads اللي بدايتها في MEM_MAPPED تنفيذية. حقل مستقل
+    // (مش بيكتب فوق foreign_thread_signal) عشان ما يرثش الحجب المنفرد بتاع private
+    // ولا يغيّر مسار التأكيد الحالي. Dart بيعامله مؤيّد (فئة threads) مش حاجب لوحده.
+    const UINT_PTR latched_mapped = LatchedMappedForeignThreadAddr();
+    if (latched_mapped != 0) {
+      char mb[40];
+      std::snprintf(mb, sizeof(mb), "thread:%llx:mapped",
+                    static_cast<unsigned long long>(latched_mapped));
+      r.mapped_latched_thread = mb;
+      r.foreign_thread_diag += std::string(" mlatch=") + (mb + 7);
     }
   }
 

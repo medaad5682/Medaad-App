@@ -408,6 +408,12 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
                   static_cast<int32_t>(r.dll_notify_total_count));
           map[flutter::EncodableValue("dllNotifyActive")] =
               flutter::EncodableValue(r.dll_notify_active);
+          // 🔒 بصمة مجموعة DLLs (مؤيّد ضعيف) + latch الـ threads في MAPPED تنفيذية
+          // (مراقبة فقط افتراضيًا). راجع native_checks.h.
+          map[flutter::EncodableValue("dllGroupHit")] =
+              flutter::EncodableValue(r.dll_group_hit);
+          map[flutter::EncodableValue("mappedLatchedThread")] =
+              flutter::EncodableValue(r.mapped_latched_thread);
           // 🔒 [تطوير ٢] العملية الأب — إشارة مؤيّدة بس (راجع التعليق في
           // native_checks.h وsecurity_monitor.dart).
           map[flutter::EncodableValue("parentProcessName")] =

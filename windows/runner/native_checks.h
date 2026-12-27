@@ -144,6 +144,17 @@ struct NativeCheckResult {
   int dll_notify_untrusted_count = 0;  // كام موديول untrusted من أول تشغيل التطبيق
   int dll_notify_total_count = 0;      // كل الموديولات (تشخيص/فحص صحة)
   bool dll_notify_active = false;  // false = API مش متاحة أو التسجيل فشل: fail-open
+  // 🔒 [بصمة مجموعة DLLs] مؤيّد ضعيف بس (فئة env في Dart)، **مش حاجب لوحده أبدًا**:
+  // لو 3 من 4 (lz32 / cabinet / wininet / winhttp) اتحمّلوا بالـ loader خلال ثانية
+  // واحدة (latched لحد نهاية العملية). دي بصمة Frida الأصلي مع الـ attach (والتطبيق
+  // نفسه مش بيستخدمها)، لكنها بتتغير بين إصدارات Frida، وبعض مكونات ويندوز/AV ممكن
+  // تحمّل WININET/WINHTTP شرعيًا. فاضي = ما اتحققش الشرط. الصيغة: "lz32+cabinet+wininet".
+  std::string dll_group_hit;
+
+  // 🔒 [شبكة أمان] أول thread بدايته في MEM_MAPPED *تنفيذية* (مش image) ومؤكَّد بـ latch
+  // منفصل (راجع g_ftl_m_* في native_checks.cpp). الصيغة "thread:<hex>:mapped" أو فاضي.
+  // حقل مستقل عن foreign_thread_signal عمدًا (مؤيّد في Dart، مش حاجب لوحده).
+  std::string mapped_latched_thread;
 
   // 🔒 [تطوير ٢] العملية الأب — إشارة **مؤيّدة بس**، عمدًا بلا حجب مستقل بيها
   // (راجع الشرح في security_monitor.dart: مساحة false positive حقيقية —

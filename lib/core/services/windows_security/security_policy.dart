@@ -31,7 +31,9 @@ class SecurityPolicy {
   /// [strongDelayMinSec]–[strongDelayMaxSec]. (التأخير ده كان مقصود لمنع المهاجم
   /// من ربط لحظة الحجب بالفحص — فالتنازل عنه هنا اختيار صريح لصالح السرعة.)
   /// كمان: api_hook (دوال kCritical) + الأب غير المسموح (allowlist) بقوا فوريين
-  /// بقرار صريح (راجع _immediateReasons). باقي القوية (RWX / DLL غير موثوق /
+  /// بقرار صريح (راجع _immediateReasons). كمان: thread بدايته private ومؤكَّد
+  /// (المسار المنفرد، detail بيبدأ بـ `private_start_thread`) بقى فوري، مربوط بـ
+  /// [privateStartThreadStandaloneBlock]. باقي القوية (RWX / DLL غير موثوق /
   /// VM ...) لسه بتتأخر.
   static const bool immediateBlockNearZeroFp = true;
 
@@ -78,11 +80,11 @@ class SecurityPolicy {
   /// أول فحص. مستقل عن [rwxGrowthThreshold] لأن Frida الحديث بيخصص ذاكرته
   /// W^X-compliant (يحجز RW، يكتب الكود، وبعدين يحوّلها RX) فبيعدّي من حساب RWX.
   ///
-  /// ⚠️ الرقم ده **placeholder** مش مقاس من استخدام حقيقي. التطبيق بيستخدم
+  /// ⚠️ الرقم ده (80، كان 40 وارتفع مبدئيًا) **placeholder** مش مقاس من استخدام حقيقي. التطبيق بيستخدم
   /// MediaKit/libmpv بتسريع هاردوير (وفتح PDF)، وده ممكن يخصص exec-private
   /// شرعي ويعدّي أي رقم متخمَّن. راجع سطور `xmem` (PEAK) في
   /// startup.log لمعايرتها من تشغيل عادي؛ الحجب بيتحكم فيه [execGrowthEnforced].
-  static const int execGrowthThreshold = 40;
+  static const int execGrowthThreshold = 80;
 
   /// 🔒 [بند 2] true (مفعّل افتراضيًا بقرارك) = نمو exec فوق [execGrowthThreshold]
   /// بيحجب حسب مفتاح code_injection. ⚠️ العتبة رقم مبدئي لسه ما اتعايرش من تشغيل
@@ -139,6 +141,25 @@ class SecurityPolicy {
   /// مدعِّمة مع الـthread الغريب. لوحده ما بيحجبش (العتبة الأصلية لسه 8)؛ بس مع
   /// thread من ذاكرة MEM_PRIVATE مؤكَّد بيتحوّل الاتنين لـ instrumentation_confirmed.
   static const int rwxCorroborationGrowth = 2;
+
+  /// 🔒 [شبكة أمان - threads في MEM_MAPPED تنفيذية] Frida بتبدأ 5 threads (gmain /
+  /// gdbus / gum-js-loop ...) من نفس العنوان جوّه منطقة MEM_MAPPED تنفيذية (~27MB)
+  /// وبتفضل حيّة طول الجلسة، و`FindPrivateStartThread` القديمة كانت بتشوف MEM_PRIVATE
+  /// بس. native دلوقتي بيعمل لها latch *منفصل* (NativeCheckResult.mappedLatchedThread)
+  /// ومش بيخلطها بالـ private، فمبترثش الحجب المنفرد.
+  /// true (مفعّل افتراضيًا بطلبك) = بتتعدّ كفئة threads (مؤيّد، مش حاجب لوحده أبدًا) مع
+  /// أي فئة مستقلة تانية (env / memory / code_mod) = instrumentation_confirmed. مفتاح
+  /// اللوحة: foreign_thread. false = مراقبة فقط: بتظهر في dry-run
+  /// (`WOULD BLOCK (report-only)`) وبتتبلّغ event=mapped_latched_thread بـ enforced=false.
+  /// ⚠️ لسه ما اتجرّبتش على أجهزة فيها WARP وAV/overlay (ممكن يحجزوا MAPPED تنفيذية).
+  /// لو ظهر false positive: حوّلها false، أو حوّل foreign_thread «مراقبة فقط» من اللوحة.
+  static const bool mappedLatchedThreadEnforced = true;
+
+  /// 🔒 [بصمة مجموعة DLLs] true = لو 3 من (lz32 / cabinet / wininet / winhttp) اتحمّلوا
+  /// خلال ثانية واحدة (native: NativeCheckResult.dllGroupHit) تتعدّ كإشارة في فئة env
+  /// (مؤيّد ضعيف: لازم فئة مستقلة تانية معاها، عمرها ما بتحجب لوحدها). false = تقرير
+  /// فقط. بتتغير بين إصدارات Frida، وبعض مكونات ويندوز/AV ممكن تحمّل WININET شرعيًا.
+  static const bool dllGroupCorroborates = true;
 
   /// 🔒 [٦] إعادة فحص سلامة الملفات (حجم/وقت + hash للمتغيّر) قبل العمليات دي.
   /// الحجب بيحصل بس لو الـ runner مبني بـ INTEGRITY_ENFORCE=1 (غير كده تقرير).
@@ -213,5 +234,7 @@ class SecurityPolicy {
       'minCategories=$minIndependentCategories '
       'dbgFlagsAlone=$debuggerFlagsStandaloneBlock '
       'parentNotAllowedAlone=$parentNotAllowedStandaloneBlock '
-      'privateStartAlone=$privateStartThreadStandaloneBlock';
+      'privateStartAlone=$privateStartThreadStandaloneBlock '
+      'mappedLatchEnforced=$mappedLatchedThreadEnforced '
+      'dllGroupCorroborates=$dllGroupCorroborates';
 }

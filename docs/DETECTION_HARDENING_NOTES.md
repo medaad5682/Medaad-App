@@ -28,6 +28,15 @@
 - `foreign_thread_blind` في التقارير = الفحص ما قدرش يفحص أي thread (`ftDiag=[BLIND:...]` أو `early:...`).
 - في اللوج: `foreignThread=thread:<hex>:private (latched)` و`ftDiag=[... latch=<hex>:private]` لما الـ latch يتفعّل.
 
+## تسريع الحجب + إشارات الـ threads الإضافية (تعديل ديسمبر)
+1. **حجب الـ thread المنفرد فوري:** في `_evaluateCore` شرط `immediateNow` بقى يشمل أي اكتشاف قوي detail بتاعه بيبدأ بـ `private_start_thread` (المسار المنفرد). المسار المدعوم بإشارة تانية detail بتاعه بيبدأ بـ `thread:` فمش متأثر. بدل التأخير العشوائي 3–15 ثانية بقى الحجب في نفس الفحص اللي اكتشفه. مفتاح الإيقاف: `foreign_thread` من اللوحة أو `privateStartThreadStandaloneBlock = false`.
+2. **لقطة handles فورية عند تثبيت الـ thread:** `DoPollForeignThreadLatch` بتصفّر `g_hh_next_tick` أول ما latch (private أو mapped) يتثبّت، فاللقطة التانية (اللي بتأكّد الحامل) بتتاخد في أول دورة للمراقب بدل ~15 ثانية. (اتنقل تعريف `g_hh_mu`/`g_hh_next_tick` فوق الـ latch، والتصفير بيتم بعد فك `g_ftl_mu` عشان مفيش قفلين متداخلين.)
+3. **latch للـ threads في MEM_MAPPED تنفيذية:** `FindPrivateStartThread` بتدوّر كمان على thread بدايته MEM_MAPPED + تنفيذي (نفس لقطة الـ threads، من غير لقطة زيادة). ليها latch منفصل (`g_ftl_m_*`) وحقل مستقل `mappedLatchedThread` لـ Dart، فمبترثش الحجب المنفرد. **مفعّل افتراضيًا** (`SecurityPolicy.mappedLatchedThreadEnforced = true`) كمؤيّد في فئة threads: مش بيحجب لوحده، لازم فئة مستقلة تانية معاه. لو ظهر false positive على أجهزة فيها WARP وAV/overlay حوّله `false` (يرجع مراقبة فقط: dry-run `WOULD BLOCK (report-only)` + `event=mapped_latched_thread (enforced=false)`) أو حوّل مفتاح `foreign_thread` «مراقبة فقط» من اللوحة.
+4. **بصمة مجموعة DLLs (مؤيّد ضعيف):** `DllNotifyCallback` بيسجّل أول تحميل لـ lz32/cabinet/wininet/winhttp، ولو 3 منهم خلال ثانية بيتقفل `dllGroupHit`. في Dart بتدخل فئة `env` (`SecurityPolicy.dllGroupCorroborates`) ومش بتحجب لوحدها أبدًا. بتتبلّغ `event=dll_group`. ⚠️ بصمة Frida الأصلي بتتغير بين الإصدارات، وبعض مكونات ويندوز/AV ممكن تحمّل WININET شرعيًا: راقب `dll_group` على أجهزة الطلبة قبل ما تعتمد عليها.
+5. **نمو RWX:** مفيش تغيير (`rwxCorroborationGrowth = 2` شغّال كمؤيّد). المطلوب بس قياس القيم على أجهزة الطلبة (libmpv وWARP ممكن يحجزوا RWX شرعيًا).
+
+في اللوج: `ftDiag=[... mlatch=<hex>:mapped]` و`mappedLatch=thread:<hex>:mapped` و`dllGroup=lz32+cabinet+wininet`.
+
 ## فحص حاملي الـ handles (`handle_holders`)
 - بيدوّر على عمليات *برّه* عمليتنا ماسكة handle علينا بصلاحيات حقن (`PROCESS_CREATE_THREAD` أو `VM_OPERATION`+`VM_WRITE`). أدوات الحقن لازم تفتحه وبتفضل ماسكاه طول الجلسة، فمش معتمد على أي اسم.
 - بيشتغل في thread المراقبة كل ~7–13 ثانية. اللقطة: `NtQuerySystemInformation(SystemExtendedHandleInformation)`. لو عنوان الكائن مخفي (ويندوز الأحدث لغير الأدمن) بيرجع لـ `DuplicateHandle` + `GetProcessId` بسقف 600 محاولة و250ms.
