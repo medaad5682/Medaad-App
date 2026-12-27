@@ -63,6 +63,26 @@ class NativeCheckResult {
     this.parentProcessSuspicious = false,
     this.parentProcessUnknown = false,
     this.parentProcessNotAllowed = false,
+    this.foreignThreadDiag = '',
+    this.buildId = '',
+    this.selftest = '',
+    this.structuralActive = false,
+    this.structuralBeat = 0,
+    this.nonImageExecAllocs = 0,
+    this.nonImageExecKb = 0,
+    this.mappedExecAllocs = 0,
+    this.mappedExecKb = 0,
+    this.peNonImageExec = 0,
+    this.peNonImageFirst = '',
+    this.fridaThreadNames = 0,
+    this.fridaThreadNamesFirst = '',
+    this.fridaPipes = 0,
+    this.exportHooks = '',
+    this.exportHooksCount = 0,
+    this.exportHooksInfo = 0,
+    this.textMismatch = '',
+    this.textMismatchCount = 0,
+    this.structuralDiag = '',
   });
 
   final bool debugger;
@@ -159,6 +179,48 @@ class NativeCheckResult {
   /// بتعدّي من explorer.exe). unknown عمره ما بيبقى not-allowed (fail-open).
   final bool parentProcessNotAllowed;
 
+  /// 🔒 [المرحلة ٠ - تشخيص] عدّادات فحص الـ foreign thread (أو `early:<reason>`)،
+  /// معرّف البناء، ونتيجة الـ positive control (`armed ft=PASS pe=PASS` في بناء
+  /// DETECTION_SELFTEST بس، فاضي غير كده).
+  final String foreignThreadDiag;
+  final String buildId;
+  final String selftest;
+
+  /// 🔒 [المرحلة ١ - فحوصات بنيوية] (structural_checks.cpp في الـ runner).
+  /// false = thread المراقبة ما اشتغلش. [structuralBeat] ثابت = المراقب اتوقّف.
+  final bool structuralActive;
+  final int structuralBeat;
+
+  /// ذاكرة تنفيذية غير مربوطة بملف (MEM_PRIVATE + MEM_MAPPED): آخر قيمة.
+  final int nonImageExecAllocs;
+  final int nonImageExecKb;
+
+  /// MEM_MAPPED التنفيذية بس (peak). في بيانات الفحص: baseline = 0، Frida = 3
+  /// allocations (~34MB). الأقوى بنيويًا لأن الأجهزة العادية نادرًا بيبقى فيها.
+  final int mappedExecAllocs;
+  final int mappedExecKb;
+
+  /// allocations غير image فيها PE header + صفحات تنفيذية (كود محمّل يدويًا): peak.
+  final int peNonImageExec;
+  final String peNonImageFirst;
+
+  /// مؤيّدين بس (أسماء): threads باسم gum-js-loop/gmain/gdbus/pool-*، pipes frida-*.
+  final int fridaThreadNames;
+  final String fridaThreadNamesFirst;
+  final int fridaPipes;
+
+  /// exports في ntdll/kernelbase/kernel32/user32/win32u متعدّلة بقفزة لذاكرة مش
+  /// image (latched). [exportHooksInfo] = تعديلات تانية (AV/EDR): تشخيص بس.
+  final String exportHooks;
+  final int exportHooksCount;
+  final int exportHooksInfo;
+
+  /// صفحات تنفيذية في موديولات مجلد التطبيق مختلفة عن الملف على القرص (latched بعد
+  /// تأكيد في pass مرتين). بيغطّي كود الفاحص نفسه كمان (الـ exe).
+  final String textMismatch;
+  final int textMismatchCount;
+  final String structuralDiag;
+
   /// 🔒 [تحسين الدقة] النوع المستخرج من الإشارة (`thread:<hex>:<kind>`):
   /// `private` (MEM_PRIVATE ← توقيع manual mapping) / `image` / `mapped` /
   /// `unknown`. فاضي لو مفيش إشارة. صيغة قديمة من غير kind = `unknown`.
@@ -194,7 +256,17 @@ class NativeCheckResult {
       '(total=$dllNotifyTotalCount,untrusted=$dllNotifyUntrustedCount) '
       'parent=${parentProcessUnknown ? '?' : (parentProcessName.isEmpty ? '-' : parentProcessName)}'
       '${parentProcessSuspicious ? '!' : ''}'
-      '${parentProcessNotAllowed ? '#notallowed' : ''}';
+      '${parentProcessNotAllowed ? '#notallowed' : ''} '
+      'ftDiag=[${foreignThreadDiag.isEmpty ? '-' : foreignThreadDiag}] '
+      'struct=${structuralActive ? 'on' : 'OFF'} '
+      'nonImgExec=$nonImageExecAllocs(${nonImageExecKb}KB) '
+      'mappedExec=$mappedExecAllocs(${mappedExecKb}KB) '
+      'peNonImg=$peNonImageExec${peNonImageFirst.isEmpty ? '' : '($peNonImageFirst)'} '
+      'names=$fridaThreadNames pipes=$fridaPipes '
+      'exportHooks=${exportHooks.isEmpty ? '-' : exportHooks}(info=$exportHooksInfo) '
+      'textMismatch=${textMismatch.isEmpty ? '-' : textMismatch} '
+      'build=${buildId.isEmpty ? '-' : buildId}'
+      '${selftest.isEmpty ? '' : ' selftest=$selftest'}';
 }
 
 /// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
@@ -354,6 +426,26 @@ class NativeSecurity {
         parentProcessSuspicious: raw['parentProcessSuspicious'] == true,
         parentProcessUnknown: raw['parentProcessUnknown'] == true,
         parentProcessNotAllowed: raw['parentProcessNotAllowed'] == true,
+        foreignThreadDiag: _str(raw['foreignThreadDiag']),
+        buildId: _str(raw['buildId']),
+        selftest: _str(raw['selftest']),
+        structuralActive: raw['structuralActive'] == true,
+        structuralBeat: _int(raw['structuralBeat']),
+        nonImageExecAllocs: _int(raw['nonImageExecAllocs']),
+        nonImageExecKb: _int(raw['nonImageExecKb']),
+        mappedExecAllocs: _int(raw['mappedExecAllocs']),
+        mappedExecKb: _int(raw['mappedExecKb']),
+        peNonImageExec: _int(raw['peNonImageExec']),
+        peNonImageFirst: _str(raw['peNonImageFirst']),
+        fridaThreadNames: _int(raw['fridaThreadNames']),
+        fridaThreadNamesFirst: _str(raw['fridaThreadNamesFirst']),
+        fridaPipes: _int(raw['fridaPipes']),
+        exportHooks: _str(raw['exportHooks']),
+        exportHooksCount: _int(raw['exportHooksCount']),
+        exportHooksInfo: _int(raw['exportHooksInfo']),
+        textMismatch: _str(raw['textMismatch']),
+        textMismatchCount: _int(raw['textMismatchCount']),
+        structuralDiag: _str(raw['structuralDiag']),
       );
     } catch (_) {
       return null;

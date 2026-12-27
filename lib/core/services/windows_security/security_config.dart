@@ -92,6 +92,22 @@ class SecurityConfig {
     // (الأب خلص/مقدرناش نوصله) عمره ما بيدخل هنا أصلًا — الشرط على suspicious
     // بس، فالطالب العادي (فاتح من الـexe الطبيعي) مش متأثر خالص.
     'parent_process': (true, true),
+    // 🔒 [الفحوصات البنيوية - خطة الحماية] كل فحص جديد بيبدأ «مراقبة فقط» (مفعّل ✗ +
+    // تقارير ✓) أسبوع على الأقل قبل الحجب، وقيس الـbaseline على أجهزة فيها
+    // antivirus وقارئات شاشة وHyper-V وRDP (أكتر مصادر الضوضاء). الإشارة بتدخل في
+    // تجميع الفئات (SecurityPolicy.minIndependentCategories) بس لو فحصها «مفعّل».
+    // ⚠️ الـids دي لازم تتضاف في lib/content/windowsSecurityConfigHelper.js في الباك
+    // إند بنفس الأسماء (لو مش موجودة هناك الافتراضي اللي هنا هو اللي بيشتغل).
+    //  structural_memory   : MEM_MAPPED تنفيذي + PE في ذاكرة مش image
+    //  export_hooks        : hook على أي export في ntdll/kernelbase/kernel32/user32/win32u
+    //  text_integrity      : .text/exec في موديولات التطبيق مقابل الملف على القرص
+    //  structural_names    : أسماء threads/pipes (مؤيّد، مش بنيوي)
+    //  structural_watchdog : نبض/تشغيل thread المراقبة البنيوي (fail-closed)
+    'structural_memory': (false, true),
+    'export_hooks': (false, true),
+    'text_integrity': (false, true),
+    'structural_names': (false, true),
+    'structural_watchdog': (false, true),
   };
 
   Map<String, bool> _enabled = <String, bool>{

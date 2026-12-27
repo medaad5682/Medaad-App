@@ -149,6 +149,39 @@ class SecurityPolicy {
     'virtual cable',
   ];
 
+  // ── [المرحلتين ٢ و٣ من خطة الحماية] تجميع الإشارات على فئات مستقلة ─────────
+  /// 🔒 الإشارات بتتصنّف لفئات مستقلة: memory (ذاكرة تنفيذية غير مربوطة بملف،
+  /// PE في ذاكرة مش image، نمو RWX/exec) / threads (thread غريب مؤكَّد، RIP حي) /
+  /// code_mod (hook على export، IAT، تعديل .text) / env (debugger flags، الأب غير
+  /// المسموح، أسماء threads/pipes). فئتين مختلفتين أو أكتر في نفس الفحص = حجب
+  /// قوي لاصق (instrumentation_confirmed). إشارة فئة واحدة لوحدها = تتسجّل وتتبلّغ بس.
+  static const int minIndependentCategories = 2;
+
+  /// 🔒 false (حسب الخطة) = `debugger(flags)` مؤيّد بس مش حاجب لوحده. باقي إشارات
+  /// الـdebugger (peb/present/remote/port/object) لسه بتحجب لوحدها زي الأول.
+  /// ⚠️ ده بيخفّف حجب كان بيحصل لوحده قبل كده: لو عايز ترجّعه خلّيه true.
+  static const bool debuggerFlagsStandaloneBlock = false;
+
+  /// 🔒 false (حسب الخطة) = الأب «غير المسموح» (مش explorer.exe) مؤيّد بس، مش حاجب
+  /// لوحده (cmd/PowerShell/Terminal/launchers شرعية = مساحة false positive). الأب
+  /// «المشبوه» بالاسم (ثنائيات فريدا) لسه بيحجب زي الأول إلا لو ablation شغّال.
+  /// ⚠️ بيخفّف حجب كان بيحصل لوحده قبل كده: لو عايز ترجّعه خلّيه true.
+  static const bool parentNotAllowedStandaloneBlock = false;
+
+  /// 🧪 اختبار ablation (بناء تجريبي بس): true = بيقفل *كل* فحوصات الأسماء (موديول
+  /// frida-agent، المنفذ 27042، الأب المشبوه، أسماء threads، pipes، أدوات معروفة)،
+  /// وبعدها شغّل نفس سكربت الـfootprint: لازم الفحوصات البنيوية لوحدها تطلع إشارتين
+  /// مستقلتين على الأقل في كل سيناريو. ⚠️ لازم يرجع false في أي بناء release.
+  static const bool ablationDisableNameChecks = false;
+
+  /// 🔒 نبض thread المراقبة البنيوي: لو العدّاد فضل ثابت المدة دي (ثواني) يبقى المراقب
+  /// اتعطّل/اتوقّف (fail-closed، بيتحجب حسب مفتاح structural_watchdog). النبض
+  /// بيزيد كل ~١–٣٫5 ثانية، فالمدة لازم تبقى أطول من كده بكتير.
+  static const int structuralStallSeconds = 12;
+
+  /// مهلة (فحوصات) بعد بدء التشغيل قبل ما نعتبر المراقب «مش شغّال» مشكلة.
+  static const int structuralInactiveGraceScans = 2;
+
   // ── لوج تشخيصي مفصّل (مؤقت) ──────────────────────────────────────────────
   /// ⚠️ مؤقت: true = كل قرارات الأمان (نتيجة كل فحص، التقارير، الحجب بكوده،
   /// البروكسي، السلامة، التحصين) بتتكتب في %LOCALAPPDATA%\Medaad\startup.log
@@ -170,5 +203,9 @@ class SecurityPolicy {
       'execFastScan=$execFastScanIntervalMs+${execFastScanJitterMs}ms '
       'ftConfirmGap=${foreignThreadConfirmMinGapMs}ms rwxCorroborate=$rwxCorroborationGrowth '
       'weakImmediateOnOp=$weakImmediateOnSensitiveOp '
-      'immediateNearZeroFp=$immediateBlockNearZeroFp';
+      'immediateNearZeroFp=$immediateBlockNearZeroFp '
+      'minCategories=$minIndependentCategories '
+      'dbgFlagsAlone=$debuggerFlagsStandaloneBlock '
+      'parentNotAllowedAlone=$parentNotAllowedStandaloneBlock '
+      'ablation=$ablationDisableNameChecks';
 }

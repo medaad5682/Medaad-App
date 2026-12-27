@@ -73,6 +73,19 @@ std::string HardenExtensionPoints() {
 }
 #endif
 
+#if HARDEN_DYNAMIC_CODE
+std::string HardenDynamicCode() {
+  const auto fn = GetSetMitigationPolicy();
+  if (!fn) return Fail(ERROR_PROC_NOT_FOUND);
+  PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy = {};
+  policy.ProhibitDynamicCode = 1;
+  if (!fn(ProcessDynamicCodePolicy, &policy, sizeof(policy))) {
+    return Fail(::GetLastError());
+  }
+  return "ok";
+}
+#endif
+
 #if HARDEN_PROCESS_DACL
 // DACL بسيط "السماح فقط": SYSTEM كل الصلاحيات، ومستخدم الجلسة الحالي بس
 // الاستعلام المحدود + الانتظار + الإنهاء (Task Manager / taskkill بيشتغلوا).
@@ -154,6 +167,11 @@ std::string ApplyProcessHardening() {
   out += " dacl=" + HardenProcessDacl();
 #else
   out += " dacl=off";
+#endif
+#if HARDEN_DYNAMIC_CODE
+  out += " acg=" + HardenDynamicCode();
+#else
+  out += " acg=off";
 #endif
   g_summary = out;
   return out;

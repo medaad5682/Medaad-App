@@ -14,6 +14,7 @@ add_executable(${BINARY_NAME} WIN32
   "native_checks.cpp"
   "process_hardening.cpp"
   "remote_control_check.cpp"
+  "structural_checks.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -66,13 +67,23 @@ endif()
 # 🔒 [المرحلة 2 - بند 8] مفاتيح تحصين العملية (راجع process_hardening.h). كل واحد
 # بيجي من متغير بيئة من الـ workflow (GitHub Variables): "1" = شغّله، "0" = اقفله،
 # أي حاجة تانية = الافتراضي المكتوب في الـ header.
-foreach(flag HARDEN_DLL_DIRS HARDEN_IMAGE_LOAD HARDEN_EXTENSION_POINTS HARDEN_PROCESS_DACL)
+foreach(flag HARDEN_DLL_DIRS HARDEN_IMAGE_LOAD HARDEN_EXTENSION_POINTS HARDEN_PROCESS_DACL HARDEN_DYNAMIC_CODE)
   if("$ENV{${flag}}" STREQUAL "1")
     target_compile_definitions(${BINARY_NAME} PRIVATE "${flag}=1")
   elseif("$ENV{${flag}}" STREQUAL "0")
     target_compile_definitions(${BINARY_NAME} PRIVATE "${flag}=0")
   endif()
 endforeach()
+
+# 🔒 [الفحوصات البنيوية] معرّف البناء (مثلًا GITHUB_SHA) بيتكتب في startup.log، و
+# DETECTION_SELFTEST=1 (بناء تجريبي بس!) بيشغّل positive control: thread في ذاكرة
+# private + منطقة MEM_MAPPED تنفيذية بـ PE وهمي، وبيسجّل PASS/FAIL. أي قيمة تانية = 0.
+if(DEFINED ENV{BUILD_ID})
+  target_compile_definitions(${BINARY_NAME} PRIVATE "BUILD_ID=\"$ENV{BUILD_ID}\"")
+endif()
+if("$ENV{DETECTION_SELFTEST}" STREQUAL "1")
+  target_compile_definitions(${BINARY_NAME} PRIVATE "DETECTION_SELFTEST=1")
+endif()
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.

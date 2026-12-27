@@ -15,6 +15,7 @@
 #include "integrity_check.h"
 #include "native_checks.h"
 #include "process_hardening.h"
+#include "structural_checks.h"
 #include "utils.h"
 
 namespace {
@@ -347,10 +348,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   {
     char cfg[400];
     sprintf_s(cfg,
-              "build config: integrity_enforce=%d pubkey_len=%d harden(dll=%d img=%d ext=%d dacl=%d)",
+              "build config: integrity_enforce=%d pubkey_len=%d harden(dll=%d img=%d ext=%d dacl=%d acg=%d)",
               INTEGRITY_ENFORCE, static_cast<int>(sizeof(INTEGRITY_PUBKEY_HEX)) - 1,
               HARDEN_DLL_DIRS, HARDEN_IMAGE_LOAD, HARDEN_EXTENSION_POINTS,
-              HARDEN_PROCESS_DACL);
+              HARDEN_PROCESS_DACL, HARDEN_DYNAMIC_CODE);
     Log(cfg);
   }
 
@@ -412,6 +413,18 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // (بعد تحصين العملية والـ integrity، وقبل الـ engine وأي كود Dart).
   StartHookWatchdog();
   Log("hook watchdog started");
+
+  // 🔒 [الفحوصات البنيوية] positive control (بناء تجريبي بس: DETECTION_SELFTEST=1)
+  // الأول عشان الفحص يلاقيه، وبعدين thread المراقبة (ذاكرة غير مربوطة بملف، PE في
+  // ذاكرة مش image، hooks على كل exports، سلامة .text) — راجع structural_checks.h.
+  {
+    const std::string build_line = "build id: " + BuildIdString();
+    Log(build_line.c_str());
+  }
+  RunDetectionSelfTest();
+  StartStructuralWatchdog();
+  Log(DETECTION_SELFTEST ? "structural watchdog started (SELFTEST ARMED - test build only)"
+                         : "structural watchdog started");
 
   int early_exit_code = EXIT_SUCCESS;
   if (EnsureUsableGraphics(&early_exit_code)) {

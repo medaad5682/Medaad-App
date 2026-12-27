@@ -184,6 +184,13 @@ class SecurityMonitor {
   int _hookStallCount = 0;
   bool _hookWatchdogInactiveLogged = false;
 
+  /// 🔒 [المرحلة ٤] تتبّع نبض thread المراقبة البنيوي (structural_checks.cpp): آخر
+  /// قيمة، ووقت آخر مرة اتغيّرت فيها، وعدد الفحوصات (لمهلة السماح بعد الإقلاع).
+  int? _lastStructBeat;
+  DateTime? _lastStructBeatChange;
+  int _structScanCount = 0;
+  String _lastCategoryKey = '';
+
   /// آخر قيمة enforce اتبعتت لـ native (null = لسه ما اتبعتتش).
   bool? _hookEnforcedSent;
 
@@ -819,7 +826,12 @@ class SecurityMonitor {
     }
 
     if (cfg.runs('debugger')) {
-      if (native != null && native.debugger) {
+      // 🔒 [المرحلة ٣] `flags` لوحدها مؤيّد بس (راجع SecurityPolicy.
+      // debuggerFlagsStandaloneBlock) — بتدخل في فئة env في _categorySignals.
+      final flagsOnly = native != null && native.debuggerSignal == 'flags';
+      if (native != null &&
+          native.debugger &&
+          (!flagsOnly || SecurityPolicy.debuggerFlagsStandaloneBlock)) {
         final d = _gate(_Detection(SecurityBlockReason.debugger, 'debugger',
             'native:${native.debuggerSignal}',
             strong: true, checkId: 'debugger'));
@@ -837,7 +849,7 @@ class SecurityMonitor {
       }
     }
 
-    if (cfg.runs('frida')) {
+    if (cfg.runs('frida') && !SecurityPolicy.ablationDisableNameChecks) {
       if (native != null && native.frida) {
         final d = _gate(_Detection(SecurityBlockReason.instrumentation,
             'instrumentation', 'module:${native.fridaModule}',
@@ -865,6 +877,7 @@ class SecurityMonitor {
     // وطبيعية جدًا) مالوش أي تأثير هنا خالص، ومتعمّد كده.
     if (native != null &&
         native.parentProcessSuspicious &&
+        !SecurityPolicy.ablationDisableNameChecks &&
         cfg.runs('parent_process')) {
       final d = _gate(_Detection(
           SecurityBlockReason.suspiciousParent,
@@ -883,6 +896,7 @@ class SecurityMonitor {
     // parent_process للتحكم من اللوحة؛ الحجب فوري ولاصق.
     if (native != null &&
         native.parentProcessNotAllowed &&
+        SecurityPolicy.parentNotAllowedStandaloneBlock &&
         cfg.runs('parent_process')) {
       SecurityLog.write('parent',
           'not allowed: ${native.parentProcessName} @ ${native.parentProcessPath}');
@@ -1080,6 +1094,50 @@ class SecurityMonitor {
       }
     }
 
+    // 🔒 [المرحلة ٢ و٤ - خطة الحماية] (١) نبض المراقب البنيوي (fail-closed)،
+    // (٢) تقارير كل إشارة بنيوية لوحدها (عشان تقيس الـbaseline وهي مراقبة فقط)،
+    // (٣) تجميع الإشارات على فئات مستقلة: فئتين أو أكتر = حجب قوي لاصق.
+    if (native != null) {
+      if (cfg.runs('structural_watchdog')) {
+        final w = _structuralWatchdog(native);
+        if (w != null) {
+          final d = _gate(w);
+          if (d != null) return d;
+        }
+      }
+      _reportStructural(native);
+
+      final cats = _categorySignals(native, ft, dry: false);
+      if (cats.length >= SecurityPolicy.minIndependentCategories) {
+        final detail = _describeCategories(cats);
+        SecurityLog.write('scan',
+            '${cats.length} independent categories -> instrumentation_confirmed ($detail)');
+        final d = _gate(_Detection(
+            SecurityBlockReason.instrumentationConfirmed,
+            'instrumentation_confirmed',
+            'categories: $detail',
+            strong: true,
+            checkId: 'foreign_thread'));
+        if (d != null) return d;
+      } else {
+        // dry-run: لو كل الفحوصات البنيوية كانت مفعّلة للحجب، كان هيحصل إيه؟ (بيخلّيك
+        // تشوف في فترة المراقبة أنهي سيناريو كان هيتحجب من غير ما تحجب فعلًا).
+        final dry = _categorySignals(native, ft, dry: true);
+        final key = _describeCategories(dry);
+        if (dry.isNotEmpty && key != _lastCategoryKey) {
+          _lastCategoryKey = key;
+          final would = dry.length >= SecurityPolicy.minIndependentCategories;
+          SecurityLog.write('scan',
+              '${would ? 'WOULD BLOCK (report-only)' : 'single category (no block)'}: $key');
+          SecurityReporter.report(
+              would ? 'would_block' : 'single_category_signal',
+              detail: key,
+              enforced: false,
+              checkId: 'foreign_thread');
+        }
+      }
+    }
+
     // 🔒 [بند 4] مسار بديل لنفس الحجب القوي: الدمج فوق معلّق بالكامل على تأكيد الـ
     // foreign thread (MEM_PRIVATE في فحصين). لو فجوة في الإشارة دي بالذات (الأداة
     // مش بتولّد thread غريب ظاهر، أو الـ thread اتزيّف عنوانه) كانت هتمنع تجميع
@@ -1165,6 +1223,7 @@ class SecurityMonitor {
     // حساسة: حجب فوري بالاسم، من غير ما نستنى تأكيد الإشارة الضعيفة.
     if (operation != null &&
         SecurityPolicy.highConfidenceToolOps.contains(operation) &&
+        !SecurityPolicy.ablationDisableNameChecks &&
         cfg.runs('known_tool_hc')) {
       try {
         final hc = TamperGuard.detectHighConfidenceTool();
@@ -1199,7 +1258,7 @@ class SecurityMonitor {
           'foreign thread seen once (${ft.detail}) — waiting for confirmation in the next scan');
     }
 
-    if (cfg.runs('known_tool')) {
+    if (cfg.runs('known_tool') && !SecurityPolicy.ablationDisableNameChecks) {
       try {
         final tool = TamperGuard.detectKnownTool();
         if (tool != null) {
@@ -1227,6 +1286,142 @@ class SecurityMonitor {
     }
 
     return null;
+  }
+
+  /// 🔒 [المرحلة ٢] الإشارات مصنّفة لفئات *مستقلة* (ذاكرة / threads / تعديل كود /
+  /// بيئة). [dry]=true بيحسب بنفس المنطق لكن بيتجاهل «مفعّل للحجب» (للوج/تقرير
+  /// «كان هيتحجب» أثناء فترة المراقبة). الإشارات بتدخل في الفئة بس لو فحصها مفعّل
+  /// للحجب (أو dry)، فالفحص الجديد في وضع «مراقبة فقط» مش بيأثر على الحجب.
+  Map<String, List<String>> _categorySignals(
+      NativeCheckResult n, _ForeignThread? ft,
+      {required bool dry}) {
+    final cfg = SecurityConfig.instance;
+    bool on(String id) => dry ? cfg.runs(id) : cfg.enforce(id);
+    final out = <String, List<String>>{};
+    void add(String cat, String sig) =>
+        out.putIfAbsent(cat, () => <String>[]).add(sig);
+    final nameChecks = !SecurityPolicy.ablationDisableNameChecks;
+
+    // ذاكرة
+    if (on('structural_memory')) {
+      if (n.mappedExecAllocs > 0) {
+        add('memory', 'mapped_exec=${n.mappedExecAllocs}/${n.mappedExecKb}KB');
+      }
+      if (n.peNonImageExec > 0) {
+        add('memory', 'pe_nonimage=${n.peNonImageExec}@${n.peNonImageFirst}');
+      }
+    }
+    final rwxHit = _rwxPeakGrowth > SecurityPolicy.rwxGrowthThreshold;
+    final execHit = SecurityPolicy.execGrowthEnforced &&
+        _execPeakGrowth > SecurityPolicy.execGrowthThreshold;
+    if ((dry ? cfg.runs('code_injection') : cfg.enforce('code_injection')) &&
+        (rwxHit || execHit)) {
+      add('memory', 'mem_growth:rwx=$_rwxPeakGrowth,exec=$_execPeakGrowth');
+    }
+
+    // threads
+    if (ft != null &&
+        ft.confirmed &&
+        (ft.kind == 'private' || ft.kind == 'mapped')) {
+      add('threads', ft.signal);
+    }
+
+    // تعديل كود
+    if (on('export_hooks') && n.exportHooks.isNotEmpty) {
+      add('code_mod', 'export:${n.exportHooks}');
+    }
+    if (on('text_integrity') && n.textMismatch.isNotEmpty) {
+      add('code_mod', 'text:${n.textMismatch}');
+    }
+    final iat = <String>[
+      ...n.hookSignal.split(','),
+      ...n.hookLatched.split(','),
+    ].where((t) => t.startsWith('iat:')).toSet();
+    if (iat.isNotEmpty) add('code_mod', 'iat:${iat.join('|')}');
+
+    // بيئة (مؤيّدين: ما بيحجبوش لوحدهم)
+    if (n.debugger &&
+        n.debuggerSignal == 'flags' &&
+        !SecurityPolicy.debuggerFlagsStandaloneBlock &&
+        on('debugger')) {
+      add('env', 'debugger:flags');
+    }
+    if (n.parentProcessNotAllowed && on('parent_process')) {
+      add('env', 'parent:${n.parentProcessName}');
+    }
+    if (nameChecks && on('structural_names')) {
+      if (n.fridaThreadNames > 0) {
+        add('env', 'thread_names=${n.fridaThreadNames}');
+      }
+      if (n.fridaPipes > 0) add('env', 'pipes=${n.fridaPipes}');
+    }
+    return out;
+  }
+
+  String _describeCategories(Map<String, List<String>> cats) => cats.entries
+      .map((e) => '${e.key}=[${e.value.join('|')}]')
+      .join(' + ');
+
+  /// 🔒 [المرحلة ٤] fail-closed على المراقب البنيوي نفسه: مش شغّال (CreateThread
+  /// فشل) أو نبضه واقف أكتر من [SecurityPolicy.structuralStallSeconds] = تعطيل/
+  /// تعديل مشبوه. بيتحجب حسب مفتاح structural_watchdog (مراقبة فقط افتراضيًا).
+  _Detection? _structuralWatchdog(NativeCheckResult n) {
+    _structScanCount++;
+    final now = DateTime.now();
+    String? detail;
+    if (!n.structuralActive) {
+      if (_structScanCount > SecurityPolicy.structuralInactiveGraceScans) {
+        detail = 'inactive';
+      }
+    } else {
+      if (_lastStructBeat != n.structuralBeat) {
+        _lastStructBeat = n.structuralBeat;
+        _lastStructBeatChange = now;
+      } else {
+        final since = now.difference(_lastStructBeatChange ?? now).inSeconds;
+        if (since >= SecurityPolicy.structuralStallSeconds) {
+          detail = 'stalled(beat=${n.structuralBeat},${since}s)';
+        }
+      }
+    }
+    if (detail == null) return null;
+    return _Detection(SecurityBlockReason.checkFailure, 'check_failure',
+        'structural_watchdog:$detail',
+        strong: true, checkId: 'structural_watchdog');
+  }
+
+  /// 🔒 تقرير كل إشارة بنيوية لوحدها (enforced حسب إعداد الفحص). SecurityReporter
+  /// بيمنع التكرار لنفس (حدث + تفصيلة)، فمفيش سبام.
+  void _reportStructural(NativeCheckResult n) {
+    final cfg = SecurityConfig.instance;
+    void rep(String id, String event, String detail) {
+      if (!cfg.runs(id)) return;
+      SecurityReporter.report(event,
+          detail: detail, enforced: cfg.enforce(id), checkId: id);
+    }
+
+    if (n.mappedExecAllocs > 0 || n.peNonImageExec > 0) {
+      rep(
+          'structural_memory',
+          'structural_memory',
+          'mapped_exec=${n.mappedExecAllocs}/${n.mappedExecKb}KB '
+              'pe_nonimage=${n.peNonImageExec}@${n.peNonImageFirst} '
+              'nonimg_exec=${n.nonImageExecAllocs}/${n.nonImageExecKb}KB');
+    }
+    if (n.exportHooks.isNotEmpty) {
+      rep('export_hooks', 'export_hooks', n.exportHooks);
+    }
+    if (n.exportHooksInfo > 0) {
+      rep('export_hooks', 'export_hooks_info', 'count=${n.exportHooksInfo}');
+    }
+    if (n.textMismatch.isNotEmpty) {
+      rep('text_integrity', 'text_mismatch', n.textMismatch);
+    }
+    if (!SecurityPolicy.ablationDisableNameChecks &&
+        (n.fridaThreadNames > 0 || n.fridaPipes > 0)) {
+      rep('structural_names', 'structural_names',
+          'thread_names=${n.fridaThreadNames}(${n.fridaThreadNamesFirst}) pipes=${n.fridaPipes}');
+    }
   }
 
   /// 🔒 [تحسين الدقة - ٢] بيحدّث تتبّع الـthread الغريب ويرجّع لقطته، أو null لو

@@ -412,6 +412,47 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.parent_process_unknown);
           map[flutter::EncodableValue("parentProcessNotAllowed")] =
               flutter::EncodableValue(r.parent_process_not_allowed);
+          // 🔒 [المرحلة ٠] تشخيص + [المرحلة ١] الفحوصات البنيوية (structural_checks.h).
+          map[flutter::EncodableValue("foreignThreadDiag")] =
+              flutter::EncodableValue(r.foreign_thread_diag);
+          map[flutter::EncodableValue("buildId")] =
+              flutter::EncodableValue(r.build_id);
+          map[flutter::EncodableValue("selftest")] =
+              flutter::EncodableValue(r.selftest);
+          map[flutter::EncodableValue("structuralActive")] =
+              flutter::EncodableValue(r.structural_active);
+          map[flutter::EncodableValue("structuralBeat")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.structural_beat));
+          map[flutter::EncodableValue("nonImageExecAllocs")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.nonimage_exec_allocs));
+          map[flutter::EncodableValue("nonImageExecKb")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.nonimage_exec_kb));
+          map[flutter::EncodableValue("mappedExecAllocs")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.mapped_exec_allocs));
+          map[flutter::EncodableValue("mappedExecKb")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.mapped_exec_kb));
+          map[flutter::EncodableValue("peNonImageExec")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.pe_nonimage_exec));
+          map[flutter::EncodableValue("peNonImageFirst")] =
+              flutter::EncodableValue(r.pe_nonimage_first);
+          map[flutter::EncodableValue("fridaThreadNames")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.frida_thread_names));
+          map[flutter::EncodableValue("fridaThreadNamesFirst")] =
+              flutter::EncodableValue(r.frida_thread_names_first);
+          map[flutter::EncodableValue("fridaPipes")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.frida_pipes));
+          map[flutter::EncodableValue("exportHooks")] =
+              flutter::EncodableValue(r.export_hooks);
+          map[flutter::EncodableValue("exportHooksCount")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.export_hooks_count));
+          map[flutter::EncodableValue("exportHooksInfo")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.export_hooks_info));
+          map[flutter::EncodableValue("textMismatch")] =
+              flutter::EncodableValue(r.text_mismatch);
+          map[flutter::EncodableValue("textMismatchCount")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.text_mismatch_count));
+          map[flutter::EncodableValue("structuralDiag")] =
+              flutter::EncodableValue(r.structural_diag);
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "scanExecPrivate") {
           // 🔒 [بند 2] مسح خفيف لمناطق الذاكرة الخاصة القابلة للتنفيذ بس (بيتنادى

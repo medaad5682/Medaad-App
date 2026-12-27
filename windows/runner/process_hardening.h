@@ -41,6 +41,16 @@
 #define HARDEN_PROCESS_DACL 1
 #endif
 
+// 🧪 [تجربة - مرحلة ٣ من الخطة] ProhibitDynamicCode (ACG): العملية ما تقدرش تحجز/تحوّل
+// ذاكرة لتنفيذية، فحقن Frida (اللي محتاج ذاكرة تنفيذية جوّه العملية) بيفشل بدل ما
+// يتكشف. ⚠️ **افتراضي 0 ومش للإنتاج قبل اختبار بناء منفصل**: غالبًا هيكسر محرك
+// Flutter (تحميل app.so الـAOT بيحتاج ذاكرة تنفيذية) وتعريفات الـGPU/WARP وlibmpv/
+// الـhardware decode. جرّبه بس في build تجريبي: فيديو + PDF + كروت NVIDIA/AMD/Intel.
+// لو التطبيق مقفلش: سيبه 0 وكمّل بالكشف.
+#ifndef HARDEN_DYNAMIC_CODE
+#define HARDEN_DYNAMIC_CODE 0
+#endif
+
 // بيطبّق الإعدادات ويرجّع ملخّص نصّي قصير (للـ startup.log ولبلاغ Dart)، مثل:
 //   "dll=ok img=ok ext=off dacl=off"
 // القيم: ok / off (مش مفعّل في البناء) / fail:<GetLastError>

@@ -1,4 +1,5 @@
 #include "native_checks.h"
+#include "structural_checks.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -1704,9 +1705,26 @@ ThreadStartClass ClassifyThreadStart(
   return {kStartImageUntrusted, dos};
 }
 
+// 🔒 [المرحلة ٠ - تشخيص] ThreadQuerySetWin32StartAddress محتاجة على الأغلب
+// THREAD_QUERY_INFORMATION (مش THREAD_QUERY_LIMITED_INFORMATION بس). لو الـ handle
+// ضعيف بيرجع STATUS_ACCESS_DENIED لكل thread والفحص بيتخطّاهم كلهم بصمت
+// (وده كان السبب المرجّح لـ foreignThread=- حتى مع وجود threads فريدا بعنوان
+// بداية private). بنفتح بالصلاحية الأقوى الأول وبنرجع للأضعف لو اتمنعنا.
+HANDLE OpenThreadForStartQuery(DWORD tid) {
+  HANDLE h = ::OpenThread(
+      THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+  if (!h) h = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+  return h;
+}
+
 struct ForeignThreadFinding {
   std::string signal;  // "thread:<hex>:<private|image|mapped|unknown>" أو فاضي
   std::string path;    // مسار الملف لو image
+  // 🔒 [تشخيص] عدّادات كل مرحلة + سبب أي early return، بتتكتب في اللوج دايمًا
+  // عشان "فاضي" يبقى معناه "فحصنا ومفيش" مش "ما قدرناش نفحص".
+  // الصيغة: "t=<threads> self=<n> openFail=<n> qFail=<n>(<first status hex>) noAddr=<n>
+  //          inMod=<n> gone=<n> trusted=<n> flagged=<n>" أو "early:<reason>".
+  std::string diag;
 };
 
 // بيرجّع أخطر thread (بتاع عمليتنا، غير الحالي) بداية تنفيذه برّه أي موديول
@@ -1718,13 +1736,27 @@ ForeignThreadFinding DetectForeignThreadStart(
     const std::wstring& app_dir, const std::wstring& win_dir) {
   ForeignThreadFinding best;
   const std::vector<ModuleRange> ranges = BuildModuleRanges(modules);
-  if (ranges.empty()) return best;  // مقدرناش نبني النطاقات أصلًا: fail-open
+  if (ranges.empty()) {  // مقدرناش نبني النطاقات أصلًا: fail-open (بس بنسجّل)
+    best.diag = "early:no_module_ranges";
+    return best;
+  }
 
   const auto qit = GetNtQit();
-  if (!qit) return best;
+  if (!qit) {
+    best.diag = "early:no_NtQueryInformationThread";
+    return best;
+  }
 
   HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-  if (snap == INVALID_HANDLE_VALUE) return best;
+  if (snap == INVALID_HANDLE_VALUE) {
+    char eb[48];
+    std::snprintf(eb, sizeof(eb), "early:toolhelp_fail(%lu)", ::GetLastError());
+    best.diag = eb;
+    return best;
+  }
+  int d_total = 0, d_self = 0, d_open_fail = 0, d_q_fail = 0, d_no_addr = 0;
+  int d_in_mod = 0, d_gone = 0, d_trusted = 0, d_flagged = 0;
+  LONG d_first_status = 0;
 
   const DWORD pid = ::GetCurrentProcessId();
   const DWORD self_tid = ::GetCurrentThreadId();
@@ -1738,26 +1770,50 @@ ForeignThreadFinding DetectForeignThreadStart(
     do {
       if (++guard > 8192) break;
       if (te.th32OwnerProcessID != pid) continue;
-      if (te.th32ThreadID == self_tid) continue;
+      ++d_total;
+      if (te.th32ThreadID == self_tid) {
+        ++d_self;
+        continue;
+      }
 
-      HANDLE th = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
-                                te.th32ThreadID);
-      if (!th) continue;  // فشل فتح الهاندل: تجاهل الـthread ده بس (مش حجب)
+      HANDLE th = OpenThreadForStartQuery(te.th32ThreadID);
+      if (!th) {  // فشل فتح الهاندل: تجاهل الـthread ده بس (مش حجب) — بس بنعدّه
+        ++d_open_fail;
+        continue;
+      }
 
       PVOID start_addr = nullptr;
       const LONG status =
           qit(th, 9 /*ThreadQuerySetWin32StartAddress*/, &start_addr,
               sizeof(start_addr), nullptr);
       ::CloseHandle(th);
-      if (status != 0 /*STATUS_SUCCESS*/ || !start_addr) continue;
+      if (status != 0 /*STATUS_SUCCESS*/) {
+        if (d_q_fail++ == 0) d_first_status = status;
+        continue;
+      }
+      if (!start_addr) {
+        ++d_no_addr;
+        continue;
+      }
 
       const UINT_PTR addr = reinterpret_cast<UINT_PTR>(start_addr);
-      if (AddressInAnyModule(addr, ranges)) continue;
+      if (AddressInAnyModule(addr, ranges)) {
+        ++d_in_mod;
+        continue;
+      }
 
       // برّه كل موديولات الـPEB: نحدد مصدر الذاكرة قبل ما نحكم.
       const ThreadStartClass c =
           ClassifyThreadStart(addr, trusted_markers, app_dir, win_dir);
-      if (c.kind == kStartGone || c.kind == kStartImageTrusted) continue;
+      if (c.kind == kStartGone) {
+        ++d_gone;
+        continue;
+      }
+      if (c.kind == kStartImageTrusted) {
+        ++d_trusted;
+        continue;
+      }
+      ++d_flagged;
       if (c.kind <= best_kind) continue;
 
       const char* label = "unknown";
@@ -1777,6 +1833,16 @@ ForeignThreadFinding DetectForeignThreadStart(
     } while (::Thread32Next(snap, &te));
   }
   ::CloseHandle(snap);
+  {
+    char db[160];
+    std::snprintf(db, sizeof(db),
+                  "t=%d self=%d openFail=%d qFail=%d(0x%lX) noAddr=%d inMod=%d "
+                  "gone=%d trusted=%d flagged=%d",
+                  d_total, d_self, d_open_fail, d_q_fail,
+                  static_cast<unsigned long>(d_first_status), d_no_addr,
+                  d_in_mod, d_gone, d_trusted, d_flagged);
+    best.diag = db;
+  }
   return best;
 }
 
@@ -1884,8 +1950,7 @@ std::string ProbeLiveThreadIp(const std::vector<LoadedModule>& modules) {
     do {
       if (++guard > 8192) break;
       if (te.th32OwnerProcessID != pid) continue;
-      HANDLE th = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE,
-                                te.th32ThreadID);
+      HANDLE th = OpenThreadForStartQuery(te.th32ThreadID);
       if (!th) continue;
       PVOID start_addr = nullptr;
       const LONG status = qit(th, 9 /*ThreadQuerySetWin32StartAddress*/,
@@ -2263,7 +2328,14 @@ NativeCheckResult RunNativeChecks(
         DetectForeignThreadStart(modules, trusted, app_dir, win_dir);
     r.foreign_thread_signal = ft.signal;
     r.foreign_thread_path = ft.path;
+    r.foreign_thread_diag = ft.diag;
   }
+
+  // 🔒 [الفحوصات البنيوية] مستقلة عن الأسماء: ذاكرة تنفيذية غير مربوطة بملف،
+  // PE في ذاكرة مش image، hooks على كل exports، سلامة .text، + أسماء/pipes كمؤيّد.
+  // بتتنفّذ في thread مراقبة خاص (structural_checks.cpp) + لقطة سريعة من هنا
+  // (مكان وتوقيت تاني). راجع structural_checks.h.
+  FillStructuralResult(&r);
 
   // 🔒 [بند 3] عيّنة حيّة من RIP/EIP لـ threads بدايتها المسجّلة "نضيفة" (راجع
   // ProbeLiveThreadIp). مرة كل ~15 ثانية بس؛ باقي الفحوصات الدورية بترجّع آخر حالة.

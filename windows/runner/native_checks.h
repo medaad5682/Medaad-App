@@ -147,6 +147,41 @@ struct NativeCheckResult {
   // pin to start / pin to taskbar / pin to desktop / Win+R) أو نفس الـexe
   // (RelaunchSelf). unknown دايمًا بيبقى false هنا (fail-open).
   bool parent_process_not_allowed = false;
+
+  // 🔒 [المرحلة ٠ - تشخيص] عدّادات فحص الـ foreign thread (أو سبب أي early return)،
+  // معرّف البناء، ونتيجة الـ positive control (فاضية لو DETECTION_SELFTEST=0).
+  std::string foreign_thread_diag;
+  std::string build_id;
+  std::string selftest;
+
+  // 🔒 [المرحلة ١ - فحوصات بنيوية] راجع structural_checks.h.
+  // thread المراقبة شغّال؟ (false = CreateThread فشل: fail-open بس بيتسجّل)
+  bool structural_active = false;
+  // عدّاد نبض (بيزيد كل دورة). Dart بيعتبر المراقب واقف لو فضل ثابت (تعمية).
+  int structural_beat = 0;
+  // ذاكرة تنفيذية غير مربوطة بملف (private + mapped): آخر قيمة.
+  int nonimage_exec_allocs = 0;
+  int nonimage_exec_kb = 0;
+  // MEM_MAPPED التنفيذية بس (peak من بداية التشغيل): كانت ٠ في الـ baseline.
+  int mapped_exec_allocs = 0;
+  int mapped_exec_kb = 0;
+  // allocations غير image فيها PE header + صفحات تنفيذية (peak).
+  int pe_nonimage_exec = 0;
+  std::string pe_nonimage_first;
+  // مؤيّدين بس (أسماء): threads باسم gum-js-loop/gmain/gdbus/pool-*، وpipes باسم frida-*.
+  int frida_thread_names = 0;
+  std::string frida_thread_names_first;
+  int frida_pipes = 0;
+  // exports (ntdll/kernelbase/kernel32/user32/win32u) متعدّلة بقفزة لذاكرة مش image
+  // (latched، "mod!func,..."). export_hooks_info = تعديلات تانية (AV/EDR) للتشخيص.
+  std::string export_hooks;
+  int export_hooks_count = 0;
+  int export_hooks_info = 0;
+  // صفحات .text/exec في موديولات مجلد التطبيق مختلفة عن الملف على القرص
+  // (latched بعد تأكيد في pass مرتين). "Medaad.exe:+0x1000,...".
+  std::string text_mismatch;
+  int text_mismatch_count = 0;
+  std::string structural_diag;
 };
 
 // 🔒 [بند 2] مسح خفيف للذاكرة الخاصة القابلة للتنفيذ لوحده (VirtualQuery loop بس،
