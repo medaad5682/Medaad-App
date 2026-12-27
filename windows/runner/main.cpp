@@ -20,6 +20,7 @@
 
 namespace {
 
+#ifndef NDEBUG
 std::wstring LogPath() {
   wchar_t* appdata = nullptr;
   size_t len = 0;
@@ -30,8 +31,17 @@ std::wstring LogPath() {
   ::CreateDirectoryW(dir.c_str(), nullptr);
   return dir + L"\\startup.log";
 }
+#endif
 
 void Log(const char* msg) {
+  // 🔒 [إطلاق محدود] لوج الإقلاع بتاع الـ native ما كانش مرتبط إطلاقًا بـ
+  // SecurityPolicy.verboseLog بتاع Dart (ده ثابت Dart، والـ native مبيشوفوش)،
+  // فكان بيكتب دايمًا في أي نسخة. اتقفل هنا في Release/Profile عن طريق
+  // NDEBUG (المعرّف تلقائيًا في الكونفيجين دول حسب CMakeLists.txt) لنفس
+  // السبب المكتوب في main.dart: بيكشف تفاصيل داخلية (حالة الحماية، build id،
+  // أخطاء غير متوقعة) على ديسك الطالب. لو محتاج نسخة تشخيصية، ابنِها بـ
+  // CMAKE_BUILD_TYPE=Debug.
+#ifndef NDEBUG
   std::wstring path = LogPath();
   FILE* f = nullptr;
   if (_wfopen_s(&f, path.c_str(), L"a, ccs=UTF-8") != 0 || f == nullptr) return;
@@ -41,6 +51,7 @@ void Log(const char* msg) {
            st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
            st.wMilliseconds, msg);
   fclose(f);
+#endif
 }
 
 LONG WINAPI CrashHandler(EXCEPTION_POINTERS* info) {
