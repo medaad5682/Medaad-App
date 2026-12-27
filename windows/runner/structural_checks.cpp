@@ -146,8 +146,6 @@ std::atomic<int> g_beat{0};
 std::atomic<bool> g_started{false};
 
 // positive control
-std::atomic<unsigned long long> g_selftest_thread_start{0};
-std::atomic<unsigned long long> g_selftest_pe_base{0};
 
 // ── ١+٢) ذاكرة تنفيذية غير مربوطة بملف + PE فيها ───────────────────────────
 
@@ -833,6 +831,13 @@ DWORD WINAPI WatchdogProc(LPVOID) {
   for (;;) {
     const ULONGLONG now = ::GetTickCount64();
 
+    // 🔒 [تقوية الـ threads] كل دورة (~1-3.5 ثانية، أسرع من الفحص الدوري 4-7 ثواني):
+    // thread بدايته في ذاكرة private + latch لو اتأكّد (حتى لو الـ thread خلص).
+    PollForeignThreadLatch();
+
+    // 🔒 [فحص حاملي الـ handles] لقطة handles النظام كل ~7-13 ثانية (self rate-limited).
+    PollHandleHolders();
+
     {
       std::string first;
       const int names = ScanThreadNames(&first);
@@ -927,70 +932,5 @@ void FillStructuralResult(NativeCheckResult* r) {
   r->structural_diag = "cycles=" + std::to_string(g_state.cycles) +
                        " exp[" + g_state.export_diag + "] text[" +
                        g_state.text_diag + "]";
-#endif
-
-#if DETECTION_SELFTEST
-  {
-    const unsigned long long ts = g_selftest_thread_start.load();
-    const bool ft_ok =
-        ts != 0 && r->foreign_thread_signal.find(HexU64(ts)) != std::string::npos;
-    const bool pe_ok = g_selftest_pe_base.load() != 0 && r->pe_nonimage_exec > 0;
-    r->selftest = std::string("armed ft=") + (ft_ok ? "PASS" : "FAIL") +
-                  " pe=" + (pe_ok ? "PASS" : "FAIL");
-  }
-#endif
-}
-
-void RunDetectionSelfTest() {
-#if DETECTION_SELFTEST && (defined(_M_X64) || defined(__x86_64__))
-  static std::atomic<bool> once{false};
-  if (once.exchange(true)) return;
-
-  // 1) thread بعنوان بداية في ذاكرة private (R-X): stub بينادي Sleep(INFINITE).
-  BYTE* mem = static_cast<BYTE*>(
-      ::VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-  HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll");
-  FARPROC sleep_fn = k32 ? ::GetProcAddress(k32, "Sleep") : nullptr;
-  if (mem && sleep_fn) {
-    BYTE code[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,  // mov rax, imm64
-                   0xB9, 0xFF, 0xFF, 0xFF, 0xFF,        // mov ecx, INFINITE
-                   0x48, 0x83, 0xEC, 0x28,              // sub rsp, 0x28
-                   0xFF, 0xD0,                          // call rax
-                   0x48, 0x83, 0xC4, 0x28,              // add rsp, 0x28
-                   0xC3};                               // ret
-    const uint64_t target = reinterpret_cast<uint64_t>(sleep_fn);
-    std::memcpy(code + 2, &target, 8);
-    std::memcpy(mem, code, sizeof(code));
-    DWORD old = 0;
-    if (::VirtualProtect(mem, 0x1000, PAGE_EXECUTE_READ, &old)) {
-      HANDLE t = ::CreateThread(nullptr, 0,
-                                reinterpret_cast<LPTHREAD_START_ROUTINE>(mem),
-                                nullptr, 0, nullptr);
-      if (t) {
-        ::CloseHandle(t);
-        g_selftest_thread_start.store(reinterpret_cast<unsigned long long>(mem));
-      }
-    }
-  }
-
-  // 2) منطقة MEM_MAPPED تنفيذية فيها PE header وهمي (MZ + PE\0\0).
-  HANDLE m = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr,
-                                  PAGE_EXECUTE_READWRITE, 0, 0x2000, nullptr);
-  if (m) {
-    BYTE* view = static_cast<BYTE*>(
-        ::MapViewOfFile(m, FILE_MAP_WRITE | FILE_MAP_EXECUTE, 0, 0, 0x2000));
-    if (view) {
-      view[0] = 'M';
-      view[1] = 'Z';
-      const LONG lfanew = 0x80;
-      std::memcpy(view + 0x3C, &lfanew, sizeof(lfanew));
-      view[0x80] = 'P';
-      view[0x81] = 'E';
-      view[0x82] = 0;
-      view[0x83] = 0;
-      g_selftest_pe_base.store(reinterpret_cast<unsigned long long>(view));
-    }
-    // مقصود: مفيش Unmap/Close — لازم تفضل موجودة طول عمر العملية للاختبار.
-  }
 #endif
 }

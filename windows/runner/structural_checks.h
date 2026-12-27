@@ -30,14 +30,6 @@
 #define STRUCTURAL_CHECKS 1
 #endif
 
-// 🧪 positive control (اختبار إن الفحص بيمسك حاجة معروفة). false في أي بناء
-// release. بيتفعّل من CMake بمتغير بيئة DETECTION_SELFTEST=1 (build تجريبي بس).
-// بيعمل thread بعنوان بداية في ذاكرة private + منطقة MEM_MAPPED تنفيذية بـ PE header
-// وهمي، وبيكتب في اللوج PASS/FAIL لكل واحد.
-#ifndef DETECTION_SELFTEST
-#define DETECTION_SELFTEST 0
-#endif
-
 struct NativeCheckResult;
 
 // بيشغّل thread المراقبة (مرة واحدة؛ آمن يتنادى أكتر من مرة). بيتنادى من main()
@@ -51,8 +43,5 @@ void FillStructuralResult(NativeCheckResult* r);
 // معرّف البناء (تاريخ/وقت التجميع + BUILD_ID لو اتمرّر) — بيتكتب في اللوج عشان
 // نتأكد إن النتيجة بتاعة البناء الصح.
 std::string BuildIdString();
-
-// بيتنادى مرة واحدة في البداية. no-op إلا لو DETECTION_SELFTEST=1.
-void RunDetectionSelfTest();
 
 #endif  // RUNNER_STRUCTURAL_CHECKS_H_

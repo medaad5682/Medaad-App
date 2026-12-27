@@ -381,6 +381,14 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.foreign_thread_signal);
           map[flutter::EncodableValue("foreignThreadPath")] =
               flutter::EncodableValue(r.foreign_thread_path);
+          map[flutter::EncodableValue("foreignThreadLatched")] =
+              flutter::EncodableValue(r.foreign_thread_latched);
+          map[flutter::EncodableValue("handleHolders")] =
+              flutter::EncodableValue(static_cast<int32_t>(r.handle_holders));
+          map[flutter::EncodableValue("handleHoldersFirst")] =
+              flutter::EncodableValue(r.handle_holders_first);
+          map[flutter::EncodableValue("handleHoldersInfo")] =
+              flutter::EncodableValue(r.handle_holders_info);
           // 🔒 [بند 3] عيّنة RIP/EIP الحيّة (مؤكَّدة / أول رصد).
           map[flutter::EncodableValue("liveRipSignal")] =
               flutter::EncodableValue(r.live_rip_signal);
@@ -417,8 +425,6 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(r.foreign_thread_diag);
           map[flutter::EncodableValue("buildId")] =
               flutter::EncodableValue(r.build_id);
-          map[flutter::EncodableValue("selftest")] =
-              flutter::EncodableValue(r.selftest);
           map[flutter::EncodableValue("structuralActive")] =
               flutter::EncodableValue(r.structural_active);
           map[flutter::EncodableValue("structuralBeat")] =

@@ -51,6 +51,10 @@ class NativeCheckResult {
     this.rwxPrivateKb = 0,
     this.foreignThreadSignal = '',
     this.foreignThreadPath = '',
+    this.foreignThreadLatched = false,
+    this.handleHolders = 0,
+    this.handleHoldersFirst = '',
+    this.handleHoldersInfo = '',
     this.liveRipSignal = '',
     this.liveRipPending = '',
     this.dllNotifyUntrustedName = '',
@@ -65,7 +69,6 @@ class NativeCheckResult {
     this.parentProcessNotAllowed = false,
     this.foreignThreadDiag = '',
     this.buildId = '',
-    this.selftest = '',
     this.structuralActive = false,
     this.structuralBeat = 0,
     this.nonImageExecAllocs = 0,
@@ -138,6 +141,17 @@ class NativeCheckResult {
   /// مسار الملف لو نوع الـ thread الغريب `image` (فاضي غير كده).
   final String foreignThreadPath;
 
+  /// 🔒 [تقوية الـ threads] true = native أكّد thread (بدايته private) بفحصين من thread
+  /// المراقبة أو إن الكود لسه موجود بعد ما الـ thread خلص، وعمله latch دايم. مؤكَّد فورًا.
+  final bool foreignThreadLatched;
+
+  /// 🔒 [فحص حاملي الـ handles] عدد العمليات الخارجية (مش الأب/ويندوز/مجلد التطبيق/
+  /// الموثوق) الماسكة handle علينا بصلاحيات حقن ومؤكَّدة في لقطتين متتاليتين.
+  /// [handleHoldersFirst] = `<name>(<pid>):0x<access>`. [handleHoldersInfo] = تشخيص.
+  final int handleHolders;
+  final String handleHoldersFirst;
+  final String handleHoldersInfo;
+
   /// 🔒 [بند 3] عيّنة حيّة من RIP/EIP (SuspendThread → GetThreadContext): thread
   /// عنوان بدايته المسجّل شرعي (ntdll/kernel32/kernelbase) لكن RIP الحالي في
   /// ذاكرة MEM_PRIVATE برّه كل الموديولات. `rip:<allocation-base hex>:private`.
@@ -179,12 +193,10 @@ class NativeCheckResult {
   /// بتعدّي من explorer.exe). unknown عمره ما بيبقى not-allowed (fail-open).
   final bool parentProcessNotAllowed;
 
-  /// 🔒 [المرحلة ٠ - تشخيص] عدّادات فحص الـ foreign thread (أو `early:<reason>`)،
-  /// معرّف البناء، ونتيجة الـ positive control (`armed ft=PASS pe=PASS` في بناء
-  /// DETECTION_SELFTEST بس، فاضي غير كده).
+  /// 🔒 [المرحلة ٠ - تشخيص] عدّادات فحص الـ foreign thread (أو `early:<reason>`)
+  /// ومعرّف البناء. لو الفحص مقدرش يفتح/يستعلم عن *أي* thread بتبدأ بـ `BLIND:`.
   final String foreignThreadDiag;
   final String buildId;
-  final String selftest;
 
   /// 🔒 [المرحلة ١ - فحوصات بنيوية] (structural_checks.cpp في الـ runner).
   /// false = thread المراقبة ما اشتغلش. [structuralBeat] ثابت = المراقب اتوقّف.
@@ -249,7 +261,8 @@ class NativeCheckResult {
       'hookWd=${hookWatchdogActive ? 'on' : 'OFF'} '
       'xmem=$execPrivate/rwx=$rwxPrivate(${rwxPrivateKb}KB) '
       'foreignThread=${foreignThreadSignal.isEmpty ? '-' : foreignThreadSignal}'
-      '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'} '
+      '${foreignThreadPath.isEmpty ? '' : ' @ $foreignThreadPath'}'
+      '${foreignThreadLatched ? ' (latched)' : ''} '
       'liveRip=${liveRipSignal.isEmpty ? (liveRipPending.isEmpty ? '-' : 'pending:$liveRipPending') : liveRipSignal} '
       'dllNotify=${dllNotifyActive ? '' : 'inactive:'}'
       '${dllNotifyUntrustedName.isEmpty ? '-' : dllNotifyUntrustedName}'
@@ -257,6 +270,9 @@ class NativeCheckResult {
       'parent=${parentProcessUnknown ? '?' : (parentProcessName.isEmpty ? '-' : parentProcessName)}'
       '${parentProcessSuspicious ? '!' : ''}'
       '${parentProcessNotAllowed ? '#notallowed' : ''} '
+      'handleHolders=$handleHolders'
+      '${handleHoldersFirst.isEmpty ? '' : '($handleHoldersFirst)'} '
+      'hhInfo=[${handleHoldersInfo.isEmpty ? '-' : handleHoldersInfo}] '
       'ftDiag=[${foreignThreadDiag.isEmpty ? '-' : foreignThreadDiag}] '
       'struct=${structuralActive ? 'on' : 'OFF'} '
       'nonImgExec=$nonImageExecAllocs(${nonImageExecKb}KB) '
@@ -265,8 +281,7 @@ class NativeCheckResult {
       'names=$fridaThreadNames pipes=$fridaPipes '
       'exportHooks=${exportHooks.isEmpty ? '-' : exportHooks}(info=$exportHooksInfo) '
       'textMismatch=${textMismatch.isEmpty ? '-' : textMismatch} '
-      'build=${buildId.isEmpty ? '-' : buildId}'
-      '${selftest.isEmpty ? '' : ' selftest=$selftest'}';
+      'build=${buildId.isEmpty ? '-' : buildId}';
 }
 
 /// 🔒 نتيجة فحص التحكم عن بُعد (راجع remote_control_check.h في الـ runner).
@@ -414,6 +429,10 @@ class NativeSecurity {
         rwxPrivateKb: _int(raw['rwxPrivateKb']),
         foreignThreadSignal: _str(raw['foreignThreadSignal']),
         foreignThreadPath: _str(raw['foreignThreadPath']),
+        foreignThreadLatched: raw['foreignThreadLatched'] == true,
+        handleHolders: _int(raw['handleHolders']),
+        handleHoldersFirst: _str(raw['handleHoldersFirst']),
+        handleHoldersInfo: _str(raw['handleHoldersInfo']),
         liveRipSignal: _str(raw['liveRipSignal']),
         liveRipPending: _str(raw['liveRipPending']),
         dllNotifyUntrustedName: _str(raw['dllNotifyUntrustedName']),
@@ -428,7 +447,6 @@ class NativeSecurity {
         parentProcessNotAllowed: raw['parentProcessNotAllowed'] == true,
         foreignThreadDiag: _str(raw['foreignThreadDiag']),
         buildId: _str(raw['buildId']),
-        selftest: _str(raw['selftest']),
         structuralActive: raw['structuralActive'] == true,
         structuralBeat: _int(raw['structuralBeat']),
         nonImageExecAllocs: _int(raw['nonImageExecAllocs']),

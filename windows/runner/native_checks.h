@@ -97,6 +97,19 @@ struct NativeCheckResult {
   // مسار الملف (UTF-8) لو النوع image (فاضي لو غير معروف/مش image).
   std::string foreign_thread_path;
 
+  // 🔒 [تقوية الـ threads] true = الـ thread ده (بدايته في MEM_PRIVATE) اتأكّد في native
+  // بفحصين من thread المراقبة (أو الكود لسه موجود بعد ما الـ thread خلص) واتعمله
+  // latch دايم. Dart بيعتبره مؤكَّد فورًا من غير ما يستنى فحصين تانيين.
+  bool foreign_thread_latched = false;
+
+  // 🔒 [فحص حاملي الـ handles] عدد العمليات (برّه عمليتنا، غير الأب/ويندوز/المجلد/
+  // الموثوق) اللي ماسكة handle علينا بصلاحيات حقن *ومؤكَّدة في لقطتين متتاليتين*.
+  // [handle_holders_first] = "<name>(<pid>):0x<access>". [handle_holders_info] = أرقام
+  // التشخيص أو early:<reason> (فاضي لو المراقب لسه ما لقطش).
+  int handle_holders = 0;
+  std::string handle_holders_first;
+  std::string handle_holders_info;
+
   // 🔒 [بند 3] تأكيد الـ foreign thread بعيّنة حيّة من RIP/EIP. DetectForeignThreadStart
   // فوق بيعتمد على عنوان البداية *المسجّل وقت إنشاء الـ thread*، وده بيتزيّف (thread
   // يبدأ بعنوان شرعي في ntdll/kernel32 وبعدين التنفيذ يتحوّل لكود محقون في ذاكرة
@@ -149,10 +162,10 @@ struct NativeCheckResult {
   bool parent_process_not_allowed = false;
 
   // 🔒 [المرحلة ٠ - تشخيص] عدّادات فحص الـ foreign thread (أو سبب أي early return)،
-  // معرّف البناء، ونتيجة الـ positive control (فاضية لو DETECTION_SELFTEST=0).
+  // ومعرّف البناء. لو الفحص «أعمى» (كل الـ threads فشل فتحها/الاستعلام عنها) بتبدأ
+  // بـ "BLIND:"، ولو وقف بدري بتبدأ بـ "early:" — Dart بيبلّغ عنهم (foreign_thread_blind).
   std::string foreign_thread_diag;
   std::string build_id;
-  std::string selftest;
 
   // 🔒 [المرحلة ١ - فحوصات بنيوية] راجع structural_checks.h.
   // thread المراقبة شغّال؟ (false = CreateThread فشل: fail-open بس بيتسجّل)
@@ -242,6 +255,15 @@ void ConfigureAppDirTrust(bool strict,
 // 🔒 [تقوية فحص الـ hooks] بيشغّل thread المراقبة (مرة واحدة، من main() بعد
 // الـ integrity). آمن يتنادى أكتر من مرة.
 void StartHookWatchdog();
+
+// 🔒 [تقوية الـ threads] بيتنادى من thread المراقبة البنيوي كل ~1-3.5 ثانية: بيدوّر على
+// thread بدايته في MEM_PRIVATE ويعمله latch لو اتأكّد (راجع native_checks.cpp).
+// آمن يتنادى من أي thread، ومتعدد المرات.
+void PollForeignThreadLatch();
+
+// 🔒 [فحص حاملي الـ handles] بيتنادى من thread المراقبة كل دورة، وبيعمل لقطة فعلية كل
+// ~7-13 ثانية بس (rate-limit جوّاه). بيستنى أول RunNativeChecks عشان قايمة الثقة.
+void PollHandleHolders();
 
 // 🔒 callback بيتنادى (من أي thread) لحظة ما الـ latch يتسجّل فيه hook جديد
 // (أول رصد، أو دالة حرجة جديدة). لازم يكون خفيف وغير blocking (بيعمل PostMessage

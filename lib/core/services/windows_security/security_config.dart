@@ -92,22 +92,30 @@ class SecurityConfig {
     // (الأب خلص/مقدرناش نوصله) عمره ما بيدخل هنا أصلًا — الشرط على suspicious
     // بس، فالطالب العادي (فاتح من الـexe الطبيعي) مش متأثر خالص.
     'parent_process': (true, true),
-    // 🔒 [الفحوصات البنيوية - خطة الحماية] كل فحص جديد بيبدأ «مراقبة فقط» (مفعّل ✗ +
-    // تقارير ✓) أسبوع على الأقل قبل الحجب، وقيس الـbaseline على أجهزة فيها
-    // antivirus وقارئات شاشة وHyper-V وRDP (أكتر مصادر الضوضاء). الإشارة بتدخل في
-    // تجميع الفئات (SecurityPolicy.minIndependentCategories) بس لو فحصها «مفعّل».
+    // 🔒 [الفحوصات البنيوية - خطة الحماية] مفعّلة افتراضيًا (مفعّل ✓ + تقارير ✓) بطلب
+    // منك. الإشارة بتدخل في تجميع الفئات (SecurityPolicy.minIndependentCategories)
+    // وفئتين مختلفتين في نفس الفحص = حجب لاصق؛ فئة واحدة لوحدها بتتسجّل وتتبلّغ بس
+    // (الاستثناء: structural_watchdog بيحجب لوحده لو المراقب وقف).
+    // ⚠️ الـbaseline اتقاس على جهاز واحد (Hyper-V بدون AV) — راجع التقارير
+    // (would_block / structural_memory) على أجهزة فيها antivirus وقارئات شاشة وRDP،
+    // وأي مفتاح يطلّع false positive تقدر تحوّله «مراقبة فقط» من لوحة التحكم.
     // ⚠️ الـids دي لازم تتضاف في lib/content/windowsSecurityConfigHelper.js في الباك
-    // إند بنفس الأسماء (لو مش موجودة هناك الافتراضي اللي هنا هو اللي بيشتغل).
+    // إند بنفس الأسماء وبنفس الافتراضي (لو مش موجودة هناك الافتراضي اللي هنا هو
+    // اللي بيشتغل، ولو موجودة بقيمة مختلفة قيمة الباك إند هي اللي بتكسب).
     //  structural_memory   : MEM_MAPPED تنفيذي + PE في ذاكرة مش image
     //  export_hooks        : hook على أي export في ntdll/kernelbase/kernel32/user32/win32u
     //  text_integrity      : .text/exec في موديولات التطبيق مقابل الملف على القرص
     //  structural_names    : أسماء threads/pipes (مؤيّد، مش بنيوي)
     //  structural_watchdog : نبض/تشغيل thread المراقبة البنيوي (fail-closed)
-    'structural_memory': (false, true),
-    'export_hooks': (false, true),
-    'text_integrity': (false, true),
-    'structural_names': (false, true),
-    'structural_watchdog': (false, true),
+    'structural_memory': (true, true),
+    'export_hooks': (true, true),
+    'text_integrity': (true, true),
+    'structural_names': (true, true),
+    'structural_watchdog': (true, true),
+    // 🔒 [فحص حاملي الـ handles] عمليات خارجية ماسكة handle علينا بصلاحيات حقن (مؤكَّدة في
+    // لقطتين). مؤيّد في فئة env: بيتجمّع مع إشارة من فئة تانية (ذاكرة/threads/تعديل كود)
+    // لحجب، ومش بيحجب لوحده (AV/EDR وأدوات شرعية ممكن تفتح handles كده).
+    'handle_holders': (true, true),
   };
 
   Map<String, bool> _enabled = <String, bool>{

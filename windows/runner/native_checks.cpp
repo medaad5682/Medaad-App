@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1842,8 +1843,463 @@ ForeignThreadFinding DetectForeignThreadStart(
                   static_cast<unsigned long>(d_first_status), d_no_addr,
                   d_in_mod, d_gone, d_trusted, d_flagged);
     best.diag = db;
+    // 🔒 [إغلاق ثغرة "الفحص بيتخطّى بصمت"] لو *كل* الـ threads (غير الحالي) فشل
+    // فتحها أو الاستعلام عن عنوان بدايتها، الفحص ما فحصش حاجة أصلًا. "فاضي" هنا
+    // مش معناه "سليم": بنعلّمها BLIND وDart بيبلّغ عنها (foreign_thread_blind).
+    const int checkable = d_total - d_self;
+    if (checkable > 0 && (d_open_fail + d_q_fail) >= checkable) {
+      best.diag = std::string("BLIND:") + db;
+    }
   }
   return best;
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [تقوية الـ threads] "latch" لأي thread بدايته المسجّلة في ذاكرة MEM_PRIVATE.
+//
+// المشكلة: الفحص الدوري بيشتغل كل ~4-7 ثواني، فأي thread حقن بيعيش أقل من كده
+// (thread تمهيدي بيحمّل الـ agent وبعدين يخلص) كان بيعدّي من بين الفحوصات. وبعدين
+// Dart كان بيطلب نفس العنوان في فحصين متتاليين، يعني الـ thread لازم يعيش >= 3 ثواني.
+//
+// الحل: thread المراقبة (كل ~1-3.5 ثانية) بينادي DoPollForeignThreadLatch:
+//   • لو لقى thread بدايته في MEM_PRIVATE: بيسجّله "pending" مع وقته.
+//   • في الفحص اللي بعده (>= kFtlConfirmMinGapMs): لو نفس العنوان لسه thread حي،
+//     أو الـ thread خلص بس الذاكرة لسه MEM_COMMIT + MEM_PRIVATE + تنفيذية (كود محقون
+//     مش بيتشال) = مؤكَّد. لو الذاكرة اتحرّرت = race عابر، بنرميه.
+//   • المؤكَّد "بيتقفل" (latch) لحد نهاية العملية، وRunNativeChecks بيرجّعه حتى لو
+//     الـ thread نفسه اختفى. Dart بيعتبره مؤكَّد فورًا (foreign_thread_latched).
+// مبيعتمدش على ListModules (PEB walk) عشان ما نعرّضش thread المراقبة لـ race مع الـ
+// loader: MEM_PRIVATE بنفسها معناها برّه أي موديول مربوط بملف.
+// ---------------------------------------------------------------------------
+constexpr ULONGLONG kFtlConfirmMinGapMs = 800;
+
+std::mutex g_ftl_mu;
+UINT_PTR g_ftl_pending = 0;
+ULONGLONG g_ftl_pending_tick = 0;
+UINT_PTR g_ftl_confirmed = 0;
+
+bool IsExecProtectFlag(DWORD p) {
+  return (p & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+               PAGE_EXECUTE_WRITECOPY)) != 0;
+}
+
+// أول thread (غير الحالي) بدايته في MEM_PRIVATE ومعمول commit، أو 0.
+UINT_PTR FindPrivateStartThread() {
+  const auto qit = GetNtQit();
+  if (!qit) return 0;
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  const DWORD pid = ::GetCurrentProcessId();
+  const DWORD self_tid = ::GetCurrentThreadId();
+  UINT_PTR found = 0;
+  THREADENTRY32 te;
+  te.dwSize = sizeof(te);
+  int guard = 0;
+  if (::Thread32First(snap, &te)) {
+    do {
+      if (++guard > 8192) break;
+      if (te.th32OwnerProcessID != pid || te.th32ThreadID == self_tid) continue;
+      HANDLE th = OpenThreadForStartQuery(te.th32ThreadID);
+      if (!th) continue;
+      PVOID start = nullptr;
+      const LONG st = qit(th, 9 /*ThreadQuerySetWin32StartAddress*/, &start,
+                          sizeof(start), nullptr);
+      ::CloseHandle(th);
+      if (st != 0 || !start) continue;
+      MEMORY_BASIC_INFORMATION mbi;
+      if (::VirtualQuery(start, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
+      if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE) {
+        found = reinterpret_cast<UINT_PTR>(start);
+        break;
+      }
+    } while (::Thread32Next(snap, &te));
+  }
+  ::CloseHandle(snap);
+  return found;
+}
+
+void DoPollForeignThreadLatch() {
+  const UINT_PTR live = FindPrivateStartThread();
+  const ULONGLONG now = ::GetTickCount64();
+  std::lock_guard<std::mutex> lk(g_ftl_mu);
+  if (g_ftl_confirmed != 0) return;
+  if (live != 0) {
+    if (g_ftl_pending == live) {
+      if (now - g_ftl_pending_tick >= kFtlConfirmMinGapMs) g_ftl_confirmed = live;
+    } else {
+      g_ftl_pending = live;
+      g_ftl_pending_tick = now;
+    }
+    return;
+  }
+  // مفيش thread حي دلوقتي: لو كان فيه pending، نشوف الكود لسه موجود ولا لأ.
+  if (g_ftl_pending == 0 || now - g_ftl_pending_tick < kFtlConfirmMinGapMs) return;
+  MEMORY_BASIC_INFORMATION mbi;
+  if (::VirtualQuery(reinterpret_cast<LPCVOID>(g_ftl_pending), &mbi,
+                     sizeof(mbi)) == sizeof(mbi) &&
+      mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE &&
+      IsExecProtectFlag(mbi.Protect)) {
+    g_ftl_confirmed = g_ftl_pending;
+  }
+  g_ftl_pending = 0;
+}
+
+UINT_PTR LatchedForeignThreadAddr() {
+  std::lock_guard<std::mutex> lk(g_ftl_mu);
+  return g_ftl_confirmed;
+}
+
+// ---------------------------------------------------------------------------
+// 🔒 [فحص حاملي الـ handles] مين *برّه* عمليتنا فاتح handle علينا بصلاحيات حقن؟
+//
+// أي أداة حقن/instrumentation (Frida وغيرها) لازم تفتح handle على عمليتنا بصلاحيات
+// PROCESS_CREATE_THREAD أو (PROCESS_VM_OPERATION + PROCESS_VM_WRITE) عشان تكتب كود
+// وتشغّله. وبتفضل ماسكاه طول الجلسة (في وضع spawn ماسكة handle الـ CreateProcess).
+// ده أثر بنيوي مش معتمد على أي اسم: حتى لو الأداة اتعمل لها rename أو اتبنت من جديد.
+//
+// الطريقة:
+//   1) NtQuerySystemInformation(SystemExtendedHandleInformation) = كل الـ handles في النظام.
+//   2) بنفتح handle على نفسنا ونلاقيه في اللقطة: ده بيدّينا index نوع "Process"
+//      وعنوان كائن عمليتنا في النواة (Object).
+//   3) عنوان الكائن موجود (الحالة العادية): أي handle من عملية تانية بنفس الـ Object
+//      وبصلاحيات حقن = حامل. بلاش أي استدعاء تاني.
+//      عنوان الكائن متصفّر (نسخ ويندوز الأحدث بتخفيه عن غير الأدمن): بنفلتر handles
+//      نوع Process بصلاحيات حقن من عمليات تانية، وبنعمل DuplicateHandle لكل واحد
+//      ونسأل GetProcessId: لو == عمليتنا يبقى بيشاور علينا (بسقف عدد ووقت).
+//   4) بنستبعد: عمليتنا، الأب (ماسك handle الـ CreateProcess طبيعي)، ملفات ويندوز
+//      (csrss/svchost...)، مجلد التطبيق، وأسماء القايمة الموثوقة. الباقي = حامل مشبوه.
+//   5) التأكيد: نفس العملية في لقطتين متتاليتين (~7-13 ثانية بينهم) = مؤكَّد، فالأدوات
+//      العابرة (Installer/Task Manager لحظة) مش بتتعدّ.
+// بيشتغل في thread المراقبة (مش في thread الفحص الدوري) لأن اللقطة ممكن توصل MBs.
+// مؤيّد بس في Dart (فئة env): مش بيحجب لوحده، لأن AV/EDR وأدوات مساعدة شرعية ممكن
+// تفتح handles كده.
+// ---------------------------------------------------------------------------
+struct HhEntryEx {
+  PVOID Object;
+  ULONG_PTR UniqueProcessId;
+  ULONG_PTR HandleValue;
+  ULONG GrantedAccess;
+  USHORT CreatorBackTraceIndex;
+  USHORT ObjectTypeIndex;
+  ULONG HandleAttributes;
+  ULONG Reserved;
+};
+
+struct HhInfoEx {
+  ULONG_PTR NumberOfHandles;
+  ULONG_PTR Reserved;
+  HhEntryEx Handles[1];
+};
+
+typedef LONG(NTAPI* NtQuerySystemInformationFn)(ULONG, PVOID, ULONG, PULONG);
+
+constexpr ULONG kHhSystemExtendedHandleInformation = 0x40;
+constexpr LONG kHhStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+constexpr size_t kHhMaxSnapshotBytes = 192u * 1024u * 1024u;
+constexpr int kHhMaxDupAttempts = 600;
+constexpr ULONGLONG kHhBudgetMs = 250;
+constexpr ULONGLONG kHhIntervalMs = 7000;
+constexpr ULONGLONG kHhIntervalJitterMs = 6000;
+
+struct HhHolder {
+  DWORD pid = 0;
+  ULONG access = 0;
+  std::string name;  // اسم الملف فقط (lowercase)
+};
+
+std::mutex g_hh_mu;
+std::vector<std::wstring> g_hh_trusted;
+bool g_hh_have_markers = false;
+ULONGLONG g_hh_next_tick = 0;
+std::set<DWORD> g_hh_prev;
+int g_hh_confirmed = 0;
+std::string g_hh_first;
+std::string g_hh_info;
+
+// صلاحيات تكفي لحقن كود: إنشاء thread، أو كتابة + عمليات ذاكرة.
+bool HhInjectionCapable(ULONG a) {
+  if ((a & PROCESS_CREATE_THREAD) != 0) return true;
+  const ULONG vm = PROCESS_VM_OPERATION | PROCESS_VM_WRITE;
+  return (a & vm) == vm;
+}
+
+std::wstring HhProcessPathLower(DWORD pid) {
+  HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return L"";
+  wchar_t buf[MAX_PATH * 2] = {};
+  DWORD n = ARRAYSIZE(buf);
+  std::wstring out;
+  if (::QueryFullProcessImageNameW(h, 0, buf, &n) && n > 0 && n < ARRAYSIZE(buf)) {
+    out = LowerW(std::wstring(buf, n));
+  }
+  ::CloseHandle(h);
+  return out;
+}
+
+DWORD HhParentPid() {
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  const DWORD pid = ::GetCurrentProcessId();
+  DWORD ppid = 0;
+  PROCESSENTRY32W pe;
+  pe.dwSize = sizeof(pe);
+  if (::Process32FirstW(snap, &pe)) {
+    do {
+      if (pe.th32ProcessID == pid) {
+        ppid = pe.th32ParentProcessID;
+        break;
+      }
+    } while (::Process32NextW(snap, &pe));
+  }
+  ::CloseHandle(snap);
+  return ppid;
+}
+
+// بيعمل لقطة واحدة. [holders] = الحاملين المشبوهين (بعد الاستبعاد)، [info] = أرقام
+// التشخيص (أو early:<سبب>). بيرمي استثناء (bad_alloc) فاللي بينادي لازم يمسكه.
+void ScanHandleHolders(const std::vector<std::wstring>& trusted,
+                       std::vector<HhHolder>* holders, std::string* info) {
+  const ULONGLONG t0 = ::GetTickCount64();
+  HMODULE nt = ::GetModuleHandleW(L"ntdll.dll");
+  const auto nqsi = nt ? reinterpret_cast<NtQuerySystemInformationFn>(
+                             ::GetProcAddress(nt, "NtQuerySystemInformation"))
+                       : nullptr;
+  if (!nqsi) {
+    *info = "early:no_NtQuerySystemInformation";
+    return;
+  }
+  const DWORD pid = ::GetCurrentProcessId();
+  HANDLE self = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!self) {
+    char eb[48];
+    std::snprintf(eb, sizeof(eb), "early:open_self(%lu)", ::GetLastError());
+    *info = eb;
+    return;
+  }
+
+  std::vector<BYTE> buf(4u * 1024u * 1024u);
+  ULONG ret = 0;
+  LONG st = kHhStatusInfoLengthMismatch;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    st = nqsi(kHhSystemExtendedHandleInformation, buf.data(),
+              static_cast<ULONG>(buf.size()), &ret);
+    if (st != kHhStatusInfoLengthMismatch) break;
+    const size_t want =
+        std::max<size_t>(buf.size() * 2, static_cast<size_t>(ret) + (1u << 20));
+    if (want > kHhMaxSnapshotBytes) break;
+    buf.resize(want);
+  }
+  if (st != 0) {
+    ::CloseHandle(self);
+    char eb[64];
+    std::snprintf(eb, sizeof(eb), "early:nt_status=0x%lX",
+                  static_cast<unsigned long>(st));
+    *info = eb;
+    return;
+  }
+
+  const HhInfoEx* hi = reinterpret_cast<const HhInfoEx*>(buf.data());
+  const size_t header = offsetof(HhInfoEx, Handles);
+  size_t n = static_cast<size_t>(hi->NumberOfHandles);
+  if (header > buf.size()) n = 0;
+  else n = std::min(n, (buf.size() - header) / sizeof(HhEntryEx));
+
+  // handle نفسنا في اللقطة → index نوع Process + عنوان الكائن.
+  const HhEntryEx* own = nullptr;
+  for (size_t i = 0; i < n; ++i) {
+    const HhEntryEx& e = hi->Handles[i];
+    if (e.UniqueProcessId == static_cast<ULONG_PTR>(pid) &&
+        e.HandleValue == reinterpret_cast<ULONG_PTR>(self)) {
+      own = &e;
+      break;
+    }
+  }
+  if (!own) {
+    ::CloseHandle(self);
+    char eb[48];
+    std::snprintf(eb, sizeof(eb), "early:self_not_in_snapshot(h=%llu)",
+                  static_cast<unsigned long long>(n));
+    *info = eb;
+    return;
+  }
+  const USHORT ptype = own->ObjectTypeIndex;
+  PVOID const own_obj = own->Object;
+  const bool obj_ok = own_obj != nullptr;
+
+  struct Hit {
+    DWORD pid;
+    ULONG access;
+    ULONG_PTR handle;
+  };
+  std::vector<Hit> matched;
+  std::vector<Hit> cands;
+  for (size_t i = 0; i < n; ++i) {
+    const HhEntryEx& e = hi->Handles[i];
+    if (e.ObjectTypeIndex != ptype) continue;
+    if (e.UniqueProcessId == static_cast<ULONG_PTR>(pid)) continue;
+    if (!HhInjectionCapable(e.GrantedAccess)) continue;
+    const Hit h{static_cast<DWORD>(e.UniqueProcessId), e.GrantedAccess,
+                e.HandleValue};
+    if (obj_ok) {
+      if (e.Object == own_obj) matched.push_back(h);
+    } else {
+      cands.push_back(h);
+    }
+  }
+  ::CloseHandle(self);
+
+  int d_dup_tried = 0, d_dup_ok = 0, d_denied = 0, d_nores = 0;
+  bool capped = false;
+  if (!obj_ok) {
+    std::sort(cands.begin(), cands.end(),
+              [](const Hit& a, const Hit& b) { return a.pid < b.pid; });
+    DWORD cur_pid = 0;
+    HANDLE hp = nullptr;
+    bool skip_pid = false;
+    for (const Hit& c : cands) {
+      if (d_dup_tried >= kHhMaxDupAttempts ||
+          ::GetTickCount64() - t0 > kHhBudgetMs) {
+        capped = true;
+        break;
+      }
+      if (c.pid != cur_pid) {
+        if (hp) ::CloseHandle(hp);
+        cur_pid = c.pid;
+        skip_pid = false;
+        hp = ::OpenProcess(PROCESS_DUP_HANDLE, FALSE, cur_pid);
+        if (!hp) {
+          skip_pid = true;
+          ++d_denied;
+        }
+      }
+      if (skip_pid) continue;
+      ++d_dup_tried;
+      HANDLE dup = nullptr;
+      if (!::DuplicateHandle(hp, reinterpret_cast<HANDLE>(c.handle),
+                             ::GetCurrentProcess(), &dup, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS) ||
+          !dup) {
+        continue;
+      }
+      ++d_dup_ok;
+      const DWORD target = ::GetProcessId(dup);
+      ::CloseHandle(dup);
+      if (target == 0) {
+        ++d_nores;
+      } else if (target == pid) {
+        matched.push_back(c);
+      }
+    }
+    if (hp) ::CloseHandle(hp);
+  }
+
+  // دمج حسب العملية (الصلاحيات بتتجمّع) ثم تصنيف.
+  std::map<DWORD, ULONG> by_pid;
+  for (const Hit& m : matched) by_pid[m.pid] |= m.access;
+
+  const std::wstring app_dir = AppDirLower();
+  const std::wstring win_dir = WindowsDirLower();
+  const DWORD ppid = HhParentPid();
+  int d_parent = 0, d_trusted = 0, d_nopath = 0;
+  for (const auto& kv : by_pid) {
+    const DWORD hpid = kv.first;
+    if (hpid == ppid) {
+      ++d_parent;
+      continue;
+    }
+    const std::wstring lpath = HhProcessPathLower(hpid);
+    if (lpath.empty()) {  // محمية (PPL) أو خلصت: مقدرناش نحكم
+      ++d_nopath;
+      continue;
+    }
+    if (IsInTrustedWindowsDir(lpath, win_dir) || StartsWith(lpath, app_dir)) {
+      ++d_trusted;
+      continue;
+    }
+    const std::wstring lname = BaseName(lpath);
+    bool marker = false;
+    for (const std::wstring& t : trusted) {
+      if (!t.empty() && lname.find(t) != std::wstring::npos) {
+        marker = true;
+        break;
+      }
+    }
+    if (marker) {
+      ++d_trusted;
+      continue;
+    }
+    HhHolder h;
+    h.pid = hpid;
+    h.access = kv.second;
+    h.name = Narrow(lname);
+    holders->push_back(std::move(h));
+  }
+
+  char ib[220];
+  std::snprintf(ib, sizeof(ib),
+                "h=%llu pt=%u obj=%s cand=%llu dup=%d/%d denied=%d noRes=%d "
+                "matched=%llu parent=%d trusted=%d noPath=%d cap=%d ms=%llu",
+                static_cast<unsigned long long>(n),
+                static_cast<unsigned>(ptype), obj_ok ? "ok" : "hidden",
+                static_cast<unsigned long long>(obj_ok ? matched.size()
+                                                       : cands.size()),
+                d_dup_ok, d_dup_tried, d_denied, d_nores,
+                static_cast<unsigned long long>(by_pid.size()), d_parent,
+                d_trusted, d_nopath, capped ? 1 : 0,
+                static_cast<unsigned long long>(::GetTickCount64() - t0));
+  *info = ib;
+}
+
+void DoPollHandleHolders() {
+  const ULONGLONG now = ::GetTickCount64();
+  std::vector<std::wstring> trusted;
+  {
+    std::lock_guard<std::mutex> lk(g_hh_mu);
+    if (!g_hh_have_markers) return;  // لسه ما اتنادش RunNativeChecks (قايمة الثقة ناقصة)
+    if (now < g_hh_next_tick) return;
+    g_hh_next_tick = now + kHhIntervalMs + ((now * 2654435761ULL) % kHhIntervalJitterMs);
+    trusted = g_hh_trusted;
+  }
+
+  std::vector<HhHolder> holders;
+  std::string info;
+  ScanHandleHolders(trusted, &holders, &info);
+
+  std::lock_guard<std::mutex> lk(g_hh_mu);
+  std::set<DWORD> cur;
+  for (const HhHolder& h : holders) cur.insert(h.pid);
+  int confirmed = 0;
+  std::string first;
+  std::string seen;
+  int shown = 0;
+  for (const HhHolder& h : holders) {
+    char eb[96];
+    std::snprintf(eb, sizeof(eb), "%s(%lu):0x%lX", h.name.c_str(),
+                  static_cast<unsigned long>(h.pid),
+                  static_cast<unsigned long>(h.access));
+    if (shown < 3) {
+      if (!seen.empty()) seen += ",";
+      seen += eb;
+      ++shown;
+    }
+    if (g_hh_prev.count(h.pid) != 0) {
+      ++confirmed;
+      if (first.empty()) first = eb;
+    }
+  }
+  g_hh_prev = cur;
+  g_hh_confirmed = confirmed;
+  g_hh_first = first;
+  g_hh_info = info + " holders=" + std::to_string(holders.size()) +
+              " confirmed=" + std::to_string(confirmed) +
+              (seen.empty() ? "" : " cur=[" + seen + "]");
+}
+
+void FillHandleHolders(NativeCheckResult* r) {
+  std::lock_guard<std::mutex> lk(g_hh_mu);
+  r->handle_holders = g_hh_confirmed;
+  r->handle_holders_first = g_hh_first;
+  r->handle_holders_info = g_hh_info;
 }
 
 // ---------------------------------------------------------------------------
@@ -2235,6 +2691,22 @@ void ConfigureAppDirTrust(bool strict,
 
 void StartHookWatchdog() { DoStartHookWatchdog(); }
 
+void PollHandleHolders() {
+  try {
+    DoPollHandleHolders();
+  } catch (...) {
+    // fail-open: أي استثناء (bad_alloc على لقطة كبيرة...) = مفيش حكم.
+  }
+}
+
+void PollForeignThreadLatch() {
+  try {
+    DoPollForeignThreadLatch();
+  } catch (...) {
+    // fail-open: أي استثناء = مفيش حكم.
+  }
+}
+
 void SetHookEnforced(bool enforced) { g_hook_enforced.store(enforced); }
 
 bool HookGateAllowsSecret() { return DoHookGateAllowsSecret(); }
@@ -2278,6 +2750,12 @@ NativeCheckResult RunNativeChecks(
 
   const std::wstring app_dir = AppDirLower();
   const std::wstring win_dir = WindowsDirLower();
+
+  {  // قايمة الثقة لفحص حاملي الـ handles (بيشتغل في thread المراقبة)
+    std::lock_guard<std::mutex> lk(g_hh_mu);
+    g_hh_trusted = trusted;
+    g_hh_have_markers = true;
+  }
 
   const std::vector<LoadedModule> modules = ListModules();
   r.module_count = static_cast<int>(modules.size());
@@ -2329,6 +2807,30 @@ NativeCheckResult RunNativeChecks(
     r.foreign_thread_signal = ft.signal;
     r.foreign_thread_path = ft.path;
     r.foreign_thread_diag = ft.diag;
+
+    // 🔒 [تقوية الـ threads] نحدّث الـ latch من هنا كمان، ولو فيه thread private-start
+    // مؤكَّد (حتى لو اختفى) بنرجّعه بدل "مفيش". راجع DoPollForeignThreadLatch.
+    try {
+      DoPollForeignThreadLatch();
+    } catch (...) {
+      // fail-open
+    }
+    const UINT_PTR latched_addr = LatchedForeignThreadAddr();
+    if (latched_addr != 0) {
+      char lb[40];
+      std::snprintf(lb, sizeof(lb), "thread:%llx:private",
+                    static_cast<unsigned long long>(latched_addr));
+      const std::string lat = lb;
+      const bool cur_private =
+          ft.signal.size() > 8 &&
+          ft.signal.compare(ft.signal.size() - 8, 8, ":private") == 0;
+      if (!cur_private || ft.signal == lat) {
+        r.foreign_thread_signal = lat;
+        if (!cur_private) r.foreign_thread_path.clear();
+        r.foreign_thread_latched = true;
+      }
+      r.foreign_thread_diag += std::string(" latch=") + (lb + 7);
+    }
   }
 
   // 🔒 [الفحوصات البنيوية] مستقلة عن الأسماء: ذاكرة تنفيذية غير مربوطة بملف،
@@ -2336,6 +2838,9 @@ NativeCheckResult RunNativeChecks(
   // بتتنفّذ في thread مراقبة خاص (structural_checks.cpp) + لقطة سريعة من هنا
   // (مكان وتوقيت تاني). راجع structural_checks.h.
   FillStructuralResult(&r);
+
+  // 🔒 [فحص حاملي الـ handles] آخر نتيجة من thread المراقبة (PollHandleHolders).
+  FillHandleHolders(&r);
 
   // 🔒 [بند 3] عيّنة حيّة من RIP/EIP لـ threads بدايتها المسجّلة "نضيفة" (راجع
   // ProbeLiveThreadIp). مرة كل ~15 ثانية بس؛ باقي الفحوصات الدورية بترجّع آخر حالة.

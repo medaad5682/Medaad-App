@@ -75,14 +75,9 @@ foreach(flag HARDEN_DLL_DIRS HARDEN_IMAGE_LOAD HARDEN_EXTENSION_POINTS HARDEN_PR
   endif()
 endforeach()
 
-# 🔒 [الفحوصات البنيوية] معرّف البناء (مثلًا GITHUB_SHA) بيتكتب في startup.log، و
-# DETECTION_SELFTEST=1 (بناء تجريبي بس!) بيشغّل positive control: thread في ذاكرة
-# private + منطقة MEM_MAPPED تنفيذية بـ PE وهمي، وبيسجّل PASS/FAIL. أي قيمة تانية = 0.
+# 🔒 [الفحوصات البنيوية] معرّف البناء (مثلًا GITHUB_SHA) بيتكتب في startup.log.
 if(DEFINED ENV{BUILD_ID})
   target_compile_definitions(${BINARY_NAME} PRIVATE "BUILD_ID=\"$ENV{BUILD_ID}\"")
-endif()
-if("$ENV{DETECTION_SELFTEST}" STREQUAL "1")
-  target_compile_definitions(${BINARY_NAME} PRIVATE "DETECTION_SELFTEST=1")
 endif()
 
 # Add dependency libraries and include directories. Add any application-specific

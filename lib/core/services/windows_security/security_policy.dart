@@ -96,11 +96,12 @@ class SecurityPolicy {
   static const int execFastScanIntervalMs = 600;
   static const int execFastScanJitterMs = 300;
 
-  /// 🔒 [بند 3] true (مفعّل افتراضيًا بقرارك) = عيّنة RIP/EIP الحيّة المؤكَّدة (thread عنوان بدايته شرعي لكن
-  /// بينفّذ من ذاكرة private) بتتحوّل لـ foreign thread مؤكَّد وبتدخل في نفس مسار
-  /// الحجب (foreign_thread: إشارة ضعيفة بتتعدّ، أو instrumentation_confirmed لو
-  /// معاها إشارة مستقلة). false = تقرير فقط (live_rip / live_rip_unconfirmed) ومفيش
-  /// حجب أبدًا.
+  /// 🔒 [بند 3] true (القيمة الحالية، مفعّلة بقرارك) = عيّنة RIP/EIP الحيّة المؤكَّدة
+  /// (thread عنوان بدايته شرعي لكن بينفّذ من ذاكرة private) بتتحوّل لـ foreign
+  /// thread مؤكَّد وبتدخل في مسار الحجب *كإشارة ضعيفة فقط*: بتتعدّ، أو بتتحوّل لـ
+  /// instrumentation_confirmed لو معاها إشارة مستقلة من فئة تانية. عمرها ما
+  /// بتحجب لوحدها (عكس [privateStartThreadStandaloneBlock]) لأنها أكتر عرضة
+  /// للـ false positive. false = تقرير فقط (live_rip / live_rip_unconfirmed).
   ///
   /// ⚠️ لسه ما اتجرّبش على أجهزة حقيقية (لو ظهر false positive حوّله false = تقرير فقط، event=live_rip): كود Dart
   /// الـAOT وتعريفات الجرافيكس (WARP JIT) بينفّذوا من ذاكرة private بشكل شرعي،
@@ -122,6 +123,17 @@ class SecurityPolicy {
   /// بيتقفل وإحنا بنقرأه، أو فحص دوري + فحص [guard] ورا بعض في نفس اللحظة)،
   /// والفحص الدوري كل 4–7 ثواني فالتأكيد بياخد فحص واحد زيادة بس.
   static const int foreignThreadConfirmMinGapMs = 3000;
+
+  /// 🔒 true = thread *عنوان بدايته المسجّل* في ذاكرة MEM_PRIVATE برّه كل الموديولات
+  /// ومؤكَّد في فحصين متتاليين = حجب قوي لاصق لوحده (instrumentation_confirmed)،
+  /// من غير ما يستنى إشارة تانية. ده توقيع manual mapping / shellcode الصريح، وتطبيق
+  /// عادي بيبدأ threads في ذاكرة private نادر جدًا (بعض منتجات الـ AV/overlay ممكن
+  /// تعمل كده، فلو ظهر false positive أقفل/حوّل مفتاح foreign_thread من اللوحة، أو
+  /// خلّي الثابت ده false فيرجع زي الأول). عيّنة RIP الحيّة مش داخلة هنا (راجع
+  /// [liveRipEnforced]). الـ thread اللي native عمله latch (foreignThreadLatched)
+  /// بيتأكد فورًا من غير ما يستنى [foreignThreadConfirmMinGapMs].
+  /// false = الـ thread الـ private بيفضل يحتاج إشارة مدعِّمة.
+  static const bool privateStartThreadStandaloneBlock = true;
 
   /// 🔒 [تحسين الدقة - ٣] نمو RWX "بسيط" (تحت [rwxGrowthThreshold]) بيعدّ كإشارة
   /// مدعِّمة مع الـthread الغريب. لوحده ما بيحجبش (العتبة الأصلية لسه 8)؛ بس مع
@@ -164,15 +176,9 @@ class SecurityPolicy {
 
   /// 🔒 false (حسب الخطة) = الأب «غير المسموح» (مش explorer.exe) مؤيّد بس، مش حاجب
   /// لوحده (cmd/PowerShell/Terminal/launchers شرعية = مساحة false positive). الأب
-  /// «المشبوه» بالاسم (ثنائيات فريدا) لسه بيحجب زي الأول إلا لو ablation شغّال.
+  /// «المشبوه» بالاسم (ثنائيات فريدا) لسه بيحجب زي الأول.
   /// ⚠️ بيخفّف حجب كان بيحصل لوحده قبل كده: لو عايز ترجّعه خلّيه true.
   static const bool parentNotAllowedStandaloneBlock = false;
-
-  /// 🧪 اختبار ablation (بناء تجريبي بس): true = بيقفل *كل* فحوصات الأسماء (موديول
-  /// frida-agent، المنفذ 27042، الأب المشبوه، أسماء threads، pipes، أدوات معروفة)،
-  /// وبعدها شغّل نفس سكربت الـfootprint: لازم الفحوصات البنيوية لوحدها تطلع إشارتين
-  /// مستقلتين على الأقل في كل سيناريو. ⚠️ لازم يرجع false في أي بناء release.
-  static const bool ablationDisableNameChecks = false;
 
   /// 🔒 نبض thread المراقبة البنيوي: لو العدّاد فضل ثابت المدة دي (ثواني) يبقى المراقب
   /// اتعطّل/اتوقّف (fail-closed، بيتحجب حسب مفتاح structural_watchdog). النبض
@@ -207,5 +213,5 @@ class SecurityPolicy {
       'minCategories=$minIndependentCategories '
       'dbgFlagsAlone=$debuggerFlagsStandaloneBlock '
       'parentNotAllowedAlone=$parentNotAllowedStandaloneBlock '
-      'ablation=$ablationDisableNameChecks';
+      'privateStartAlone=$privateStartThreadStandaloneBlock';
 }

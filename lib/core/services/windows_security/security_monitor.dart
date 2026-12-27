@@ -49,6 +49,7 @@ class _ForeignThread {
     required this.kind,
     required this.path,
     required this.confirmed,
+    this.fromLiveRip = false,
   });
 
   /// `thread:<hex>:<kind>` زي ما جت من الـ runner.
@@ -63,8 +64,15 @@ class _ForeignThread {
   /// نفس العنوان اتشاف في فحصين متتاليين بينهم [SecurityPolicy.foreignThreadConfirmMinGapMs] على الأقل.
   final bool confirmed;
 
+  /// true = الإشارة جاية من عيّنة RIP الحيّة (thread بدايته شرعية)، false = من
+  /// عنوان البداية المسجّل. الأولى أضعف (JIT/تعريفات GPU ممكن تنفّذ من private).
+  final bool fromLiveRip;
+
   /// MEM_PRIVATE = توقيع manual mapping الحقيقي (الوحيد اللي بيتصعّد للدمج).
   bool get isPrivate => kind == 'private';
+
+  /// thread *بدايته المسجّلة* في MEM_PRIVATE (مش عيّنة RIP): أقوى إشارة thread عندنا.
+  bool get isPrivateStart => isPrivate && !fromLiveRip;
 
   String get detail => path.isEmpty ? signal : '$signal @ $path';
 }
@@ -189,6 +197,7 @@ class SecurityMonitor {
   int? _lastStructBeat;
   DateTime? _lastStructBeatChange;
   int _structScanCount = 0;
+  DateTime? _lastStructCheckAt;
   String _lastCategoryKey = '';
 
   /// آخر قيمة enforce اتبعتت لـ native (null = لسه ما اتبعتتش).
@@ -803,6 +812,7 @@ class SecurityMonitor {
     if (native != null) _firstScanRwx ??= native.rwxPrivate;
     // 🔒 [بند 3] لو الفحص العادي (عنوان البداية المسجّل) ما لقطش حاجة، نرجع لعيّنة
     // RIP/EIP الحيّة (thread عنوان بدايته شرعي لكنه بينفّذ من ذاكرة private).
+    if (native != null) _reportForeignThreadBlind(native);
     final ft = _trackForeignThread(native) ?? _liveRipAsForeignThread(native);
 
     // ── قوية ──
@@ -849,7 +859,7 @@ class SecurityMonitor {
       }
     }
 
-    if (cfg.runs('frida') && !SecurityPolicy.ablationDisableNameChecks) {
+    if (cfg.runs('frida')) {
       if (native != null && native.frida) {
         final d = _gate(_Detection(SecurityBlockReason.instrumentation,
             'instrumentation', 'module:${native.fridaModule}',
@@ -877,7 +887,6 @@ class SecurityMonitor {
     // وطبيعية جدًا) مالوش أي تأثير هنا خالص، ومتعمّد كده.
     if (native != null &&
         native.parentProcessSuspicious &&
-        !SecurityPolicy.ablationDisableNameChecks &&
         cfg.runs('parent_process')) {
       final d = _gate(_Detection(
           SecurityBlockReason.suspiciousParent,
@@ -1056,6 +1065,24 @@ class SecurityMonitor {
     // مستقلتين تمامًا (واحدة من قايمة threads والتانية من الموديولات/الذاكرة)،
     // فاحتمال تصادمهم العرضي في نفس اللحظة ضعيف جدًا حتى لو كل واحدة لوحدها مش
     // قطعية. الـthread لوحده (من غير مدعِّم) بيفضل في المسار الحذر تحت.
+    // 🔒 thread بدايته المسجّلة في MEM_PRIVATE ومؤكَّد في فحصين = حجب قوي لوحده
+    // (راجع SecurityPolicy.privateStartThreadStandaloneBlock). عيّنة RIP الحيّة
+    // مش داخلة هنا: بتفضل تحتاج إشارة مدعِّمة من الشرط اللي بعده.
+    if (ft != null &&
+        ft.confirmed &&
+        ft.isPrivateStart &&
+        SecurityPolicy.privateStartThreadStandaloneBlock) {
+      SecurityLog.write('scan',
+          'foreign thread (private start, confirmed) -> instrumentation_confirmed standalone (${ft.detail})');
+      final d = _gate(_Detection(
+          SecurityBlockReason.instrumentationConfirmed,
+          'instrumentation_confirmed',
+          'private_start_thread: ${ft.detail}',
+          strong: true,
+          checkId: 'foreign_thread'));
+      if (d != null) return d;
+    }
+
     if (ft != null && native != null && ft.confirmed && ft.isPrivate) {
       final corroborators = <String>[];
       if (native.frida) corroborators.add('frida_module:${native.fridaModule}');
@@ -1223,7 +1250,6 @@ class SecurityMonitor {
     // حساسة: حجب فوري بالاسم، من غير ما نستنى تأكيد الإشارة الضعيفة.
     if (operation != null &&
         SecurityPolicy.highConfidenceToolOps.contains(operation) &&
-        !SecurityPolicy.ablationDisableNameChecks &&
         cfg.runs('known_tool_hc')) {
       try {
         final hc = TamperGuard.detectHighConfidenceTool();
@@ -1258,7 +1284,7 @@ class SecurityMonitor {
           'foreign thread seen once (${ft.detail}) — waiting for confirmation in the next scan');
     }
 
-    if (cfg.runs('known_tool') && !SecurityPolicy.ablationDisableNameChecks) {
+    if (cfg.runs('known_tool')) {
       try {
         final tool = TamperGuard.detectKnownTool();
         if (tool != null) {
@@ -1300,7 +1326,6 @@ class SecurityMonitor {
     final out = <String, List<String>>{};
     void add(String cat, String sig) =>
         out.putIfAbsent(cat, () => <String>[]).add(sig);
-    final nameChecks = !SecurityPolicy.ablationDisableNameChecks;
 
     // ذاكرة
     if (on('structural_memory')) {
@@ -1349,7 +1374,12 @@ class SecurityMonitor {
     if (n.parentProcessNotAllowed && on('parent_process')) {
       add('env', 'parent:${n.parentProcessName}');
     }
-    if (nameChecks && on('structural_names')) {
+    // 🔒 حاملو handles بصلاحيات حقن (بنيوي، مش بالأسماء): فئة env (مؤيّد).
+    if (on('handle_holders') && n.handleHolders > 0) {
+      add('env',
+          'handle_holders=${n.handleHolders}(${n.handleHoldersFirst})');
+    }
+    if (on('structural_names')) {
       if (n.fridaThreadNames > 0) {
         add('env', 'thread_names=${n.fridaThreadNames}');
       }
@@ -1368,6 +1398,16 @@ class SecurityMonitor {
   _Detection? _structuralWatchdog(NativeCheckResult n) {
     _structScanCount++;
     final now = DateTime.now();
+    // 🔒 فجوة طويلة بين فحصين (سكون/hibernate، أو الجهاز واقف) = النبض متأخر
+    // بسبب الجهاز مش بسبب تعطيل: نصفّر عدّاد الوقوف بدل ما نحجب بعد الاستيقاظ.
+    final prevCheck = _lastStructCheckAt;
+    _lastStructCheckAt = now;
+    if (prevCheck != null &&
+        now.difference(prevCheck).inSeconds >=
+            SecurityPolicy.structuralStallSeconds) {
+      _lastStructBeatChange = now;
+      return null;
+    }
     String? detail;
     if (!n.structuralActive) {
       if (_structScanCount > SecurityPolicy.structuralInactiveGraceScans) {
@@ -1417,10 +1457,35 @@ class SecurityMonitor {
     if (n.textMismatch.isNotEmpty) {
       rep('text_integrity', 'text_mismatch', n.textMismatch);
     }
-    if (!SecurityPolicy.ablationDisableNameChecks &&
-        (n.fridaThreadNames > 0 || n.fridaPipes > 0)) {
+    if (n.handleHolders > 0) {
+      rep('handle_holders', 'handle_holders',
+          '${n.handleHolders} ${n.handleHoldersFirst} | ${n.handleHoldersInfo}');
+    }
+    if (n.fridaThreadNames > 0 || n.fridaPipes > 0) {
       rep('structural_names', 'structural_names',
           'thread_names=${n.fridaThreadNames}(${n.fridaThreadNamesFirst}) pipes=${n.fridaPipes}');
+    }
+  }
+
+  bool _blindLogged = false;
+
+  /// 🔒 فحص الـ foreign thread «الأعمى»: لو native ما قدرش يفتح/يستعلم عن *أي*
+  /// thread (`BLIND:` في ftDiag) أو وقف بدري (`early:`)، يبقى "مفيش إشارة" معناها
+  /// "ما فحصناش" مش "سليم". بنبلّغ عنه (تقرير فقط، fail-open) عشان ما يعدّيش بصمت.
+  void _reportForeignThreadBlind(NativeCheckResult n) {
+    if (!SecurityConfig.instance.runs('foreign_thread')) return;
+    final d = n.foreignThreadDiag;
+    final blind = d.startsWith('BLIND:') || d.startsWith('early:');
+    if (!blind) {
+      _blindLogged = false;
+      return;
+    }
+    SecurityReporter.report('foreign_thread_blind',
+        detail: d, enforced: false, checkId: 'foreign_thread');
+    if (!_blindLogged) {
+      _blindLogged = true;
+      SecurityLog.write('scan',
+          'foreign-thread scan is BLIND — no thread could be checked ($d)');
     }
   }
 
@@ -1449,6 +1514,14 @@ class SecurityMonitor {
       _ftConfirmed = true;
       SecurityLog.write('scan',
           'foreign thread CONFIRMED (same address in consecutive scans): ${native.foreignThreadSignal}');
+    }
+    // 🔒 [تقوية الـ threads] native أكّده بنفسه (فحصين من thread المراقبة أو الكود لسه
+    // موجود بعد ما الـ thread خلص): مش محتاجين نستنى فحصين Dart كمان، وده بيغطّي
+    // الـ threads القصيرة اللي كانت بتعدّي بين الفحوصات.
+    if (!_ftConfirmed && native.foreignThreadLatched) {
+      _ftConfirmed = true;
+      SecurityLog.write('scan',
+          'foreign thread CONFIRMED in native (latched): ${native.foreignThreadSignal}');
     }
     return _ForeignThread(
       signal: native.foreignThreadSignal,
@@ -1488,7 +1561,7 @@ class SecurityMonitor {
   /// 🔒 [بند 3] بيحوّل عيّنة RIP/EIP الحيّة (native) لـ [_ForeignThread] مؤكَّد عشان
   /// تدخل في نفس مسار الحجب/الدمج بتاع الـthread الغريب. التأكيد (عيّنتين متتاليتين
   /// على نفس منطقة الذاكرة) بيحصل في native، فهنا confirmed = true دايمًا.
-  /// لو [SecurityPolicy.liveRipEnforced] = false (الافتراضي) بيتسجّل ويتبلّغ تقرير
+  /// لو [SecurityPolicy.liveRipEnforced] = false (الافتراضي الحالي true) بيتسجّل ويتبلّغ تقرير
   /// فقط ويرجّع null (مفيش حجب). نفس مفتاح foreign_thread في لوحة التحكم.
   _ForeignThread? _liveRipAsForeignThread(NativeCheckResult? native) {
     if (native == null || !SecurityConfig.instance.runs('foreign_thread')) {
@@ -1517,7 +1590,11 @@ class SecurityMonitor {
       return null;
     }
     return _ForeignThread(
-        signal: confirmed, kind: 'private', path: '', confirmed: true);
+        signal: confirmed,
+        kind: 'private',
+        path: '',
+        confirmed: true,
+        fromLiveRip: true);
   }
 
   /// true لو التعطيل المشبوه اتأكد (وصلنا لعتبة الفشل المتتالي). الحجب/المراقبة/

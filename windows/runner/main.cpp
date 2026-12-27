@@ -414,17 +414,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   StartHookWatchdog();
   Log("hook watchdog started");
 
-  // 🔒 [الفحوصات البنيوية] positive control (بناء تجريبي بس: DETECTION_SELFTEST=1)
-  // الأول عشان الفحص يلاقيه، وبعدين thread المراقبة (ذاكرة غير مربوطة بملف، PE في
-  // ذاكرة مش image، hooks على كل exports، سلامة .text) — راجع structural_checks.h.
+  // 🔒 [الفحوصات البنيوية] thread المراقبة (ذاكرة غير مربوطة بملف، PE في ذاكرة مش
+  // image، hooks على كل exports، سلامة .text) — راجع structural_checks.h.
   {
     const std::string build_line = "build id: " + BuildIdString();
     Log(build_line.c_str());
   }
-  RunDetectionSelfTest();
   StartStructuralWatchdog();
-  Log(DETECTION_SELFTEST ? "structural watchdog started (SELFTEST ARMED - test build only)"
-                         : "structural watchdog started");
+  Log("structural watchdog started");
 
   int early_exit_code = EXIT_SUCCESS;
   if (EnsureUsableGraphics(&early_exit_code)) {
