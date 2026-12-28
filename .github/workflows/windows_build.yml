@@ -202,12 +202,32 @@ jobs:
           Get-ChildItem $dir -Name | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      # الـ artifact بيتضغط تلقائيًا: حمّله وفكّه وشغّل Medaad.exe
+      # 📁 بنحط Release جوه فولدر Medaad ونرفع الفولدر الأب (dist)، فالـ zip بيبقى
+      # جواه Medaad\... وأي فك "Extract here" بيعمل فولدر بدل ما يرمي الملفات
+      # على جذر الدرايف (كان بيعمل unexpected_file في فحص السلامة).
+      # ⚠️ لازم بعد توليد المانيفست (آخر خطوة بتلمس Release): النسخ هنا من غير
+      # أي تعديل في الملفات، والمانيفست مساراته نسبية فمش بيتأثر.
+      - name: Stage into top-level folder
+        shell: pwsh
+        run: |
+          $src = "build\windows\x64\runner\Release"
+          $dst = "dist\Medaad"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "$src\*" $dst -Recurse -Force
+          if (-not (Test-Path "$dst\Medaad.exe")) {
+            Write-Error "Medaad.exe missing from $dst"
+            exit 1
+          }
+          $a = (Get-ChildItem $src -Recurse -File).Count
+          $b = (Get-ChildItem $dst -Recurse -File).Count
+          if ($a -ne $b) { Write-Error "File count mismatch: $a vs $b"; exit 1 }
+
+      # الـ artifact بيتضغط تلقائيًا: حمّله وفكّه، هتلاقي فولدر Medaad جواه Medaad.exe
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
           name: Medaad-Windows
-          path: build/windows/x64/runner/Release
+          path: dist
           if-no-files-found: error
           retention-days: 14
 
