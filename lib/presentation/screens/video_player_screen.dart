@@ -181,21 +181,39 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _exclusiveFellBack = false; // رجعنا للوضع العادي بعد فشل الحصري
 
   // 🔊 [EXCLUSIVE-PROFILES] بروفايلات فتح الصوت الحصري، بالترتيب.
-  // البروفايل 0 = السلوك الأصلي بالظبط (mpv يتفاوض مع الجهاز لوحده) — ده اللي
-  // بيشتغل مع أغلب الأجهزة فمفيش حاجة بتتفرض عليها. باقي البروفايلات
-  // بتتجرّب *بس* لو الجهاز رفض الحصري (زي سماعات Bluetooth اللي بترد على
-  // IsFormatSupported بـ mono وبعدين ترفضها وقت Initialize بـ
-  // AUDCLNT_E_UNSUPPORTED_FORMAT)، وبعدها الرجوع للوضع المشترك.
-  static const List<Map<String, String>> _exclusiveProfiles =
+  //
+  // السلسلة (كل خطوة هي احتياطي اللي قبلها):
+  //  0) [native] الـ Default Format الحقيقي للجهاز، مقروء من ويندوز
+  //     (PKEY_AudioEngine_DeviceFormat) — مفيش تخمين. بتتضاف *بس* لو القراءة
+  //     نجحت والصيغة مفهومة لـ mpv.
+  //  1) السلوك الأصلي (mpv يتفاوض مع الجهاز لوحده: auto-safe).
+  //  2) stereo + صيغة/معدل تلقائيين.
+  //  3) stereo s16 48000   4) stereo s16 44100  (تخمينات ثابتة).
+  //  5) لو الكل فشل: التقرير + (الوضع المشترك أو الحجب حسب
+  //     exclusive_audio_required من لوحة التحكم).
+  // لو قراءة الصيغة فشلت أو مش مدعومة، القايمة بتبقى بالظبط القايمة القديمة.
+  static const Map<String, String> _autoProfile = <String, String>{
+    'audio-channels': 'auto-safe',
+    'audio-format': 'no',
+    'audio-samplerate': '0',
+  };
+  static const List<Map<String, String>> _staticProfiles =
       <Map<String, String>>[
-    {'audio-channels': 'auto-safe', 'audio-format': 'no', 'audio-samplerate': '0'},
+    _autoProfile,
     {'audio-channels': 'stereo', 'audio-format': 'no', 'audio-samplerate': '0'},
     {'audio-channels': 'stereo', 'audio-format': 's16', 'audio-samplerate': '48000'},
     {'audio-channels': 'stereo', 'audio-format': 's16', 'audio-samplerate': '44100'},
   ];
+  // القايمة الفعلية لهذه الشاشة (native أولًا لو اتقرا + الثابتة بدون تكرار).
+  List<Map<String, String>> _exclusiveProfiles = _staticProfiles;
+  String _nativeFmtDesc = 'not-read'; // للتشخيص فقط
+  static String _profileSig(Map<String, String> p) =>
+      '${p['audio-channels']}|${p['audio-format']}|${p['audio-samplerate']}';
   // البروفايل اللي نجح لكل جهاز (static: بيفضل طول تشغيلة التطبيق، فالفيديو
-  // التاني على نفس الجهاز مايعيدش المحاولات الفاشلة).
-  static final Map<String, int> _exclusiveProfileByDevice = <String, int>{};
+  // التاني على نفس الجهاز مايعيدش المحاولات الفاشلة). بنخزّن "بصمة" البروفايل
+  // مش رقمه، لأن ترتيب القايمة ممكن يتغيّر لو صيغة الجهاز اتغيّرت.
+  static final Map<String, String> _exclusiveProfileByDevice =
+      <String, String>{};
   int _exclusiveProfileIdx = 0;
   String _exclusiveDeviceKey = '';
   DateTime _lastProfileSwitch = DateTime.fromMillisecondsSinceEpoch(0);
@@ -345,7 +363,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           _exclusiveDeviceKey =
               (await NativeSecurity.defaultAudioOutput())?.toLowerCase() ?? '';
         } catch (_) {}
-        _exclusiveProfileIdx = _exclusiveProfileByDevice[_exclusiveDeviceKey] ?? 0;
+        _exclusiveProfiles = await _buildExclusiveProfiles();
+        final savedSig = _exclusiveProfileByDevice[_exclusiveDeviceKey];
+        final savedIdx = savedSig == null
+            ? -1
+            : _exclusiveProfiles.indexWhere((p) => _profileSig(p) == savedSig);
+        _exclusiveProfileIdx = savedIdx >= 0 ? savedIdx : 0;
         await _applyExclusiveProfile(_exclusiveProfileIdx);
       }
       if (mounted) {
@@ -765,11 +788,46 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _player.stop().catchError((_) {});
   }
 
-  Future<void> _applyExclusiveProfile(int i) async {
-    for (final e in _exclusiveProfiles[i].entries) {
+  Future<void> _applyExclusiveProfile(int i) =>
+      _applyProfileMap(_exclusiveProfiles[i]);
+
+  Future<void> _applyProfileMap(Map<String, String> profile) async {
+    for (final e in profile.entries) {
       try {
         await (_player.platform as dynamic).setProperty(e.key, e.value);
       } catch (_) {}
+    }
+  }
+
+  /// 🔊 بيبني قايمة البروفايلات: الـ Default Format الحقيقي للجهاز (لو اتقرا)
+  /// في الأول، وبعده القايمة الثابتة القديمة بدون تكرار. أي فشل (قراءة، تحويل،
+  /// صيغة غريبة) = نرجع للقايمة الثابتة زي ما كانت بالظبط.
+  Future<List<Map<String, String>>> _buildExclusiveProfiles() async {
+    try {
+      final f = await NativeSecurity.defaultAudioFormat();
+      _nativeFmtDesc = f?.toString() ?? 'unavailable';
+      if (f == null) return _staticProfiles;
+      final ch = f.mpvChannels;
+      final fmt = f.mpvFormat;
+      if (ch == null || fmt == null) {
+        _nativeFmtDesc = '$_nativeFmtDesc (unsupported-by-mpv)';
+        return _staticProfiles;
+      }
+      final native = <String, String>{
+        'audio-channels': ch,
+        'audio-format': fmt,
+        'audio-samplerate': '${f.sampleRate}',
+      };
+      final list = <Map<String, String>>[native];
+      for (final p in _staticProfiles) {
+        if (_profileSig(p) != _profileSig(native)) list.add(p);
+      }
+      SecurityLog.write('player',
+          'exclusive audio: device default format = $_nativeFmtDesc → first profile $native');
+      return list;
+    } catch (e) {
+      _nativeFmtDesc = 'ERR($e)';
+      return _staticProfiles;
     }
   }
 
@@ -793,7 +851,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (DateTime.now().difference(_lastProfileSwitch) >
         const Duration(milliseconds: 1500)) {
       // البروفايل المحفوظ لهذا الجهاز فشل → امسحه (ممكن الدرايفر/الجهاز اتغيّر).
-      if (_exclusiveProfileByDevice[_exclusiveDeviceKey] == _exclusiveProfileIdx) {
+      if (_exclusiveProfileByDevice[_exclusiveDeviceKey] ==
+          _profileSig(_exclusiveProfiles[_exclusiveProfileIdx])) {
         _exclusiveProfileByDevice.remove(_exclusiveDeviceKey);
       }
       if (_exclusiveProfileIdx < _exclusiveProfiles.length - 1) {
@@ -841,7 +900,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ? _lastKnownPosition
         : _pendingResumePosition;
     await (_player.platform as dynamic).setProperty('audio-exclusive', 'no');
-    await _applyExclusiveProfile(0); // رجّع القنوات/الصيغة للوضع الطبيعي في المشترك
+    await _applyProfileMap(_autoProfile); // رجّع القنوات/الصيغة للوضع الطبيعي في المشترك
     final url = _streamsMap[_currentQuality];
     if (url != null && mounted && !_isDisposing) {
       await _playVideo(url, startAt: resumeAt);
@@ -896,12 +955,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _audioOkTotal++;
         _audioLastOk = '${_audioT()} $text | excl=$_exclusiveAudio';
         if (_exclusiveAudio && !_exclusiveFellBack && _exclusiveProfileIdx > 0) {
-          _exclusiveProfileByDevice[_exclusiveDeviceKey] = _exclusiveProfileIdx;
+          _exclusiveProfileByDevice[_exclusiveDeviceKey] =
+              _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
           if (!_profileOkReported) {
             _profileOkReported = true;
             SecurityReporter.report('audio_exclusive_profile_ok',
                 detail:
-                    'exclusive opened with profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]} | dev=$_exclusiveDeviceKey | $text',
+                    'exclusive opened with profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]} | native=$_nativeFmtDesc | dev=$_exclusiveDeviceKey | $text',
                 enforced: false,
                 checkId: 'exclusive_audio',
                 dedupeKey: '#$_exclusiveProfileIdx');
@@ -1000,7 +1060,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       results = List<String>.filled(props.length + 1, 'err');
     }
 
-    out['diag_v'] = '1';
+    out['diag_v'] = '2';
+    out['diag_native_fmt'] = _nativeFmtDesc;
+    out['diag_profiles'] =
+        '${_exclusiveProfiles.length} profiles, current=#$_exclusiveProfileIdx';
     out['diag_error'] = (errorText ?? 'n/a').length > 600
         ? errorText!.substring(0, 600)
         : (errorText ?? 'n/a');
