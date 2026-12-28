@@ -414,6 +414,63 @@ class DeviceIdStatus {
   final String source;
 }
 
+/// 🔊 الـ Default Format الحقيقي لجهاز الإخراج الافتراضي (نفس اللي ظاهر في
+/// Sound > Properties > Advanced)، مقروء من PKEY_AudioEngine_DeviceFormat.
+class DeviceAudioFormat {
+  final int channels;
+  final int sampleRate;
+  final int bits; // حجم الحاوية
+  final int validBits;
+  final bool isFloat;
+  const DeviceAudioFormat({
+    required this.channels,
+    required this.sampleRate,
+    required this.bits,
+    required this.validBits,
+    required this.isFloat,
+  });
+
+  /// قيمة `audio-channels` في mpv، أو null لو التخطيط مش مألوف
+  /// (المتصل بيتخطّى البروفايل ده ويكمّل على الاحتياطي).
+  String? get mpvChannels {
+    switch (channels) {
+      case 1:
+        return 'mono';
+      case 2:
+        return 'stereo';
+      case 6:
+        return '5.1';
+      case 8:
+        return '7.1';
+      default:
+        return null;
+    }
+  }
+
+  /// قيمة `audio-format` في mpv، أو null لو الصيغة مش مدعومة عندنا.
+  String? get mpvFormat {
+    if (isFloat) {
+      if (bits == 32) return 'float';
+      if (bits == 64) return 'double';
+      return null;
+    }
+    switch (bits) {
+      case 16:
+        return 's16';
+      case 24:
+        return 's24';
+      case 32:
+        return 's32';
+      default:
+        return null;
+    }
+  }
+
+  @override
+  String toString() =>
+      '${channels}ch ${isFloat ? 'float' : 'pcm'}$bits(valid=$validBits) @${sampleRate}Hz';
+}
+
 class NativeSecurity {
   NativeSecurity._();
 
@@ -638,6 +695,32 @@ class NativeSecurity {
           .invokeMethod<String>('getDefaultAudioOutput')
           .timeout(const Duration(seconds: 3));
       return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// الـ Default Format الحقيقي لجهاز الصوت الافتراضي. null = مش متاح/فشلت
+  /// القراءة (المتصل لازم يرجع للبروفايلات الثابتة — fail-open).
+  static Future<DeviceAudioFormat?> defaultAudioFormat() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getDefaultAudioFormat')
+          .timeout(const Duration(seconds: 3));
+      if (raw == null) return null;
+      int? n(Object? v) => v is int ? v : null;
+      final ch = n(raw['channels']);
+      final rate = n(raw['sampleRate']);
+      final bits = n(raw['bits']);
+      if (ch == null || rate == null || bits == null) return null;
+      if (ch < 1 || rate < 8000 || bits < 8) return null;
+      return DeviceAudioFormat(
+        channels: ch,
+        sampleRate: rate,
+        bits: bits,
+        validBits: n(raw['validBits']) ?? bits,
+        isFloat: raw['isFloat'] == true,
+      );
     } catch (_) {
       return null;
     }
