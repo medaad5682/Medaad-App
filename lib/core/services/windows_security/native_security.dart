@@ -327,6 +327,38 @@ class RemoteControlStatus {
       'injected=$injectedRecent(total=$injectedTotal)';
 }
 
+/// 🔒 نتيجة فحص الشاشات (راجع display_check.h في الـ runner): عدد مسارات العرض
+/// النشطة فقط. شاشة واحدة = 1 (حتى لو عند الطالب أكتر من كارت شاشة).
+class DisplayConfigStatus {
+  const DisplayConfigStatus({
+    required this.ok,
+    required this.activeCount,
+    required this.cloned,
+    required this.types,
+    required this.internalOff,
+  });
+
+  /// الاستعلام نجح؟ false = مفيش حكم (fail-open).
+  final bool ok;
+
+  /// عدد الشاشات النشطة.
+  final int activeCount;
+
+  /// وضع Duplicate: شاشتين على نفس المصدر.
+  final bool cloned;
+
+  /// أنواع المخارج النشطة (مثلاً internal,hdmi). مفيش أي بيانات تعريفية.
+  final String types;
+
+  /// Second screen only: الشاشة الداخلية موجودة بس مُطفأة والشاشة النشطة الوحيدة
+  /// خارجية.
+  final bool internalOff;
+
+  @override
+  String toString() =>
+      'displays=$activeCount clone=$cloned types=${types.isEmpty ? '-' : types} internalOff=$internalOff ok=$ok';
+}
+
 /// 🔒 [المرحلة 2 - ٦] نتيجة إعادة فحص سلامة الملفات أثناء التشغيل.
 class IntegrityRecheck {
   const IntegrityRecheck({
@@ -554,6 +586,26 @@ class NativeSecurity {
         inputMonitorActive: raw['inputMonitorActive'] == true,
         injectedRecent: _int(raw['injectedRecent']),
         injectedTotal: _int(raw['injectedTotal']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 🔒 عدد الشاشات النشطة (HDMI / بروجكتر / Duplicate...). null = مش متاح
+  /// (runner قديم / timeout) → مفيش حكم (fail-open).
+  static Future<DisplayConfigStatus?> displayStatus() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getDisplayStatus')
+          .timeout(const Duration(seconds: 3));
+      if (raw == null) return null;
+      return DisplayConfigStatus(
+        ok: raw['ok'] == true,
+        activeCount: _int(raw['activeCount']),
+        cloned: raw['cloned'] == true,
+        types: _str(raw['types']),
+        internalOff: raw['internalOff'] == true,
       );
     } catch (_) {
       return null;

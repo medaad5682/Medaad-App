@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "app_secret_channel.cpp"
   "audio_device.cpp"
   "device_id_store.cpp"
+  "display_check.cpp"
   "integrity_check.cpp"
   "native_checks.cpp"
   "process_hardening.cpp"
@@ -94,6 +95,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "wintrust.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "version.lib")
 # 🔒 WTSQuerySessionInformation (بروتوكول الجلسة: RDP/ICA — remote_control_check.cpp)
 target_link_libraries(${BINARY_NAME} PRIVATE "wtsapi32.lib")
+# 🔒 GetDisplayConfigBufferSizes/QueryDisplayConfig (كشف الشاشات الإضافية — display_check.cpp)
+target_link_libraries(${BINARY_NAME} PRIVATE "user32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

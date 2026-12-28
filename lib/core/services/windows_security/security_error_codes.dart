@@ -74,6 +74,19 @@ enum SecurityBlockReason {
   // بيتحكم فيه نفس مفتاح parent_process (قفله من اللوحة يقفل الاتنين، ومفيش id
   // جديد محتاج تعديل في الباك إند).
   unexpectedParent,
+  // 🔒 [شاشة إضافية] أكتر من شاشة نشطة في نفس الوقت (HDMI / DisplayPort /
+  // بروجكتر / شاشة لاسلكية أو افتراضية / وضع Duplicate). المسموح شاشة نشطة
+  // واحدة بس (لابتوب بشاشته الداخلية، أو مكتبي بشاشة واحدة). مش لاصق: بيتفك
+  // تلقائيًا (أو بزر «إعادة المحاولة») أول ما الشاشة الإضافية تتفصل. بيتحكم فيه
+  // مفتاح extra_display من لوحة التحكم (راجع display_check.h في الـ runner).
+  extraDisplay,
+  // 🔒 [Second screen only] شاشة اللابتوب/All-in-One الداخلية موجودة بس مُطفأة،
+  // والشاشة النشطة الوحيدة خارجية (HDMI / DP / لاسلكي). ده الالتفاف على
+  // extraDisplay بإطفاء الشاشة الأصلية والشغل على الكابل بس. مكتبي عادي بشاشة
+  // HDMI واحدة مالوش شاشة داخلية فمش بيتأثر. مش لاصق. بيتحكم فيه مفتاح
+  // internal_display_off (مستقل عن extra_display عشان تقفله لوحده لو دوكات
+  // شرعية ظهرت — غطاء اللابتوب المقفول على دوك بيطلع زيه).
+  internalDisplayOff,
 }
 
 const Map<SecurityBlockReason, String> securityErrorCodes = {
@@ -96,6 +109,8 @@ const Map<SecurityBlockReason, String> securityErrorCodes = {
   SecurityBlockReason.untrustedModuleFast: '0xE1ED',
   SecurityBlockReason.suspiciousParent: '0xE1F2',
   SecurityBlockReason.unexpectedParent: '0xE1F7',
+  SecurityBlockReason.extraDisplay: '0xE1FC',
+  SecurityBlockReason.internalDisplayOff: '0xE201',
 };
 
 /// 🛡️ كل سبب حجب تابع لأنهي فحص في لوحة التحكم (security_config.dart).
@@ -123,4 +138,6 @@ const Map<SecurityBlockReason, String> securityCheckIds = {
   SecurityBlockReason.suspiciousParent: 'parent_process',
   // نفس مفتاح parent_process: قفله من اللوحة بيفك الحجب اللاصق للاتنين.
   SecurityBlockReason.unexpectedParent: 'parent_process',
+  SecurityBlockReason.extraDisplay: 'extra_display',
+  SecurityBlockReason.internalDisplayOff: 'internal_display_off',
 };

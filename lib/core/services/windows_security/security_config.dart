@@ -116,6 +116,16 @@ class SecurityConfig {
     // لقطتين). مؤيّد في فئة env: بيتجمّع مع إشارة من فئة تانية (ذاكرة/threads/تعديل كود)
     // لحجب، ومش بيحجب لوحده (AV/EDR وأدوات شرعية ممكن تفتح handles كده).
     'handle_holders': (true, true),
+    // 🔒 [شاشة إضافية] أكتر من شاشة نشطة (HDMI / بروجكتر / Duplicate) = حجب
+    // بكود 0xE1FC. شاشة واحدة (لابتوب أو مكتبي) عمرها ما بتتحجب، وعدد كروت الشاشة
+    // مش بيدخل في الحساب. مش لاصق: بيتفك أول ما الشاشة الإضافية تتفصل. تقدر
+    // تحوّله «مراقبة فقط» (enabled=false + report=true) من لوحة التحكم، أو تضيف
+    // الـ id ده في windowsSecurityConfigHelper.js في الباك إند بنفس الافتراضي.
+    'extra_display': (true, true),
+    // 🔒 [Second screen only] شاشة داخلية مُطفأة + الشغل على الكابل بس = حجب
+    // بكود 0xE201. مستقل عن extra_display. مفعّل افتراضيًا؛ قفله من السيرفر
+    // (enabled=false) بيخلّي الطلاب بدوك + غطاء مقفول يشتغلوا عادي.
+    'internal_display_off': (true, true),
   };
 
   Map<String, bool> _enabled = <String, bool>{

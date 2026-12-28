@@ -5,6 +5,7 @@
 #include "integrity_check.h"
 #include "native_checks.h"
 #include "process_hardening.h"
+#include "display_check.h"
 #include "remote_control_check.h"
 
 #include <flutter/method_channel.h>
@@ -528,6 +529,21 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(static_cast<int32_t>(r.injected_recent));
           map[flutter::EncodableValue("injectedTotal")] =
               flutter::EncodableValue(static_cast<int32_t>(r.injected_total));
+          result->Success(flutter::EncodableValue(map));
+        } else if (call.method_name() == "getDisplayStatus") {
+          // 🔒 كشف أي شاشة إضافية (HDMI / بروجكتر / Duplicate): عدد مسارات العرض
+          // النشطة فقط (راجع display_check.h). ok=false = مفيش حكم (fail-open).
+          const DisplayStatus d = QueryDisplays();
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("ok")] = flutter::EncodableValue(d.ok);
+          map[flutter::EncodableValue("activeCount")] =
+              flutter::EncodableValue(static_cast<int32_t>(d.active_paths));
+          map[flutter::EncodableValue("cloned")] =
+              flutter::EncodableValue(d.cloned);
+          map[flutter::EncodableValue("types")] =
+              flutter::EncodableValue(d.types);
+          map[flutter::EncodableValue("internalOff")] =
+              flutter::EncodableValue(d.internal_off);
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "getHardwareFingerprint") {
           // 🔒 [المرحلة 2 - بند 10] SHA-256 مملّح لكل عنصر عتاد (مفيش قيم خام).

@@ -28,6 +28,10 @@ import 'tamper_guard.dart';
 import 'vm_fingerprint.dart';
 import 'win32_bindings.dart';
 
+/// 🔒 نوع مخالفة الشاشات: أكتر من شاشة نشطة (extra) أو الشاشة الداخلية مُطفأة
+/// والشغل على الكابل بس (internalOff = Second screen only).
+enum _DisplayViolation { none, extra, internalOff }
+
 /// نتيجة اكتشاف واحد: السبب اللي بيظهر ككود، واسم الحدث/التفصيلة للتقارير.
 class _Detection {
   const _Detection(this.reason, this.event, this.detail,
@@ -101,6 +105,12 @@ class SecurityMonitor {
   /// بتتعمل من جديد) متحظرش طالب بريء.
   int _captureLostStreak = 0;
 
+  /// 🔒 [شاشات] أول وقت اتشافت فيه مخالفة (أكتر من شاشة، أو Second screen only)
+  /// ونوعها — للتأكيد في لقطتين متتاليتين. null = آخر لقطة نضيفة (أو مفيش حكم).
+  DateTime? _displayFirstSeen;
+  _DisplayViolation? _displayKindSeen;
+  String? _lastDisplaySummary;
+
   /// 🔒 [المرحلة 2 - ٤] أوقات تسجيل كل إشارة ضعيفة (نافذة منزلقة). الإشارة بتتحجب
   /// لما تتكرر [SecurityPolicy.weakWindowHits] مرات خلال
   /// [SecurityPolicy.weakWindowMinutes] دقايق — مش لازم ورا بعض، وفحص نظيف ما
@@ -149,6 +159,13 @@ class SecurityMonitor {
     // 🔒 [allowlist] أب مش explorer.exe ولا نفس الـexe → حجب فوري (راجع
     // SecurityBlockReason.unexpectedParent). kill switch = مفتاح parent_process.
     SecurityBlockReason.unexpectedParent,
+    // 🔒 [شاشة إضافية] حكم قطعي (عدّ مسارات عرض نشطة) ومؤكَّد بلقطتين، فبيحجب فورًا
+    // من غير تأخير عشوائي. مش لاصق (مش في _stickyReasons): بيتفك أول ما الشاشة
+    // الإضافية تتفصل. kill switch = مفتاح extra_display.
+    SecurityBlockReason.extraDisplay,
+    // 🔒 [Second screen only] نفس منطق extraDisplay (حكم قطعي ومؤكَّد بلقطتين، مش
+    // لاصق). kill switch = مفتاح internal_display_off.
+    SecurityBlockReason.internalDisplayOff,
   };
 
   /// 🔒 [المرحلة 2 - ٣] عدد مناطق RWX الخاصة في أول فحص native (خط الأساس).
@@ -746,6 +763,111 @@ class SecurityMonitor {
 
   // ── الفحوصات ─────────────────────────────────────────────────────────────
 
+  /// 🔒 [شاشات] تصنيف حالة الشاشات لمخالفة (أو none). بيحترم مفاتيح السيرفر:
+  /// المخالفة بتتعدّ بس لو فحصها شغّال (للحجب أو للمراقبة).
+  _DisplayViolation _classifyDisplays(DisplayConfigStatus s) {
+    final cfg = SecurityConfig.instance;
+    if (s.activeCount > 1) {
+      return cfg.runs('extra_display')
+          ? _DisplayViolation.extra
+          : _DisplayViolation.none;
+    }
+    if (s.activeCount == 1 && s.internalOff) {
+      return cfg.runs('internal_display_off')
+          ? _DisplayViolation.internalOff
+          : _DisplayViolation.none;
+    }
+    return _DisplayViolation.none;
+  }
+
+  void _resetDisplayState() {
+    _displayFirstSeen = null;
+    _displayKindSeen = null;
+  }
+
+  /// 🔒 [شاشات] بيرجّع اكتشاف قوي لو فيه مخالفة ومأكَّدة، وإلا null.
+  ///
+  ///  • شاشة واحدة عادية (لابتوب بشاشته الداخلية، أو مكتبي بشاشة HDMI واحدة)
+  ///    = null دايمًا، مهما كان عدد كروت الشاشة.
+  ///  • أكتر من شاشة نشطة → [SecurityBlockReason.extraDisplay] (0xE1FC).
+  ///  • شاشة داخلية مُطفأة + الشغل على الكابل بس (Second screen only) →
+  ///    [SecurityBlockReason.internalDisplayOff] (0xE201).
+  ///  • الفحص الدوري: لازم لقطتين متتاليتين من نفس النوع بفاصل
+  ///    [SecurityPolicy.extraDisplayConfirmMinGapMs] على الأقل (بيفلتر الحالات
+  ///    العابرة: دوك، تغيير دقة، غطاء اللابتوب، نوم).
+  ///  • عملية حساسة (فيديو / PDF / امتحان / دخول): إعادة فحص واحدة بعد
+  ///    [SecurityPolicy.extraDisplayGuardRecheckMs] ثم قرار فوري.
+  ///  • مفيش حكم (runner قديم / الاستعلام فشل / جلسة RDP) = null (fail-open).
+  Future<_Detection?> _checkDisplays({String? operation}) async {
+    final cfg = SecurityConfig.instance;
+    if (!cfg.runs('extra_display') && !cfg.runs('internal_display_off')) {
+      _resetDisplayState();
+      return null;
+    }
+    final status = await NativeSecurity.displayStatus();
+    if (status == null || !status.ok) {
+      _resetDisplayState();
+      _logDisplaySummary(status == null ? 'unavailable' : 'query-failed');
+      return null;
+    }
+    _logDisplaySummary(status.toString());
+    final kind = _classifyDisplays(status);
+    if (kind == _DisplayViolation.none) {
+      _resetDisplayState();
+      return null;
+    }
+
+    DisplayConfigStatus confirmed = status;
+    if (operation != null) {
+      SecurityLog.write('display',
+          '${kind.name} on op=$operation ($status) -> re-checking after ${SecurityPolicy.extraDisplayGuardRecheckMs}ms');
+      await Future<void>.delayed(
+          Duration(milliseconds: SecurityPolicy.extraDisplayGuardRecheckMs));
+      final again = await NativeSecurity.displayStatus();
+      if (again == null || !again.ok || _classifyDisplays(again) != kind) {
+        _resetDisplayState();
+        return null;
+      }
+      confirmed = again;
+    } else {
+      final now = DateTime.now();
+      final firstSeen = _displayFirstSeen;
+      if (firstSeen == null || _displayKindSeen != kind) {
+        _displayFirstSeen = now;
+        _displayKindSeen = kind;
+        SecurityLog.write('display',
+            '${kind.name} seen once ($status) - waiting for confirmation');
+        return null;
+      }
+      if (now.difference(firstSeen).inMilliseconds <
+          SecurityPolicy.extraDisplayConfirmMinGapMs) {
+        return null;
+      }
+    }
+
+    if (kind == _DisplayViolation.extra) {
+      return _gate(_Detection(
+          SecurityBlockReason.extraDisplay,
+          'extra_display',
+          'displays=${confirmed.activeCount} clone=${confirmed.cloned} types=${confirmed.types}',
+          strong: true,
+          checkId: 'extra_display'));
+    }
+    return _gate(_Detection(
+        SecurityBlockReason.internalDisplayOff,
+        'internal_display_off',
+        'internal=off types=${confirmed.types}',
+        strong: true,
+        checkId: 'internal_display_off'));
+  }
+
+  /// بيكتب ملخّص حالة الشاشات في اللوج لما يتغيّر بس (عشان اللوج ما يتضخمش).
+  void _logDisplaySummary(String summary) {
+    if (summary == _lastDisplaySummary) return;
+    _lastDisplaySummary = summary;
+    SecurityLog.write('display', summary);
+  }
+
   /// 🛡️ بيطبّق إعداد الفحص على اكتشاف: لو الفحص بيحجب (مفعّل ومفيش وضع مراقبة
   /// شامل) بيرجّع الاكتشاف عشان يتحجب. غير كده (مراقبة فقط) بيبلّغ لو تقارير
   /// الفحص شغّالة وبيرجّع null (والفحص التالي يكمّل عادي).
@@ -1252,6 +1374,13 @@ class SecurityMonitor {
           strong: true, checkId: 'remote_session'));
       if (d != null) return d;
     }
+
+    // 🔒 [شاشات] (١) أكتر من شاشة نشطة (HDMI / بروجكتر / Duplicate) = حجب 0xE1FC.
+    // (٢) Second screen only: الشاشة الداخلية مُطفأة والشغل على الكابل بس =
+    // حجب 0xE201. شاشة واحدة عادية (لابتوب / مكتبي) عمرها ما بتتحجب.
+    // fail-open لو الفحص مش متاح.
+    final displayDetection = await _checkDisplays(operation: operation);
+    if (displayDetection != null) return displayDetection;
 
     // 🔒 [المرحلة 2 - ٧] أداة عالية الثقة (debugger/اعتراض) شغّالة وإحنا في عملية
     // حساسة: حجب فوري بالاسم، من غير ما نستنى تأكيد الإشارة الضعيفة.
