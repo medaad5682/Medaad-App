@@ -27,7 +27,7 @@
 // 1 (الافتراضي - أقصى حماية) = لو الفحص فشل، التطبيق يقفل (0xE2A1). 0 = تسجيل وتقرير فقط.
 // (لو مفيش مفتاح عام اتضمّن وقت البناء، الفحص not_configured ومفيش قفل.)
 #ifndef INTEGRITY_ENFORCE
-#define INTEGRITY_ENFORCE 0
+#define INTEGRITY_ENFORCE 1
 #endif
 
 struct IntegrityResult {
