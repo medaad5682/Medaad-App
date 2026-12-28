@@ -560,6 +560,26 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "getDefaultAudioOutput") {
           result->Success(flutter::EncodableValue(DefaultAudioOutputName()));
+        } else if (call.method_name() == "getDefaultAudioFormat") {
+          // 🔊 الـ Default Format الحقيقي للجهاز (PKEY_AudioEngine_DeviceFormat).
+          // null = القراءة فشلت → Dart بيرجع لقايمة البروفايلات الثابتة.
+          const AudioDeviceFormat f = DefaultAudioDeviceFormat();
+          if (!f.valid) {
+            result->Success();
+          } else {
+            flutter::EncodableMap map;
+            map[flutter::EncodableValue("channels")] =
+                flutter::EncodableValue(static_cast<int32_t>(f.channels));
+            map[flutter::EncodableValue("sampleRate")] =
+                flutter::EncodableValue(static_cast<int32_t>(f.sample_rate));
+            map[flutter::EncodableValue("bits")] =
+                flutter::EncodableValue(static_cast<int32_t>(f.bits));
+            map[flutter::EncodableValue("validBits")] =
+                flutter::EncodableValue(static_cast<int32_t>(f.valid_bits));
+            map[flutter::EncodableValue("isFloat")] =
+                flutter::EncodableValue(f.is_float);
+            result->Success(flutter::EncodableValue(map));
+          }
         } else if (call.method_name() == "getHardeningStatus") {
           // 🔒 [المرحلة 2 - بند 8] ملخص إعدادات التحصين اللي اتطبّقت.
           result->Success(flutter::EncodableValue(LastHardeningSummary()));
