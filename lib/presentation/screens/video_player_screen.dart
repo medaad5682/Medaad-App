@@ -179,6 +179,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   StreamSubscription<List<AudioDevice>>? _audioDevicesSub;
   bool _audioFailBusy = false;
   bool _exclusiveFellBack = false; // رجعنا للوضع العادي بعد فشل الحصري
+
+  // 🔊 [EXCLUSIVE-PROFILES] بروفايلات فتح الصوت الحصري، بالترتيب.
+  // البروفايل 0 = السلوك الأصلي بالظبط (mpv يتفاوض مع الجهاز لوحده) — ده اللي
+  // بيشتغل مع أغلب الأجهزة فمفيش حاجة بتتفرض عليها. باقي البروفايلات
+  // بتتجرّب *بس* لو الجهاز رفض الحصري (زي سماعات Bluetooth اللي بترد على
+  // IsFormatSupported بـ mono وبعدين ترفضها وقت Initialize بـ
+  // AUDCLNT_E_UNSUPPORTED_FORMAT)، وبعدها الرجوع للوضع المشترك.
+  static const List<Map<String, String>> _exclusiveProfiles =
+      <Map<String, String>>[
+    {'audio-channels': 'auto-safe', 'audio-format': 'no', 'audio-samplerate': '0'},
+    {'audio-channels': 'stereo', 'audio-format': 'no', 'audio-samplerate': '0'},
+    {'audio-channels': 'stereo', 'audio-format': 's16', 'audio-samplerate': '48000'},
+    {'audio-channels': 'stereo', 'audio-format': 's16', 'audio-samplerate': '44100'},
+  ];
+  // البروفايل اللي نجح لكل جهاز (static: بيفضل طول تشغيلة التطبيق، فالفيديو
+  // التاني على نفس الجهاز مايعيدش المحاولات الفاشلة).
+  static final Map<String, int> _exclusiveProfileByDevice = <String, int>{};
+  int _exclusiveProfileIdx = 0;
+  String _exclusiveDeviceKey = '';
+  DateTime _lastProfileSwitch = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _profileOkReported = false;
   bool _sharedFailReported = false;
   bool _fallbackOkReported = false;
   bool _dbgHasExtAudio = false;
@@ -318,6 +339,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         await (_player.platform as dynamic).setProperty('ao', 'wasapi');
         await (_player.platform as dynamic)
             .setProperty('audio-exclusive', 'yes');
+        // 🔊 لو الجهاز ده اتعرف قبل كده إن بروفايل معيّن هو اللي بيشتغل معاه
+        // نبدأ بيه؛ غير كده نبدأ بالبروفايل 0 (السلوك الأصلي من غير أي فرض).
+        try {
+          _exclusiveDeviceKey =
+              (await NativeSecurity.defaultAudioOutput())?.toLowerCase() ?? '';
+        } catch (_) {}
+        _exclusiveProfileIdx = _exclusiveProfileByDevice[_exclusiveDeviceKey] ?? 0;
+        await _applyExclusiveProfile(_exclusiveProfileIdx);
       }
       if (mounted) {
         _audioDeviceTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -736,6 +765,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _player.stop().catchError((_) {});
   }
 
+  Future<void> _applyExclusiveProfile(int i) async {
+    for (final e in _exclusiveProfiles[i].entries) {
+      try {
+        await (_player.platform as dynamic).setProperty(e.key, e.value);
+      } catch (_) {}
+    }
+  }
+
   /// 🔒 الجهاز رفض فتح الصوت (غالبًا رفض الوضع الحصري).
   /// [errorText] نص خطأ mpv الأصلي (متنضّف) — بيدخل في تقرير التشخيص.
   Future<void> _onAudioOutputFailed([String? errorText]) async {
@@ -750,6 +787,39 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       return;
     }
     if (_audioFailBusy) return; // نفس الفشل ممكن يوصل كذا مرة من mpv
+
+    // 🔊 جرّب البروفايل اللي بعده قبل ما نبلّغ أو نحجب أو نرجع للمشترك.
+    // الأخطاء القديمة بتوصل بعد إعادة الفتح بشوية فبنتجاهل أي خطأ جوّه 1.5 ثانية.
+    if (DateTime.now().difference(_lastProfileSwitch) >
+        const Duration(milliseconds: 1500)) {
+      // البروفايل المحفوظ لهذا الجهاز فشل → امسحه (ممكن الدرايفر/الجهاز اتغيّر).
+      if (_exclusiveProfileByDevice[_exclusiveDeviceKey] == _exclusiveProfileIdx) {
+        _exclusiveProfileByDevice.remove(_exclusiveDeviceKey);
+      }
+      if (_exclusiveProfileIdx < _exclusiveProfiles.length - 1) {
+        _audioFailBusy = true;
+        try {
+          _exclusiveProfileIdx++;
+          _lastProfileSwitch = DateTime.now();
+          SecurityLog.write('player',
+              'exclusive audio failed → trying profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]}');
+          await _applyExclusiveProfile(_exclusiveProfileIdx);
+          final resumeAt0 = _lastKnownPosition > Duration.zero
+              ? _lastKnownPosition
+              : _pendingResumePosition;
+          final url0 = _streamsMap[_currentQuality];
+          if (url0 != null && mounted && !_isDisposing) {
+            await _playVideo(url0, startAt: resumeAt0);
+          }
+        } finally {
+          _audioFailBusy = false;
+        }
+        return;
+      }
+    } else {
+      return; // خطأ متأخر من المحاولة السابقة
+    }
+
     final requireExclusive =
         SecurityConfig.instance.enforce('exclusive_audio_required');
     _audioFailBusy = true;
@@ -771,6 +841,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ? _lastKnownPosition
         : _pendingResumePosition;
     await (_player.platform as dynamic).setProperty('audio-exclusive', 'no');
+    await _applyExclusiveProfile(0); // رجّع القنوات/الصيغة للوضع الطبيعي في المشترك
     final url = _streamsMap[_currentQuality];
     if (url != null && mounted && !_isDisposing) {
       await _playVideo(url, startAt: resumeAt);
@@ -824,6 +895,18 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (l.text.startsWith('AO: [')) {
         _audioOkTotal++;
         _audioLastOk = '${_audioT()} $text | excl=$_exclusiveAudio';
+        if (_exclusiveAudio && !_exclusiveFellBack && _exclusiveProfileIdx > 0) {
+          _exclusiveProfileByDevice[_exclusiveDeviceKey] = _exclusiveProfileIdx;
+          if (!_profileOkReported) {
+            _profileOkReported = true;
+            SecurityReporter.report('audio_exclusive_profile_ok',
+                detail:
+                    'exclusive opened with profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]} | dev=$_exclusiveDeviceKey | $text',
+                enforced: false,
+                checkId: 'exclusive_audio',
+                dedupeKey: '#$_exclusiveProfileIdx');
+          }
+        }
         if (_exclusiveFellBack && !_fallbackOkReported) {
           _fallbackOkReported = true;
           SecurityReporter.report('audio_exclusive_fallback_ok',
@@ -963,7 +1046,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     out['diag_cfg'] = 'exclusive_audio=${cfg.enabled('exclusive_audio')} '
         'required(enforced)=$enforced '
         'virtual_audio_runs=${cfg.runs('virtual_audio')} '
-        'fellBack=$_exclusiveFellBack';
+        'fellBack=$_exclusiveFellBack profile=#$_exclusiveProfileIdx';
     out['diag_counts'] = 'failTotal=$_audioFailTotal okTotal=$_audioOkTotal '
         'lastOk=${_audioLastOk ?? 'none-this-run'}';
     out['diag_dev_history'] = _ringTail(_audioDeviceHistory, 700);
