@@ -51,3 +51,15 @@
 - `qFail=0` و`inMod+trusted+gone+flagged` قريبين من `t-self` = الفحص شغّال فعلًا.
 - `BLIND:` أو `qFail` كبير (مثلًا `0xC0000022`) = الاستعلام عن عنوان البداية بيتمنع (مشكلة صلاحية).
 - `flagged>0` مع Frida = اتلقط thread برّه الموديولات. `gone>0` = الذاكرة اتحرّرت قبل الفحص.
+
+## تشخيص بلاغات `export_hooks_info` و `text_mismatch` (2026-12)
+
+- البلاغين دول بقوا بيبعتوا `custom_keys.structural_detail`:
+  - `exp: mod!func mem=<16 بايت> disk=<16 بايت> ->module` (أول 3 exports متعدّلة بس مش trampoline في ذاكرة مش image). `->(not_jmp)` = التعديل مش قفزة.
+  - `text module:+0xPAGE rva=0x.. ndiff=N/LEN mem=.. disk=..` — `ndiff` صغير (1–8) = patch/hook، كبير = حاجة تانية.
+- ⚠️ إصلاح: `DecodeJumpTarget` كانت بتحسب القفزات النسبية (E9 / FF 25) من عنوان النسخة المحلية مش من عنوان الدالة الحقيقي، فالوجهة كانت غلط. دلوقتي بتاخد العنوان الحقيقي. ممكن يظهر `export_hooks` (قوي) على أجهزة فيها hook لـ AV/EDR بيروح لذاكرة private كان بيفلت قبل كده؛ لو ظهر false positive حوّل `export_hooks` «مراقبة فقط» من اللوحة.
+
+## نسخة واحدة + تخزين Hive
+
+- `main.cpp`: mutex اسمه `Local\MedaadWindowsApp.SingleInstance` (بعد `EnsureUsableGraphics`)؛ النسخة التانية بترجّع نافذة الأولى للمقدمة وتخرج.
+- `StorageService`: الصناديق بقت في `%LOCALAPPDATA%\Medaad\hive` (بدل Documents) مع ترحيل تلقائي، وأخطاء قفل الملف (errno 32/33) بتتعاد ٦ مرات وما بتمسحش الصندوق أبدًا.

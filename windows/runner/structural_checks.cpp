@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <map>
 #include <mutex>
 #include <random>
 #include <set>
@@ -68,6 +69,36 @@ std::string HexU64(unsigned long long v) {
   char b[24];
   std::snprintf(b, sizeof(b), "%llx", v);
   return b;
+}
+
+// 🩺 بايتات للتشخيص ("48b8..."): بتتبعت مع بلاغات export_hooks_info/text_mismatch
+// عشان نفرّق hook بتاع AV/EDR عن patch من الـ loader عن تعديل حقيقي.
+std::string HexBytes(const BYTE* p, size_t n) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(n * 2);
+  for (size_t i = 0; i < n; ++i) {
+    out.push_back(kHex[p[i] >> 4]);
+    out.push_back(kHex[p[i] & 0xF]);
+  }
+  return out;
+}
+
+// 🩺 اسم الموديول اللي العنوان ده جواه (basename بس، مفيش مسارات) أو "unmapped".
+std::string ModuleNameFromAddr(uintptr_t addr) {
+  HMODULE hm = nullptr;
+  if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(addr), &hm) ||
+      !hm) {
+    return "unmapped";
+  }
+  wchar_t buf[MAX_PATH] = {};
+  const DWORD len = ::GetModuleFileNameW(hm, buf, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) return "unknown";
+  const std::wstring p(buf, len);
+  const size_t slash = p.find_last_of(L"\\/");
+  return Narrow(slash == std::wstring::npos ? p : p.substr(slash + 1));
 }
 
 bool IsExecProt(DWORD protect) {
@@ -133,7 +164,9 @@ struct State {
   std::set<std::string> export_hooks;  // latched "mod!func"
   int export_info = 0;                 // آخر قيمة
   std::string export_diag;
+  std::string export_info_detail;       // 🩺 أول 3 exports "info" (اسم + بايتات + وجهة)
   std::set<std::string> text_mismatch;  // latched "module:+0xPAGE"
+  std::map<std::string, std::string> text_detail;  // 🩺 key -> rva/ndiff/mem/disk
   std::string text_diag;
   // صحة المراقب
   bool active = false;
@@ -426,18 +459,21 @@ DWORD SectionCharsForRva(const IMAGE_NT_HEADERS* nt, DWORD rva) {
 // ── ٣) hooks على كل exports ────────────────────────────────────────────────
 
 // فك قفزة شائعة (أنماط inline hooks المعروفة). dest = وجهة القفزة.
-bool DecodeJumpTarget(const BYTE* p, uintptr_t* dest) {
+// [p] = نسخة محلية من أول 16 بايت، [at] = العنوان الحقيقي للدالة في الذاكرة.
+// ⚠️ [FIX] كانت القفزات النسبية (E9 و FF 25) بتتحسب من عنوان النسخة المحلية على
+// الـ stack مش من عنوان الدالة الحقيقي، فالوجهة كانت غلط (ممكن تطلّع hook حقيقي
+// ما اتكشفش، أو false positive لو الوجهة الغلط وقعت في private memory).
+bool DecodeJumpTarget(const BYTE* p, uintptr_t at, uintptr_t* dest) {
   if (p[0] == 0xE9) {  // jmp rel32
     int32_t rel = 0;
     std::memcpy(&rel, p + 1, 4);
-    *dest = reinterpret_cast<uintptr_t>(p) + 5 + static_cast<intptr_t>(rel);
+    *dest = at + 5 + static_cast<intptr_t>(rel);
     return true;
   }
   if (p[0] == 0xFF && p[1] == 0x25) {  // jmp [rip+disp32]
     int32_t disp = 0;
     std::memcpy(&disp, p + 2, 4);
-    const uintptr_t slot =
-        reinterpret_cast<uintptr_t>(p) + 6 + static_cast<intptr_t>(disp);
+    const uintptr_t slot = at + 6 + static_cast<intptr_t>(disp);
     uintptr_t t = 0;
     if (!SafeCopy(&t, reinterpret_cast<const void*>(slot), sizeof(t))) return false;
     *dest = t;
@@ -479,7 +515,8 @@ bool DestIsNonImage(uintptr_t dest) {
 }
 
 void ScanExportsOfModule(const wchar_t* modname, std::set<std::string>* strong,
-                         int* info, std::string* diag) {
+                         int* info, std::string* diag,
+                         std::vector<std::string>* info_detail) {
   const std::string shown = Narrow(modname);
   HMODULE hm = ::GetModuleHandleW(modname);
   if (!hm) {
@@ -569,10 +606,18 @@ void ScanExportsOfModule(const wchar_t* modname, std::set<std::string>* strong,
     std::string fname = names[i].empty() ? ("#" + std::to_string(exp.Base + i))
                                          : names[i];
     uintptr_t dest = 0;
-    if (DecodeJumpTarget(mb, &dest) && DestIsNonImage(dest)) {
+    const bool is_jump =
+        DecodeJumpTarget(mb, reinterpret_cast<uintptr_t>(mem + rva), &dest);
+    if (is_jump && DestIsNonImage(dest)) {
       strong->insert(mod_short + "!" + fname);  // trampoline في ذاكرة مش image
     } else {
       ++(*info);  // قفزة لموديول (AV/EDR/shim) أو تعديل مش قفزة: تشخيص بس
+      if (info_detail && info_detail->size() < 3) {
+        std::string d = mod_short + "!" + fname + " mem=" + HexBytes(mb, 16) +
+                        " disk=" + HexBytes(db, 16);
+        d += is_jump ? (" ->" + ModuleNameFromAddr(dest)) : " ->(not_jmp)";
+        info_detail->push_back(d);
+      }
     }
   }
   char buf[64];
@@ -587,11 +632,20 @@ void RunExportScan() {
   std::set<std::string> strong;
   int info = 0;
   std::string diag;
-  for (const wchar_t* m : kMods) ScanExportsOfModule(m, &strong, &info, &diag);
+  std::vector<std::string> info_detail;
+  for (const wchar_t* m : kMods) {
+    ScanExportsOfModule(m, &strong, &info, &diag, &info_detail);
+  }
+  std::string detail;
+  for (const std::string& d : info_detail) {
+    if (!detail.empty()) detail += " ; ";
+    detail += d;
+  }
   std::lock_guard<std::mutex> lk(g_mu);
   for (const std::string& s : strong) g_state.export_hooks.insert(s);
   g_state.export_info = info;
   g_state.export_diag = diag;
+  g_state.export_info_detail = detail;
 }
 
 // ── ٤) سلامة الأقسام التنفيذية: الذاكرة مقابل الملف على القرص ───────────────
@@ -613,6 +667,11 @@ class TextScanner {
  public:
   // بيعالج لحد [budget] بايت. لما pass كامل يخلص: بيثبّت (latch) أي صفحة اتلقت
   // مختلفة في pass *و* اللي قبله (تأكيد مرتين)، وبيحدّث [diag].
+  std::string DetailFor(const std::string& key) const {
+    auto it = detail_.find(key);
+    return it == detail_.end() ? std::string() : it->second;
+  }
+
   void Step(size_t budget, std::set<std::string>* latched, std::string* diag) {
     size_t used = 0;
     while (used < budget) {
@@ -802,7 +861,22 @@ class TextScanner {
     DWORD first = 0;
     while (first < len && mbuf_[first] == dbuf_[first]) ++first;
     const DWORD page = (rva0 + first) & ~0xFFFu;
-    cur_.insert(m.name + ":+0x" + HexU64(page));
+    const std::string key = m.name + ":+0x" + HexU64(page);
+    cur_.insert(key);
+    // 🩺 تفاصيل أول اختلاف في الصفحة: عدد البايتات المختلفة (1-8 = patch/hook،
+    // كتير = حاجة تانية) + 16 بايت من الذاكرة والقرص من أول اختلاف.
+    if (detail_.size() < 32 || detail_.count(key)) {
+      DWORD ndiff = 0;
+      for (DWORD i = first; i < len; ++i) {
+        if (mbuf_[i] != dbuf_[i]) ++ndiff;
+      }
+      const size_t n = std::min<DWORD>(16, len - first);
+      detail_[key] = "rva=0x" + HexU64(rva0 + first) +
+                     " ndiff=" + std::to_string(ndiff) + "/" +
+                     std::to_string(len) + " mem=" +
+                     HexBytes(mbuf_.data() + first, n) +
+                     " disk=" + HexBytes(dbuf_.data() + first, n);
+    }
   }
 
   std::vector<ModInfo> mods_;
@@ -816,6 +890,7 @@ class TextScanner {
   std::vector<std::pair<DWORD, BYTE>> relocs_;
   std::vector<BYTE> mbuf_, dbuf_;
   std::set<std::string> cur_, prev_;
+  std::map<std::string, std::string> detail_;
   int passes_ = 0;
   size_t scanned_ = 0;
   int skipped_ = 0;
@@ -861,7 +936,11 @@ DWORD WINAPI WatchdogProc(LPVOID) {
       std::string diag;
       text.Step(3u * 1024u * 1024u, &latched, &diag);
       std::lock_guard<std::mutex> lk(g_mu);
-      for (const std::string& s : latched) g_state.text_mismatch.insert(s);
+      for (const std::string& s : latched) {
+        g_state.text_mismatch.insert(s);
+        const std::string d = text.DetailFor(s);
+        if (!d.empty()) g_state.text_detail[s] = d;
+      }
       if (!diag.empty()) g_state.text_diag = diag;
     }
 
@@ -929,6 +1008,20 @@ void FillStructuralResult(NativeCheckResult* r) {
   r->export_hooks_info = g_state.export_info;
   r->text_mismatch = JoinLimited(g_state.text_mismatch, 6);
   r->text_mismatch_count = static_cast<int>(g_state.text_mismatch.size());
+  {
+    // 🩺 تفاصيل تشخيصية للبلاغين (export_hooks_info / text_mismatch).
+    std::string det;
+    if (!g_state.export_info_detail.empty()) {
+      det += "exp: " + g_state.export_info_detail;
+    }
+    size_t shown = 0;
+    for (const auto& kv : g_state.text_detail) {
+      if (shown++ >= 3) break;
+      if (!det.empty()) det += " | ";
+      det += "text " + kv.first + " " + kv.second;
+    }
+    r->structural_detail = det;
+  }
   r->structural_diag = "cycles=" + std::to_string(g_state.cycles) +
                        " exp[" + g_state.export_diag + "] text[" +
                        g_state.text_diag + "]";

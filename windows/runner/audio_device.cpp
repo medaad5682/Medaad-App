@@ -6,6 +6,8 @@
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmreg.h>
+// ks.h لازم قبل ksmedia.h (Windows SDK 10.0.26100 بيرمي C1189 لو الترتيب غلط).
+#include <ks.h>
 #include <ksmedia.h>  // KSDATAFORMAT_SUBTYPE_PCM / IEEE_FLOAT
 
 std::string DefaultAudioOutputName() {

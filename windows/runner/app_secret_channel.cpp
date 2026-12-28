@@ -466,6 +466,8 @@ void RegisterAppSecretChannel(flutter::FlutterEngine* engine) {
               flutter::EncodableValue(static_cast<int32_t>(r.text_mismatch_count));
           map[flutter::EncodableValue("structuralDiag")] =
               flutter::EncodableValue(r.structural_diag);
+          map[flutter::EncodableValue("structuralDetail")] =
+              flutter::EncodableValue(r.structural_detail);
           result->Success(flutter::EncodableValue(map));
         } else if (call.method_name() == "scanExecPrivate") {
           // 🔒 [بند 2] مسح خفيف لمناطق الذاكرة الخاصة القابلة للتنفيذ بس (بيتنادى

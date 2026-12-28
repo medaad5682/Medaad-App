@@ -88,6 +88,7 @@ class NativeCheckResult {
     this.textMismatch = '',
     this.textMismatchCount = 0,
     this.structuralDiag = '',
+    this.structuralDetail = '',
   });
 
   final bool debugger;
@@ -244,6 +245,10 @@ class NativeCheckResult {
   final String textMismatch;
   final int textMismatchCount;
   final String structuralDiag;
+
+  /// 🩺 تفاصيل بلاغي export_hooks_info / text_mismatch (اسم الدالة، بايتات الذاكرة
+  /// والقرص، وجهة القفزة، عدد البايتات المختلفة). بتتبعت في custom_keys مع البلاغ.
+  final String structuralDetail;
 
   /// 🔒 [تحسين الدقة] النوع المستخرج من الإشارة (`thread:<hex>:<kind>`):
   /// `private` (MEM_PRIVATE ← توقيع manual mapping) / `image` / `mapped` /
@@ -569,6 +574,7 @@ class NativeSecurity {
         textMismatch: _str(raw['textMismatch']),
         textMismatchCount: _int(raw['textMismatchCount']),
         structuralDiag: _str(raw['structuralDiag']),
+        structuralDetail: _str(raw['structuralDetail']),
       );
     } catch (_) {
       return null;

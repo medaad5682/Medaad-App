@@ -335,6 +335,37 @@ void PreloadSystemDlls() {
   }
 }
 
+// 🔒 [نسخة واحدة بس] نسختين من التطبيق بيفتحوا نفس صناديق Hive وبيتخانقوا على
+// ملف الـ .lock (ERROR_LOCK_VIOLATION). الـ mutex بيتاخد بعد EnsureUsableGraphics
+// (عشان الـ relaunch بـ WARP ما يتعارضش مع نفسه). لو نسخة تانية شغالة: نرجّع
+// نافذتها للمقدمة ونخرج. لو العملية القديمة لسه بتقفل (من غير نافذة) بنستناها
+// لحد ~5 ثواني قبل ما نستسلم.
+constexpr wchar_t kWindowClassNameForActivate[] = L"MedaadWindowsAppWindow";
+
+bool ActivateExistingWindow() {
+  HWND hwnd = ::FindWindowW(kWindowClassNameForActivate, nullptr);
+  if (!hwnd) return false;
+  if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+  ::SetForegroundWindow(hwnd);
+  return true;
+}
+
+// true = نكمّل تشغيل عادي (احنا النسخة الوحيدة، أو الـ mutex مش متاح).
+// false = نسخة تانية شغالة، لازم نخرج.
+bool AcquireSingleInstance() {
+  HANDLE mutex = ::CreateMutexW(nullptr, FALSE, L"Local\\MedaadWindowsApp.SingleInstance");
+  if (!mutex) return true;  // مش هنمنع التشغيل بسبب فشل الـ mutex نفسه
+  // الـ handle عمدًا مش بيتقفل: بيفضل ماسك لحد ما العملية تخلص.
+  if (::WaitForSingleObject(mutex, 0) != WAIT_TIMEOUT) return true;  // احنا الأولانيين
+  for (int i = 0; i < 20; ++i) {  // 20 x 250ms = 5s
+    if (ActivateExistingWindow()) return false;
+    const DWORD w = ::WaitForSingleObject(mutex, 250);
+    if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return true;  // القديمة خلصت
+  }
+  ActivateExistingWindow();
+  return false;
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -438,6 +469,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (EnsureUsableGraphics(&early_exit_code)) {
     Log("exiting early (graphics fallback)");
     return early_exit_code;
+  }
+
+  if (!AcquireSingleInstance()) {
+    Log("another instance is running: activated its window, exiting");
+    return EXIT_SUCCESS;
   }
 
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {

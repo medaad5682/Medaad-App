@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'crash_reporter.dart'; // 🪟 بديل Crashlytics (يرسل للسيرفر)
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// ✅ [FIX] يُرمى عندما نعلم أن مفتاح التشفير تم إنشاؤه مسبقاً على هذا
@@ -241,7 +243,116 @@ class StorageService {
   static Future<void>? _initFuture;
 
   static Future<void> ensureInitialized() {
-    return _initFuture ??= Hive.initFlutter();
+    return _initFuture ??= _initHive();
+  }
+
+  // 🗄️ [FIX - قفل settings_box.lock (errno 33)] صناديق Hive كانت بتتخزّن في
+  // فولدر Documents بتاع المستخدم (Hive.initFlutter() الافتراضي). على أجهزة كتير
+  // Documents متزامن مع OneDrive (Known Folder Move) أو بيتفحص لحظيًا من الـ
+  // antivirus، وده بيمسك ملف الـ .lock ويطلّع ERROR_LOCK_VIOLATION وقت الإقلاع.
+  // دلوقتي بنخزّن في %LOCALAPPDATA%\Medaad\hive (مش متزامن ومش مكان
+  // للمستخدم)، ونرحّل الصناديق القديمة من Documents مرة واحدة.
+  static const List<String> _knownBoxNames = <String>[
+    'auth_box',
+    'settings_box',
+    'exams_history_box',
+    'video_progress_box',
+    'pdf_drawings_db',
+    'flashcard_progress_box',
+    'flashcard_cache_box',
+  ];
+
+  static Future<void> _initHive() async {
+    try {
+      final base = Platform.environment['LOCALAPPDATA'];
+      if (base != null && base.isNotEmpty) {
+        final sep = Platform.pathSeparator;
+        final target = Directory('$base${sep}Medaad${sep}hive');
+        await target.create(recursive: true);
+        try {
+          final docs = await getApplicationDocumentsDirectory();
+          await _migrateLegacyBoxes(docs.path, target.path);
+        } catch (e, st) {
+          // فشل الترحيل مش قاتل: الصناديق اللي ما اتنقلتش بتتنشأ من جديد
+          // (نفس سلوك "تلف بيانات")، والمفتاح في secure storage مش في الملفات.
+          CrashReporter.instance.recordError(
+            e,
+            st,
+            reason: 'Hive legacy box migration failed (continuing with new dir)',
+            fatal: false,
+          );
+        }
+        Hive.init(target.path);
+        return;
+      }
+    } catch (e, st) {
+      CrashReporter.instance.recordError(
+        e,
+        st,
+        reason: 'Hive local-appdata init failed (falling back to Documents)',
+        fatal: false,
+      );
+    }
+    // احتياطي: السلوك القديم (Documents).
+    await Hive.initFlutter();
+  }
+
+  /// بينسخ ملفات الصناديق المعروفة من Documents للمكان الجديد (لو مش موجودة
+  /// هناك)، وبعد التأكد من تطابق الحجم بيحاول يمسح القديم (best-effort).
+  static Future<void> _migrateLegacyBoxes(String oldDir, String newDir) async {
+    final sep = Platform.pathSeparator;
+    for (final name in _knownBoxNames) {
+      final oldFile = File('$oldDir$sep$name.hive');
+      final newFile = File('$newDir$sep$name.hive');
+      if (!await oldFile.exists() || await newFile.exists()) continue;
+      try {
+        final tmp = File('$newDir$sep$name.hive.migrating');
+        if (await tmp.exists()) await tmp.delete();
+        await oldFile.copy(tmp.path);
+        if (await tmp.length() != await oldFile.length()) {
+          await tmp.delete();
+          continue; // الأصل اتغيّر أثناء النسخ (نسخة تانية شغالة): نحاول بعدين
+        }
+        await tmp.rename(newFile.path);
+      } catch (_) {
+        continue; // الأصل يفضل زي ما هو ونحاول في التشغيل الجاي
+      }
+      // الأصل اتنسخ بنجاح: نشيل القديم والـ lock بتاعه (best-effort).
+      for (final ext in const ['.hive', '.lock', '.hivec']) {
+        try {
+          final f = File('$oldDir$sep$name$ext');
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33): عملية تانية
+  /// (نسخة تانية من التطبيق، OneDrive، antivirus) ماسكة ملف الصندوق أو الـ .lock.
+  static bool _isFileLockError(Object e) {
+    if (e is! FileSystemException) return false;
+    final code = e.osError?.errorCode;
+    if (code == 32 || code == 33) return true;
+    final msg = '${e.message} ${e.osError?.message ?? ''}'.toLowerCase();
+    return msg.contains('lock failed') ||
+        msg.contains('used by another process') ||
+        msg.contains('locked a portion');
+  }
+
+  /// فتح الصندوق مع إعادة محاولة قصيرة لو الملف مقفول من عملية تانية.
+  static Future<Box> _openWithLockRetry(String boxName, List<int> key) async {
+    const maxAttempts = 6;
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await Hive.openBox(
+          boxName,
+          encryptionCipher: HiveAesCipher(key),
+        );
+      } catch (e) {
+        if (!_isFileLockError(e) || attempt >= maxAttempts) rethrow;
+        await Future.delayed(Duration(milliseconds: 250 * attempt));
+      }
+    }
   }
 
   // ✅ [FIX] يمنع فتح نفس الصندوق (بالاسم) أكثر من مرة بالتوازي. بعد أن
@@ -289,10 +400,7 @@ class StorageService {
   static Future<Box> _openBoxInternal(String boxName) async {
     try {
       final key = await _getKey();
-      return await Hive.openBox(
-        boxName,
-        encryptionCipher: HiveAesCipher(key), // تفعيل التشفير هنا
-      );
+      return await _openWithLockRetry(boxName, key); // مشفّر + retry للقفل
     } on StorageKeyUnavailableException catch (e, st) {
       CrashReporter.instance.recordError(
         e,
@@ -303,6 +411,18 @@ class StorageService {
       // لا نحذف الصندوق — البيانات سليمة، فقط غير متاحة مؤقتاً. نعيد رمي
       // الخطأ حتى يتعامل معه المستدعي (main.dart) بلطف بدل تسجيل الخروج
       // أو تحطم التطبيق.
+      rethrow;
+    } on FileSystemException catch (e, st) {
+      // 🗄️ [FIX] خطأ ملفات/نظام تشغيل (قفل من عملية تانية بعد استنفاد المحاولات،
+      // صلاحيات، قرص ممتلئ...) مش تلف بيانات: الصندوق سليم، فمنمسحوش أبدًا.
+      // (كان الـ catch العام بيعتبره "تلف" ويمسح settings_box.)
+      CrashReporter.instance.recordError(
+        e,
+        st,
+        reason: 'Box file unavailable, data preserved (not deleted): $boxName'
+            '${_isFileLockError(e) ? ' [locked by another process]' : ''}',
+        fatal: false,
+      );
       rethrow;
     } catch (e, st) {
       // هذا يعني أن المفتاح تم الحصول عليه فعلاً لكن Hive فشل في فتح/فك

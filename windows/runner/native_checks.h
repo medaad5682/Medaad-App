@@ -206,6 +206,9 @@ struct NativeCheckResult {
   std::string text_mismatch;
   int text_mismatch_count = 0;
   std::string structural_diag;
+  // 🩺 تفاصيل بلاغي export_hooks_info / text_mismatch (اسم الدالة، بايتات الذاكرة
+  // والقرص، وجهة القفزة). بتتبعت للسيرفر في custom_keys مع البلاغ.
+  std::string structural_detail;
 };
 
 // 🔒 [بند 2] مسح خفيف للذاكرة الخاصة القابلة للتنفيذ لوحده (VirtualQuery loop بس،

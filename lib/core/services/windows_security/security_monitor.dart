@@ -1588,11 +1588,21 @@ class SecurityMonitor {
   /// بيمنع التكرار لنفس (حدث + تفصيلة)، فمفيش سبام.
   void _reportStructural(NativeCheckResult n) {
     final cfg = SecurityConfig.instance;
-    void rep(String id, String event, String detail) {
+    void rep(String id, String event, String detail,
+        {Map<String, String>? extra}) {
       if (!cfg.runs(id)) return;
       SecurityReporter.report(event,
-          detail: detail, enforced: cfg.enforce(id), checkId: id);
+          detail: detail,
+          enforced: cfg.enforce(id),
+          checkId: id,
+          extra: extra);
     }
+
+    // 🩺 تفاصيل تشخيصية (اسم الدالة / بايتات الذاكرة والقرص / وجهة القفزة) بتتبعت
+    // مع بلاغي export_hooks_info و text_mismatch في custom_keys.
+    final Map<String, String>? diagExtra = n.structuralDetail.isEmpty
+        ? null
+        : <String, String>{'structural_detail': n.structuralDetail};
 
     if (n.mappedExecAllocs > 0 || n.peNonImageExec > 0) {
       rep(
@@ -1606,10 +1616,11 @@ class SecurityMonitor {
       rep('export_hooks', 'export_hooks', n.exportHooks);
     }
     if (n.exportHooksInfo > 0) {
-      rep('export_hooks', 'export_hooks_info', 'count=${n.exportHooksInfo}');
+      rep('export_hooks', 'export_hooks_info', 'count=${n.exportHooksInfo}',
+          extra: diagExtra);
     }
     if (n.textMismatch.isNotEmpty) {
-      rep('text_integrity', 'text_mismatch', n.textMismatch);
+      rep('text_integrity', 'text_mismatch', n.textMismatch, extra: diagExtra);
     }
     if (n.handleHolders > 0) {
       rep('handle_holders', 'handle_holders',
