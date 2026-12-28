@@ -33,6 +33,9 @@ class CrashReporter {
   static const Duration _dedupeWindow = Duration(minutes: 1);
   static const int _failuresBeforePause = 3;
   static const Duration _pauseDuration = Duration(minutes: 10);
+  // 🩺 حدود البيانات التشخيصية الإضافية (extra) لبلاغ واحد.
+  static const int _maxExtraKeys = 24;
+  static const int _maxExtraValueLength = 2200;
 
   final Queue<String> _breadcrumbs = Queue<String>();
   final Map<String, String> _customKeys = <String, String>{};
@@ -71,18 +74,34 @@ class CrashReporter {
     bool fatal = false,
     Iterable<Object> information = const <Object>[],
     bool? printDetails,
+    // 🩺 مفاتيح تشخيصية تتبعت مع البلاغ ده بس (بتتدمج في custom_keys ومش
+    // بتفضل في الـ _customKeys العامة). [dedupeKey] بيفرّق بلاغين نفس رسالتهم
+    // عشان فلتر التكرار (دقيقة) ما يبلعش التاني.
+    Map<String, String>? extra,
+    String? dedupeKey,
   }) async {
     try {
       debugPrint('⚠️ [CrashReporter] ${fatal ? 'FATAL' : 'error'}: $exception'
           '${reason != null ? ' | $reason' : ''}');
-      if (!_shouldSend(exception, stack)) return;
-      await _send(exception, stack, reason: reason, fatal: fatal);
+      if (extra != null && extra.isNotEmpty) {
+        debugPrint('⚠️ [CrashReporter] extra: $extra');
+      }
+      if (extra != null && extra.isNotEmpty) {
+        // 🩺 بلاغ تشخيصي: لو فيه إرسال شغّال استنّاه (حد أقصى ~10 ثواني) بدل
+        // ما _shouldSend يتجاهل البلاغ.
+        for (var i = 0; i < 40 && _sending; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+      }
+      if (!_shouldSend(exception, stack, dedupeKey)) return;
+      await _send(exception, stack,
+          reason: reason, fatal: fatal, extra: extra);
     } catch (_) {
       // لا نبلّغ عن أخطاء المُبلِّغ نفسه
     }
   }
 
-  bool _shouldSend(dynamic exception, StackTrace? stack) {
+  bool _shouldSend(dynamic exception, StackTrace? stack, [String? dedupeKey]) {
     final now = DateTime.now();
 
     final pausedUntil = _pausedUntil;
@@ -99,7 +118,8 @@ class CrashReporter {
     _recentFingerprints
         .removeWhere((_, t) => now.difference(t) > _dedupeWindow);
     final firstStackLine = (stack?.toString() ?? '').split('\n').first;
-    final fingerprint = '${exception.toString()}|$firstStackLine';
+    final fingerprint =
+        '${exception.toString()}|$firstStackLine|${dedupeKey ?? ''}';
     if (_recentFingerprints.containsKey(fingerprint)) return false;
     _recentFingerprints[fingerprint] = now;
 
@@ -112,9 +132,18 @@ class CrashReporter {
     StackTrace? stack, {
     dynamic reason,
     required bool fatal,
+    Map<String, String>? extra,
   }) async {
     _sending = true;
     try {
+      final customKeys = Map<String, String>.of(_customKeys);
+      if (extra != null) {
+        var n = 0;
+        for (final e in extra.entries) {
+          if (n++ >= _maxExtraKeys) break;
+          customKeys[e.key] = _clip(e.value, _maxExtraValueLength);
+        }
+      }
       final payload = <String, dynamic>{
         'platform': 'windows',
         'app_version': await _version(),
@@ -123,7 +152,7 @@ class CrashReporter {
         'reason': reason == null ? null : _clip(reason.toString(), 500),
         'stack': stack == null ? null : _clip(stack.toString(), 6000),
         'breadcrumbs': _breadcrumbs.toList(),
-        'custom_keys': Map<String, String>.of(_customKeys),
+        'custom_keys': customKeys,
         'occurred_at': DateTime.now().toUtc().toIso8601String(),
       };
 
