@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -162,6 +163,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _exclusiveAudio = false;
   Timer? _audioDeviceTimer;
 
+  // 🩺 [AUDIO-DIAG] تشخيص فشل الصوت الحصري: بيتبعت كامل داخل بلاغ
+  // audio_exclusive_failed (اللوج المحلي مقفول عند الطلاب فالبلاغ هو الوسيلة
+  // الوحيدة). العدّادات static عشان تفضل عايشة بين شاشات الفيديو في نفس
+  // تشغيلة التطبيق — يبان لو الأول اشتغل والباقي فشل.
+  static int _audioFailTotal = 0;
+  static int _audioOkTotal = 0;
+  static String? _audioLastOk;
+  static final Map<String, DateTime> _audioLastFailAt = <String, DateTime>{};
+  final Stopwatch _screenAge = Stopwatch()..start();
+  final List<String> _audioLogRing = <String>[]; // آخر رسائل mpv الخاصة بالصوت
+  final List<String> _warnLogRing = <String>[]; // آخر تحذيرات/أخطاء mpv (أي نوع)
+  final List<String> _audioDeviceHistory = <String>[]; // تغيّر الجهاز بمرور الوقت
+  StreamSubscription<AudioDevice>? _audioDeviceSub;
+  StreamSubscription<List<AudioDevice>>? _audioDevicesSub;
+  bool _audioFailBusy = false;
+  bool _exclusiveFellBack = false; // رجعنا للوضع العادي بعد فشل الحصري
+  bool _sharedFailReported = false;
+  bool _fallbackOkReported = false;
+  bool _dbgHasExtAudio = false;
+  DateTime? _dbgOpenAt;
+
   // 💧 العلامة المائية: الإعداد (من المدرس) + النص (phone/username/both)
   WatermarkConfig _wm = WatermarkConfig.defaults;
   String _watermarkText = "";
@@ -278,6 +300,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         ),
       );
       _playerLogSubscription = _player.stream.log.listen(_onMpvLog); // 🩺 [DIAG]
+      _attachAudioDiagnostics(); // 🩺 [AUDIO-DIAG]
 
       await (_player.platform as dynamic).setProperty('hwdec', 'auto');
       await (_player.platform as dynamic).setProperty('video-sync', 'audio');
@@ -299,6 +322,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (mounted) {
         _audioDeviceTimer = Timer.periodic(const Duration(seconds: 5), (_) {
           if (!_isError && !_isDisposing) unawaited(_checkAudioDevice());
+          if (!_isDisposing) unawaited(_sampleOsAudioDevice()); // 🩺 [AUDIO-DIAG]
         });
       }
 
@@ -312,7 +336,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             'ERROR event: ${LocalVideoProxy.scrub(error.toString())} (isVideoLoading=$_isVideoLoading sourceOpened=$_sourceOpened)'); // 🩺 [DIAG]
 
         if (errorString.contains('could not open/initialize audio')) {
-          unawaited(_onAudioOutputFailed());
+          unawaited(_onAudioOutputFailed(LocalVideoProxy.scrub(error.toString())));
           return;
         }
 
@@ -460,6 +484,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       caseSensitive: false);
 
   void _onMpvLog(PlayerLog l) {
+    _captureMpvAudioLog(l); // 🩺 [AUDIO-DIAG] بيشتغل حتى لو اللوج المحلي مقفول
     try {
       final isProblem =
           l.level == 'error' || l.level == 'fatal' || l.level == 'warn';
@@ -712,18 +737,36 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   /// 🔒 الجهاز رفض فتح الصوت (غالبًا رفض الوضع الحصري).
-  Future<void> _onAudioOutputFailed() async {
-    if (!_exclusiveAudio || _isDisposing || !mounted) return;
+  /// [errorText] نص خطأ mpv الأصلي (متنضّف) — بيدخل في تقرير التشخيص.
+  Future<void> _onAudioOutputFailed([String? errorText]) async {
+    if (_isDisposing || !mounted) return;
+    if (!_exclusiveAudio) {
+      // 🩺 فشل الصوت حتى بعد الرجوع للوضع العادي = المشكلة في الجهاز/الدرايفر
+      // نفسه مش في الوضع الحصري. نبلّغ مرة واحدة بس في الشاشة.
+      if (_exclusiveFellBack && !_sharedFailReported) {
+        _sharedFailReported = true;
+        unawaited(_reportAudioFailure('audio_shared_failed', errorText, false));
+      }
+      return;
+    }
+    if (_audioFailBusy) return; // نفس الفشل ممكن يوصل كذا مرة من mpv
     final requireExclusive =
         SecurityConfig.instance.enforce('exclusive_audio_required');
-    SecurityReporter.report('audio_exclusive_failed',
-        enforced: requireExclusive, checkId: 'exclusive_audio');
+    _audioFailBusy = true;
+    try {
+      // بيجمع التشخيص (بحد أقصى ~2.5 ثانية) قبل ما نوقف المشغّل أو نغيّر أي إعداد.
+      await _reportAudioFailure('audio_exclusive_failed', errorText, requireExclusive);
+    } finally {
+      _audioFailBusy = false;
+    }
+    if (!_exclusiveAudio || _isDisposing || !mounted) return;
     if (requireExclusive) {
       _blockForAudio(WindowsTexts.exclusiveAudioUnavailable(context));
       return;
     }
     // الرجوع للوضع العادي وإعادة فتح المصدر من نفس المكان.
     _exclusiveAudio = false;
+    _exclusiveFellBack = true;
     final resumeAt = _lastKnownPosition > Duration.zero
         ? _lastKnownPosition
         : _pendingResumePosition;
@@ -732,6 +775,231 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (url != null && mounted && !_isDisposing) {
       await _playVideo(url, startAt: resumeAt);
     }
+  }
+
+  // ───────────────────────── 🩺 [AUDIO-DIAG] ─────────────────────────
+  static final RegExp _audioLogRe = RegExp(
+      r'audio|wasapi|exclusive|sound|device',
+      caseSensitive: false);
+
+  String _audioT() =>
+      '+${(_screenAge.elapsedMilliseconds / 1000).toStringAsFixed(1)}s';
+
+  void _ringAdd(List<String> ring, String line, int cap) {
+    ring.add(line);
+    while (ring.length > cap) {
+      ring.removeAt(0);
+    }
+  }
+
+  /// آخر ~N حرف من ring (الأحدث هو الأهم).
+  String _ringTail(List<String> ring, int maxChars) {
+    final joined = ring.join(' ⏎ ');
+    return joined.length <= maxChars
+        ? joined
+        : '…${joined.substring(joined.length - maxChars)}';
+  }
+
+  /// بيلتقط رسائل mpv الخاصة بالصوت (ao/ad/af + أي سطر فيه wasapi/audio/…)
+  /// وآخر التحذيرات/الأخطاء، ويحسب نجاح فتح الصوت من سطر `AO: [..]`.
+  void _captureMpvAudioLog(PlayerLog l) {
+    try {
+      final p = l.prefix;
+      final isAudio = p == 'ao' ||
+          p.startsWith('ao/') ||
+          p == 'ad' ||
+          p.startsWith('ad/') ||
+          p == 'af' ||
+          p.startsWith('af/') ||
+          _audioLogRe.hasMatch(l.text);
+      final isWarn =
+          l.level == 'warn' || l.level == 'error' || l.level == 'fatal';
+      if (!isAudio && !isWarn) return;
+      var text = LocalVideoProxy.scrub(l.text.trim().replaceAll('\n', ' '));
+      if (text.length > 220) text = '${text.substring(0, 220)}…';
+      final line = '${_audioT()} [${l.level}] ${l.prefix}: $text';
+      if (isAudio) _ringAdd(_audioLogRing, line, 60);
+      if (isWarn) _ringAdd(_warnLogRing, line, 12);
+      // mpv بيطبع `AO: [wasapi] 44100Hz stereo 2ch s16` لما الصوت يفتح فعلًا.
+      if (l.text.startsWith('AO: [')) {
+        _audioOkTotal++;
+        _audioLastOk = '${_audioT()} $text | excl=$_exclusiveAudio';
+        if (_exclusiveFellBack && !_fallbackOkReported) {
+          _fallbackOkReported = true;
+          SecurityReporter.report('audio_exclusive_fallback_ok',
+              detail: 'shared mode opened after exclusive failed | $text',
+              enforced: false,
+              checkId: 'exclusive_audio',
+              dedupeKey: '#$_audioFailTotal');
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _attachAudioDiagnostics() {
+    try {
+      _audioDeviceSub = _player.stream.audioDevice
+          .listen((d) => _noteAudioDevice('mpv-cur:${d.description}'));
+      _audioDevicesSub = _player.stream.audioDevices
+          .listen((l) => _noteAudioDevice('mpv-list:${l.length} devices'));
+      unawaited(_sampleOsAudioDevice());
+    } catch (_) {}
+  }
+
+  void _noteAudioDevice(String what) {
+    if (_audioDeviceHistory.isNotEmpty &&
+        _audioDeviceHistory.last.endsWith(what)) {
+      return;
+    }
+    _ringAdd(_audioDeviceHistory, '${_audioT()} $what', 14);
+  }
+
+  Future<void> _sampleOsAudioDevice() async {
+    try {
+      final n = await NativeSecurity.defaultAudioOutput();
+      _noteAudioDevice('os-default:${n ?? '?'}');
+    } catch (_) {}
+  }
+
+  String _curMpvDevice() {
+    try {
+      final d = _player.state.audioDevice;
+      return d.description.isEmpty ? d.name : d.description;
+    } catch (_) {
+      return '?';
+    }
+  }
+
+  /// بيجمع تشخيص مفصّل عن الصوت وقت الفشل. كل قيمة داخل try/catch وبحدود وقت،
+  /// فمفيش حاجة هنا ممكن تعلّق مسار الفشل أو تكسره.
+  Future<Map<String, String>> _collectAudioDiagnostics({
+    required String? errorText,
+    required bool enforced,
+  }) async {
+    final out = <String, String>{};
+    final cfg = SecurityConfig.instance;
+
+    Future<String> prop(String name) async {
+      try {
+        final v = await (_player.platform as dynamic)
+            .getProperty(name)
+            .timeout(const Duration(milliseconds: 700));
+        final str = v?.toString() ?? '';
+        if (str.isEmpty) return '-';
+        return str.length > 120 ? '${str.substring(0, 120)}…' : str;
+      } catch (_) {
+        return 'n/a';
+      }
+    }
+
+    // خصائص mpv: تأكيد إن الحصري كان مطلوب + شكل الخرج + شكل المصدر.
+    const props = <String>[
+      'ao',
+      'current-ao',
+      'audio-device',
+      'audio-exclusive',
+      'audio-codec-name',
+      'audio-out-params/samplerate',
+      'audio-out-params/channel-count',
+      'audio-out-params/format',
+      'audio-samplerate',
+      'audio-channels',
+      'audio-format',
+    ];
+    List<String> results;
+    try {
+      results = await Future.wait<String>(<Future<String>>[
+        NativeSecurity.defaultAudioOutput().then((v) => v ?? 'null'),
+        ...props.map(prop),
+      ]).timeout(const Duration(milliseconds: 2500),
+          onTimeout: () => List<String>.filled(props.length + 1, 'timeout'));
+    } catch (_) {
+      results = List<String>.filled(props.length + 1, 'err');
+    }
+
+    out['diag_v'] = '1';
+    out['diag_error'] = (errorText ?? 'n/a').length > 600
+        ? errorText!.substring(0, 600)
+        : (errorText ?? 'n/a');
+    out['diag_os_default_dev'] = results[0];
+    out['diag_mpv_cur_dev'] = _curMpvDevice();
+    try {
+      final devs = _player.state.audioDevices;
+      out['diag_mpv_dev_list'] = 'count=${devs.length}: ' +
+          devs
+              .map((d) => d.description.isEmpty ? d.name : d.description)
+              .join(' | ');
+    } catch (e) {
+      out['diag_mpv_dev_list'] = 'ERR($e)';
+    }
+    final pairs = <String>[];
+    for (var i = 0; i < props.length; i++) {
+      pairs.add('${props[i]}=${results[i + 1]}');
+    }
+    out['diag_mpv_props'] = pairs.join(', ');
+    try {
+      final ap = _player.state.audioParams;
+      final tr = _player.state.track.audio;
+      out['diag_src_audio'] =
+          'fmt=${ap.format} rate=${ap.sampleRate} ch=${ap.channels}/${ap.channelCount} '
+          'track=${tr.id}/${tr.language ?? '-'} tracks=${_player.state.tracks.audio.length} '
+          'extAudio=$_dbgHasExtAudio';
+    } catch (e) {
+      out['diag_src_audio'] = 'ERR($e)';
+    }
+    try {
+      final st = _player.state;
+      final sinceOpen = _dbgOpenAt == null
+          ? -1
+          : DateTime.now().difference(_dbgOpenAt!).inMilliseconds;
+      out['diag_phase'] = 'gen=$_playGeneration q=$_currentQuality '
+          'loading=$_isVideoLoading srcOpened=$_sourceOpened '
+          'playing=${st.playing} pos=${st.position.inSeconds}s '
+          'dur=${st.duration.inSeconds}s sinceOpen=${sinceOpen}ms '
+          'screenAge=${_screenAge.elapsed.inSeconds}s';
+    } catch (e) {
+      out['diag_phase'] = 'ERR($e)';
+    }
+    out['diag_cfg'] = 'exclusive_audio=${cfg.enabled('exclusive_audio')} '
+        'required(enforced)=$enforced '
+        'virtual_audio_runs=${cfg.runs('virtual_audio')} '
+        'fellBack=$_exclusiveFellBack';
+    out['diag_counts'] = 'failTotal=$_audioFailTotal okTotal=$_audioOkTotal '
+        'lastOk=${_audioLastOk ?? 'none-this-run'}';
+    out['diag_dev_history'] = _ringTail(_audioDeviceHistory, 700);
+    out['diag_mpv_audio_log'] = _ringTail(_audioLogRing, 2000);
+    out['diag_mpv_warn_log'] = _ringTail(_warnLogRing, 900);
+    try {
+      out['diag_env'] = 'os=${Platform.operatingSystemVersion} '
+          'locale=${Platform.localeName} cpus=${Platform.numberOfProcessors}';
+    } catch (_) {}
+    return out;
+  }
+
+  /// بيبعت تقرير تفصيلي (بحد أدنى 5 ثواني بين بلاغين عشان تكرار أحداث mpv).
+  Future<void> _reportAudioFailure(
+      String event, String? errorText, bool enforced) async {
+    try {
+      final now = DateTime.now();
+      final last = _audioLastFailAt[event]; // لكل حدث على حدة
+      if (last != null &&
+          now.difference(last) < const Duration(seconds: 5)) {
+        return;
+      }
+      _audioLastFailAt[event] = now;
+      _audioFailTotal++;
+      final diag =
+          await _collectAudioDiagnostics(errorText: errorText, enforced: enforced);
+      final err = (errorText ?? 'n/a').replaceAll('\n', ' ');
+      SecurityReporter.report(event,
+          detail: 'dev=${diag['diag_os_default_dev']} | '
+              'fail#$_audioFailTotal ok#$_audioOkTotal | '
+              '${err.length > 70 ? err.substring(0, 70) : err}',
+          enforced: enforced,
+          checkId: 'exclusive_audio',
+          extra: diag,
+          dedupeKey: '#$_audioFailTotal');
+    } catch (_) {}
   }
 
   Future<void> _playVideo(String url, {Duration? startAt}) async {
@@ -853,6 +1121,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _startLoadHeartbeat(playGen); // 🩺 [DIAG]
       final openSw = Stopwatch()..start(); // 🩺 [DIAG]
       SecurityLog.write('player', 'gen=$playGen open() begin -> ${LocalVideoProxy.scrub(playUrl)}');
+      _dbgHasExtAudio = audioUrl != null; // 🩺 [AUDIO-DIAG]
+      _dbgOpenAt = DateTime.now(); // 🩺 [AUDIO-DIAG]
       await _player.open(Media(playUrl, httpHeaders: headers), play: false);
       SecurityLog.write('player', 'gen=$playGen open() returned in ${openSw.elapsedMilliseconds}ms'); // 🩺 [DIAG]
 
@@ -1258,6 +1528,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _playerBufferingSubscription?.cancel();
       _playerPositionSubscription?.cancel();
       _playerLogSubscription?.cancel(); // 🩺 [DIAG]
+      _audioDeviceSub?.cancel(); // 🩺 [AUDIO-DIAG]
+      _audioDevicesSub?.cancel(); // 🩺 [AUDIO-DIAG]
       _loadHeartbeat?.cancel(); // 🩺 [DIAG]
       _transientErrorTimer?.cancel();
       _seekDebounceTimer?.cancel();
