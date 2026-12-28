@@ -24,11 +24,17 @@ class SecurityReporter {
   /// [checkId] الفحص التابع له الحدث (من لوحة التحكم): لو التقارير مقفولة له، أو
   /// المفتاح العام للتقارير مقفول، مفيش بلاغ بيتبعت. بدون checkId = المفتاح
   /// العام بس.
+  /// [extra] 🩺 بيانات تشخيصية مفصّلة (اسم المفتاح → قيمة) بتتبعت مع البلاغ ده
+  /// بس داخل custom_keys (كل قيمة بتتنضّف من مسارات المستخدم وبتتقصّ).
+  /// [dedupeKey] لو عايز نفس (حدث + تفصيلة) يتبعت أكتر من مرة (مثلاً رقم
+  /// المحاولة) بدل مرة واحدة في الجلسة.
   static void report(
     String event, {
     String? detail,
     bool enforced = true,
     String? checkId,
+    Map<String, String>? extra,
+    String? dedupeKey,
   }) {
     try {
       final cfg = SecurityConfig.instance;
@@ -40,16 +46,18 @@ class SecurityReporter {
         return;
       }
       final safeDetail = detail == null ? null : sanitize(detail);
-      final key = '$event|${safeDetail ?? ''}|$enforced';
+      final key = '$event|${safeDetail ?? ''}|$enforced|${dedupeKey ?? ''}';
       final firstTime = _sent.add(key);
       SecurityLog.write('report',
-          '${firstTime ? 'SENT' : 'dup-skipped'} event=$event detail=${safeDetail ?? '-'} enforced=$enforced');
+          '${firstTime ? 'SENT' : 'dup-skipped'} event=$event detail=${safeDetail ?? '-'} enforced=$enforced extraKeys=${extra?.length ?? 0}');
       if (!firstTime) return;
       CrashReporter.instance.recordError(
         'security_event:$event',
         null,
         reason: '${safeDetail ?? '-'} | enforced=$enforced',
         fatal: false,
+        extra: extra?.map((k, v) => MapEntry(k, sanitizeLong(v))),
+        dedupeKey: dedupeKey,
       );
     } catch (_) {
       // التقارير ما بتكسرش أي حاجة.
@@ -64,6 +72,16 @@ class SecurityReporter {
       (_) => r'%USERPROFILE%',
     );
     if (s.length > 200) s = s.substring(0, 200);
+    return s;
+  }
+
+  /// 🩺 نفس [sanitize] بس لقيم التشخيص الطويلة (حد أقصى [max] حرف).
+  static String sanitizeLong(String input, {int max = 2200}) {
+    var s = input.replaceAllMapped(
+      RegExp(r'[A-Za-z]:\\Users\\[^\\]+', caseSensitive: false),
+      (_) => r'%USERPROFILE%',
+    );
+    if (s.length > max) s = s.substring(0, max);
     return s;
   }
 }
