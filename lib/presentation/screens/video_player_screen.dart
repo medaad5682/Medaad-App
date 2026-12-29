@@ -22,6 +22,7 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/local_video_proxy.dart'; // 🔒 [الجزء 3]
+import '../../core/services/hwdec_policy.dart'; // 🎞️ سياسة فك الترميز (hwdec)
 import '../../core/services/windows_security/native_security.dart';
 import '../../core/services/windows_security/security_log.dart'; // 🩺 [DIAG]
 import '../../core/services/windows_security/security_config.dart';
@@ -130,6 +131,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // buffering أدناه بمجرد انتهاء التخزين المؤقت وقبل استئناف التشغيل.
   Duration? _pendingResumePosition;
   int _playGeneration = 0; // ✅ [AUTOPLAY-FIX] يميّز كل استدعاء لـ _playVideo
+
+  // 🎞️ [HWDEC] فك ترميز الفيديو: الوضع الحالي (فهرس في HwdecPolicy.modes).
+  // بنبدأ بـ auto-safe وننزل تلقائيًا لوضع أكثر توافقًا لو الجهاز بيعاني.
+  int _hwdecIdx = HwdecPolicy.autoIndex;
+  bool _hwdecSwitching = false;
+  int _hwdecErrCount = 0;
 
   // ✅ [AUTOPLAY-FIX-2] السبب الجذري لمشكلة «الفيديو بيفتح paused»:
   // media_kit بيطلق حدث buffering=false بشكل غير مشروط من جوه stop() — سواء
@@ -393,7 +400,13 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _playerLogSubscription = _player.stream.log.listen(_onMpvLog); // 🩺 [DIAG]
       _attachAudioDiagnostics(); // 🩺 [AUDIO-DIAG]
 
-      await (_player.platform as dynamic).setProperty('hwdec', 'auto');
+      // 🎞️ [HWDEC] الوضع المحفوظ لهذا الجهاز (الافتراضي auto-safe). بدل 'auto'
+      // اللي بيجرّب أي decoder حتى غير الموثوق (سبب شاشة سودا/تهنيج على بعض
+      // الدرايفرات)، auto-safe بيستخدم الـ decoders الموثوقة بس، ولو فشل mpv
+      // بينزل للفك البرمجي لوحده.
+      _hwdecIdx = await HwdecPolicy.loadIndex();
+      await _setHwdec(HwdecPolicy.modes[_hwdecIdx]);
+      SecurityLog.write('player', 'hwdec mode=${HwdecPolicy.modes[_hwdecIdx]}');
       await (_player.platform as dynamic).setProperty('video-sync', 'audio');
       await (_player.platform as dynamic).setProperty('framedrop', 'vo');
 
@@ -432,6 +445,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       _controller = VideoController(
         _player,
+        configuration: VideoControllerConfiguration(
+          hwdec: HwdecPolicy.modes[_hwdecIdx],
+        ),
       );
 
       _playerErrorSubscription = _player.stream.error.listen((error) {
@@ -589,6 +605,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   void _onMpvLog(PlayerLog l) {
     _captureMpvAudioLog(l); // 🩺 [AUDIO-DIAG] بيشتغل حتى لو اللوج المحلي مقفول
+    _watchHwdecErrors(l); // 🎞️ [HWDEC]
     try {
       final isProblem =
           l.level == 'error' || l.level == 'fatal' || l.level == 'warn';
@@ -666,8 +683,158 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         await _player.play();
       } catch (_) {}
       unawaited(_guaranteePlayback(_playGeneration));
+      unawaited(_hwdecWatchdog(_playGeneration)); // 🎞️ [HWDEC]
     }
   }
+
+  // ───────────────────── 🎞️ [HWDEC] فك ترميز متوافق مع معظم الأجهزة ─────────────────────
+  Future<void> _setHwdec(String mode) async {
+    try {
+      await (_player.platform as dynamic).setProperty('hwdec', mode);
+    } catch (e) {
+      SecurityLog.write('player', 'setProperty(hwdec=$mode) failed: $e');
+    }
+  }
+
+  /// بيبدّل وضع الفك ويعيد فتح نفس الفيديو من نفس الموضع (mpv بيطبّق الـ hwdec
+  /// وقت فتح المصدر). بيتنادى من النزول التلقائي ومن اختيار المستخدم.
+  Future<void> _switchHwdec(int idx, {required bool announce}) async {
+    if (!mounted || _isDisposing || _hwdecSwitching) return;
+    if (idx == _hwdecIdx || idx < 0 || idx >= HwdecPolicy.modes.length) return;
+    _hwdecSwitching = true;
+    try {
+      _hwdecIdx = idx;
+      await HwdecPolicy.saveIndex(idx);
+      await _setHwdec(HwdecPolicy.modes[idx]);
+      SecurityLog.write('player', 'hwdec switched -> ${HwdecPolicy.modes[idx]}');
+      if (announce && mounted) {
+        _showOsd(LucideIcons.cpu, WindowsTexts.hwdecSwitched(context));
+      }
+      final url = _streamsMap[_currentQuality];
+      if (url != null && mounted && !_isDisposing) {
+        final cur = _player.state.position;
+        await _playVideo(url,
+            startAt: cur > Duration.zero ? cur : _lastKnownPosition);
+      }
+    } finally {
+      _hwdecSwitching = false;
+    }
+  }
+
+  /// نزول درجة واحدة نحو وضع أكثر توافقًا (تلقائي → نسخ للرام → برمجي).
+  Future<void> _downgradeHwdec(String reason) async {
+    if (_hwdecIdx >= HwdecPolicy.softwareIndex) return;
+    SecurityLog.write('player', 'hwdec downgrade requested: $reason');
+    await _switchHwdec(_hwdecIdx + 1, announce: true);
+  }
+
+  /// أخطاء الـ hardware decoder في لوج mpv: لو اتكررت 3 مرات في نفس المصدر
+  /// ننزل للوضع الأكثر توافقًا.
+  void _watchHwdecErrors(PlayerLog l) {
+    if (_hwdecIdx >= HwdecPolicy.softwareIndex || _hwdecSwitching) return;
+    if (l.level != 'error' && l.level != 'fatal') return;
+    final t = '${l.prefix} ${l.text}'.toLowerCase();
+    if (!(t.contains('d3d11va') ||
+        t.contains('dxva') ||
+        t.contains('hwaccel') ||
+        t.contains('hwdec'))) {
+      return;
+    }
+    if (++_hwdecErrCount >= 3) {
+      _hwdecErrCount = 0;
+      unawaited(_downgradeHwdec('mpv hw-decoder errors'));
+    }
+  }
+
+  /// بعد ما التشغيل يستقر بنقيس الفريمات الساقطة: لو جهاز بيفك بالكارت
+  /// (auto-safe) وعمّال يوقّع فريمات بكثرة رغم إن التشغيل بسرعة 1x ومفيش
+  /// buffering، يبقى الدرايفر مش مناسب → ننزل لوضع النسخ للرام.
+  /// (مابنحكمش لو المستخدم عمل pause/seek/غيّر السرعة أثناء القياس.)
+  Future<void> _hwdecWatchdog(int gen) async {
+    if (_hwdecIdx != HwdecPolicy.autoIndex) return;
+
+    bool alive() =>
+        mounted &&
+        !_isDisposing &&
+        !_isError &&
+        !_hwdecSwitching &&
+        gen == _playGeneration;
+
+    Future<int> drops() async {
+      var total = 0;
+      for (final name in const ['decoder-frame-drop-count', 'frame-drop-count']) {
+        try {
+          final v = await (_player.platform as dynamic)
+              .getProperty(name)
+              .timeout(const Duration(milliseconds: 700));
+          total += int.tryParse(v?.toString() ?? '') ?? 0;
+        } catch (_) {}
+      }
+      return total;
+    }
+
+    bool steady() {
+      final st = _player.state;
+      return st.playing &&
+          !st.buffering &&
+          _currentSpeed == 1.0 &&
+          !_isLongPressActive;
+    }
+
+    // وقت تهدية بعد بدء التشغيل (أول فريمات/seek بتوقّع شوية طبيعي).
+    await Future.delayed(const Duration(seconds: 4));
+    if (!alive() || !steady()) return;
+    final posA = _player.state.position;
+    final dropsA = await drops();
+
+    await Future.delayed(const Duration(seconds: 8));
+    if (!alive() || !steady()) return;
+    final played = _player.state.position - posA;
+    if (played < const Duration(seconds: 6) ||
+        played > const Duration(seconds: 10)) {
+      return; // حصل seek/تقطيع أثناء القياس → قياس غير موثوق.
+    }
+    final dropped = await drops() - dropsA;
+    SecurityLog.write('player',
+        'hwdec watchdog: dropped=$dropped frames in ${played.inSeconds}s');
+    // أكتر من ~5 فريمات/ثانية ساقطة = تقطيع واضح.
+    if (dropped > 40 && alive()) {
+      unawaited(_downgradeHwdec('frame drops=$dropped'));
+    }
+  }
+
+  /// قايمة اختيار وضع فك الترميز يدويًا (من الإعدادات).
+  void _showHwdecSelection() {
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E1E),
+      builder: (ctx) => PlayerSafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: List<Widget>.generate(HwdecPolicy.modes.length, (i) {
+            final selected = i == _hwdecIdx;
+            return ListTile(
+              title: Text(WindowsTexts.hwdecModeLabel(ctx, i),
+                  style: TextStyle(
+                      color:
+                          selected ? AppColors.accentYellow : Colors.white)),
+              subtitle: Text(WindowsTexts.hwdecModeHint(ctx, i),
+                  style: const TextStyle(color: Colors.white54, fontSize: 12)),
+              trailing: selected
+                  ? Icon(LucideIcons.check, color: AppColors.accentYellow)
+                  : null,
+              onTap: () {
+                Navigator.pop(ctx);
+                unawaited(_switchHwdec(i, announce: false));
+              },
+            );
+          }),
+        ),
+      ),
+    );
+  }
+  // ───────────────────────────────────────────────────────────────────────────
 
   /// ✅ [AUTOPLAY-FIX-2] ضمان إن الفيديو اشتغل فعلاً بعد play(). لو لأي سبب
   /// (سباق داخل mpv، أو play() اتبلعت أثناء تجهيز المصدر) المشغّل لسه
@@ -1210,6 +1377,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (!mounted || _isDisposing) return;
     final int playGen = ++_playGeneration;
     _sourceOpened = false; // ✅ [AUTOPLAY-FIX-2] تجاهل أحداث buffering القديمة
+    _hwdecErrCount = 0;
     _switchingSource = true; // 🛠 [STALE-ERROR-FIX]
     _transientErrorTimer?.cancel();
     SecurityLog.write('player',
@@ -1887,6 +2055,17 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               onTap: () {
                 Navigator.pop(ctx);
                 _showSpeedSelection();
+              },
+            ),
+            ListTile(
+              leading: const Icon(LucideIcons.cpu, color: Colors.white),
+              title: Text(
+                  WindowsTexts.hwdecTitle(
+                      context, WindowsTexts.hwdecModeLabel(context, _hwdecIdx)),
+                  style: const TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showHwdecSelection();
               },
             ),
           ],
