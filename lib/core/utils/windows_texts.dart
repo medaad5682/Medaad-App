@@ -25,4 +25,45 @@ class WindowsTexts {
       _isArabic(context)
           ? 'تعذّر تشغيل الصوت. اقفل البرامج التي تستخدم الصوت، وفعّل "السماح للتطبيقات بالتحكم الحصري" في خصائص جهاز الصوت، ثم أعد المحاولة.'
           : 'Audio could not start. Close other apps using sound, enable "Allow applications to take exclusive control" in the sound device properties, then retry.';
+
+  // ── 🎞️ فك ترميز الفيديو (hwdec) ──
+  static String hwdecTitle(BuildContext context, String modeLabel) =>
+      _isArabic(context)
+          ? 'فك ترميز الفيديو: $modeLabel'
+          : 'Video decoding: $modeLabel';
+
+  /// [i] = فهرس الوضع في HwdecPolicy.modes (0 تلقائي، 1 توافق، 2 برمجي).
+  static String hwdecModeLabel(BuildContext context, int i) {
+    final ar = _isArabic(context);
+    switch (i) {
+      case 0:
+        return ar ? 'تلقائي (موصى به)' : 'Automatic (recommended)';
+      case 1:
+        return ar ? 'توافق' : 'Compatibility';
+      default:
+        return ar ? 'برمجي (بالمعالج)' : 'Software (CPU)';
+    }
+  }
+
+  static String hwdecModeHint(BuildContext context, int i) {
+    final ar = _isArabic(context);
+    switch (i) {
+      case 0:
+        return ar
+            ? 'أسرع وأخف على الجهاز، ويناسب معظم الأجهزة'
+            : 'Fastest and lightest; works on most devices';
+      case 1:
+        return ar
+            ? 'لو الفيديو بيقطّع أو شاشته سودا مع الوضع التلقائي'
+            : 'Use if video stutters or shows a black screen in Automatic';
+      default:
+        return ar
+            ? 'يشتغل على أي جهاز لكنه يستهلك المعالج أكتر'
+            : 'Works on any device but uses more CPU';
+    }
+  }
+
+  static String hwdecSwitched(BuildContext context) => _isArabic(context)
+      ? 'تم التبديل لوضع فك ترميز أكثر توافقًا'
+      : 'Switched to a more compatible decoding mode';
 }
