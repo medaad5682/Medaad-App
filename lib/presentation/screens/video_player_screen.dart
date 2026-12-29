@@ -23,6 +23,7 @@ import '../../core/services/api_client.dart';
 import '../../core/services/app_state.dart';
 import '../../core/services/local_video_proxy.dart'; // 🔒 [الجزء 3]
 import '../../core/services/hwdec_policy.dart'; // 🎞️ سياسة فك الترميز (hwdec)
+import '../../core/services/audio_profile_store.dart'; // 🔊 ذاكرة بروفايل الصوت
 import '../../core/services/windows_security/native_security.dart';
 import '../../core/services/windows_security/security_log.dart'; // 🩺 [DIAG]
 import '../../core/services/windows_security/security_config.dart';
@@ -193,6 +194,25 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   StreamSubscription<List<AudioDevice>>? _audioDevicesSub;
   bool _audioFailBusy = false;
   bool _exclusiveFellBack = false; // رجعنا للوضع العادي بعد فشل الحصري
+
+  // 🔊 [UNDERRUN-GUARD] لو WASAPI الحصري بيعمل under-runs متكررة (الصوت بيقطّع
+  // والفيديو بيتبع الصوت فبيبان بطيء) ننزل للبروفايل اللي بعده تلقائيًا.
+  // القياس من الحالات الفعلية: الجهاز المعطوب كان ~٢٤ تحذير/ثانية من أول
+  // ٠٫١ ثانية، والسليم صفر؛ فالعتبة (٤٠ في ٣ ثواني) بعيدة عن الاتنين.
+  static const int _kUnderrunBurst = 40;
+  static const Duration _kUnderrunWindow = Duration(seconds: 3);
+  static const Duration _kProfileStableAfter = Duration(seconds: 10);
+  static const int _kUnderrunMaxSwitches = 3;
+  // أجهزة/صيغ جرّبنا كل بروفايلاتها وفضلت بتقطّع: ما نعيدش الدوران في كل فيديو.
+  static final Set<String> _underrunGaveUp = <String>{};
+  final List<DateTime> _underrunTimes = <DateTime>[];
+  int _underrunTotal = 0;
+  int _underrunSwitches = 0;
+  bool _underrunBusy = false;
+  Timer? _profileStableTimer;
+
+  /// مفتاح ذاكرة البروفايل: الجهاز + صيغته في ويندوز (لو الصيغة اتغيّرت يتلغي).
+  String get _profileStoreKey => '$_exclusiveDeviceKey|$_nativeFmtDesc';
 
   // 🔊 [EXCLUSIVE-PROFILES] بروفايلات فتح الصوت الحصري، بالترتيب.
   //
@@ -394,7 +414,10 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         configuration: PlayerConfiguration(
           bufferSize: 16 * 1024 * 1024,
           vo: 'gpu',
-          logLevel: MPVLogLevel.v, // 🩺 [DIAG] مؤقت: رسائل mpv/ffmpeg التفصيلية
+          // 🩺 verbose بس في النسخ التشخيصية (STARTUP_LOG). 'info' كافي لحارس
+          // الـ under-runs (warn) وكشف فتح الصوت (سطر AO:) من غير تكلفة اللوج التفصيلي.
+          logLevel:
+              SecurityPolicy.verboseLog ? MPVLogLevel.v : MPVLogLevel.info,
         ),
       );
       _playerLogSubscription = _player.stream.log.listen(_onMpvLog); // 🩺 [DIAG]
@@ -412,8 +435,6 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
       await (_player.platform as dynamic)
           .setProperty('cache-pause-wait', '3');
-      await (_player.platform as dynamic)
-          .setProperty('audio-desync-correction', 'yes');
 
       // 🔒 WASAPI فقط (من غير بدائل): أي بديل تلقائي بيكون وضع مشترك قابل للتسجيل.
       await SecurityConfig.instance.ready;
@@ -429,7 +450,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               (await NativeSecurity.defaultAudioOutput())?.toLowerCase() ?? '';
         } catch (_) {}
         _exclusiveProfiles = await _buildExclusiveProfiles();
-        final savedSig = _exclusiveProfileByDevice[_exclusiveDeviceKey];
+        final savedSig = _exclusiveProfileByDevice[_profileStoreKey] ??
+            await AudioProfileStore.get(_profileStoreKey);
         final savedIdx = savedSig == null
             ? -1
             : _exclusiveProfiles.indexWhere((p) => _profileSig(p) == savedSig);
@@ -612,6 +634,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       if (!isProblem) {
         if (_mpvLogCount >= 300) return;
         if (!_mpvKeep.hasMatch('${l.prefix} ${l.text}')) return;
+      }
+      if (l.level == 'warn' &&
+          l.text.startsWith('Under-run') &&
+          _underrunTotal > 20) {
+        return; // أول ٢٠ سطر كفاية للتشخيص
       }
       _mpvLogCount++;
       var text = LocalVideoProxy.scrub(l.text.trim().replaceAll('\n', ' '));
@@ -1007,6 +1034,115 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _player.stop().catchError((_) {});
   }
 
+  // ───────────────────── 🔊 [UNDERRUN-GUARD] ─────────────────────
+
+  /// بيتنادى لكل تحذير `Under-run` من mpv. لو وصلنا [_kUnderrunBurst] تحذير في
+  /// [_kUnderrunWindow] يبقى الصوت الحصري بيقطّع فعليًا → [_onUnderrunStorm].
+  void _noteUnderrun() {
+    _underrunTotal++;
+    if (!_exclusiveAudio || _isDisposing || !mounted) return;
+    if (_underrunBusy || _audioFailBusy) return;
+    if (_underrunGaveUp.contains(_profileStoreKey)) return;
+    if (!SecurityConfig.instance.enabled('audio_underrun_guard')) return;
+    final now = DateTime.now();
+    _underrunTimes.add(now);
+    final cutoff = now.subtract(_kUnderrunWindow);
+    while (_underrunTimes.isNotEmpty && _underrunTimes.first.isBefore(cutoff)) {
+      _underrunTimes.removeAt(0);
+    }
+    if (_underrunTimes.length < _kUnderrunBurst) return;
+    _underrunTimes.clear();
+    unawaited(_onUnderrunStorm());
+  }
+
+  Future<void> _onUnderrunStorm() async {
+    if (_isDisposing || !mounted || !_exclusiveAudio || _underrunBusy) return;
+    _underrunBusy = true;
+    _profileStableTimer?.cancel();
+    try {
+      final curSig = _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
+      // البروفايل ده بيقطّع: ما يتفضّلش محفوظ كاختيار "شغّال" للجهاز.
+      if (_exclusiveProfileByDevice[_profileStoreKey] == curSig) {
+        _exclusiveProfileByDevice.remove(_profileStoreKey);
+      }
+      unawaited(AudioProfileStore.forget(_profileStoreKey, curSig));
+      _reportUnderrun('audio_underrun_detected', curSig);
+
+      final canSwitch =
+          _exclusiveProfileIdx < _exclusiveProfiles.length - 1 &&
+              _underrunSwitches < _kUnderrunMaxSwitches;
+      if (canSwitch) {
+        _underrunSwitches++;
+        _exclusiveProfileIdx++;
+        _lastProfileSwitch = DateTime.now();
+        SecurityLog.write('player',
+            'under-run storm on $curSig → trying profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]}');
+        await _applyExclusiveProfile(_exclusiveProfileIdx);
+        final resumeAt = _lastKnownPosition > Duration.zero
+            ? _lastKnownPosition
+            : _pendingResumePosition;
+        final url = _streamsMap[_currentQuality];
+        if (url != null && mounted && !_isDisposing) {
+          await _playVideo(url, startAt: resumeAt);
+        }
+        return;
+      }
+
+      // كل البروفايلات المتاحة بتقطّع. مانرجعش للوضع المشترك (سياسة الحماية
+      // الحصرية) ولا نوقف الفيديو؛ نبلّغ مرة واحدة ونوجّه الطالب لتغيير الصيغة.
+      _underrunGaveUp.add(_profileStoreKey);
+      _reportUnderrun('audio_underrun_exhausted', curSig);
+      _showUnderrunHelp();
+    } finally {
+      _underrunBusy = false;
+    }
+  }
+
+  /// بعد ما البروفايل يفضل شغّال [_kProfileStableAfter] من غير storm نحفظه
+  /// كاختيار ثابت للجهاز ده (في الذاكرة + على الديسك).
+  void _scheduleProfileStable() {
+    _profileStableTimer?.cancel();
+    if (!_exclusiveAudio || _exclusiveFellBack || _exclusiveProfileIdx <= 0) {
+      return;
+    }
+    final idx = _exclusiveProfileIdx;
+    _profileStableTimer = Timer(_kProfileStableAfter, () {
+      if (!mounted || _isDisposing || idx != _exclusiveProfileIdx) return;
+      final sig = _profileSig(_exclusiveProfiles[idx]);
+      _exclusiveProfileByDevice[_profileStoreKey] = sig;
+      unawaited(AudioProfileStore.save(_profileStoreKey, sig));
+    });
+  }
+
+  void _reportUnderrun(String event, String profileSig) {
+    try {
+      SecurityReporter.report(event,
+          detail: 'profile=$profileSig | native=$_nativeFmtDesc',
+          enforced: false,
+          checkId: 'audio_underrun_guard',
+          extra: <String, String>{
+            'profile': profileSig,
+            'profile_idx': '$_exclusiveProfileIdx/${_exclusiveProfiles.length}',
+            'native_fmt': _nativeFmtDesc,
+            'dev': _exclusiveDeviceKey,
+            'underruns_total': '$_underrunTotal',
+            'switches': '$_underrunSwitches',
+            'screen_age_s': '${_screenAge.elapsed.inSeconds}',
+          },
+          dedupeKey: '#$_underrunSwitches');
+    } catch (_) {}
+  }
+
+  void _showUnderrunHelp() {
+    if (!mounted || _isDisposing) return;
+    try {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 15),
+        content: Text(WindowsTexts.audioUnderrunHelp(context)),
+      ));
+    } catch (_) {}
+  }
+
   Future<void> _applyExclusiveProfile(int i) =>
       _applyProfileMap(_exclusiveProfiles[i]);
 
@@ -1037,12 +1173,29 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         'audio-format': fmt,
         'audio-samplerate': '${f.sampleRate}',
       };
-      final list = <Map<String, String>>[native];
+      final list = <Map<String, String>>[];
+      void addUnique(Map<String, String> p) {
+        if (!list.any((q) => _profileSig(q) == _profileSig(p))) list.add(p);
+      }
+
+      // 🔊 [S16-FIRST] صيغة الجهاز الأوسع من 16-bit (خصوصًا 24-bit جوه حاوية
+      // 32-bit على درايفرات Realtek) كانت بتعمل under-runs متواصلة في الوضع
+      // الحصري من أول ٠٫١ ثانية. نبدأ بـ s16 بنفس معدل العينات، والصيغة
+      // الأصلية احتياطي (لو الجهاز رفض s16 فتح الصوت بيفشل والسلسلة
+      // الحالية في _onAudioOutputFailed بتنزل للي بعده لوحدها).
+      if (f.isFloat || f.bits > 16) {
+        addUnique(<String, String>{
+          'audio-channels': ch,
+          'audio-format': 's16',
+          'audio-samplerate': '${f.sampleRate}',
+        });
+      }
+      addUnique(native);
       for (final p in _staticProfiles) {
-        if (_profileSig(p) != _profileSig(native)) list.add(p);
+        addUnique(p);
       }
       SecurityLog.write('player',
-          'exclusive audio: device default format = $_nativeFmtDesc → first profile $native');
+          'exclusive audio: device default format = $_nativeFmtDesc → first profile ${list.first}');
       return list;
     } catch (e) {
       _nativeFmtDesc = 'ERR($e)';
@@ -1070,10 +1223,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     if (DateTime.now().difference(_lastProfileSwitch) >
         const Duration(milliseconds: 1500)) {
       // البروفايل المحفوظ لهذا الجهاز فشل → امسحه (ممكن الدرايفر/الجهاز اتغيّر).
-      if (_exclusiveProfileByDevice[_exclusiveDeviceKey] ==
-          _profileSig(_exclusiveProfiles[_exclusiveProfileIdx])) {
-        _exclusiveProfileByDevice.remove(_exclusiveDeviceKey);
+      final failedSig = _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
+      if (_exclusiveProfileByDevice[_profileStoreKey] == failedSig) {
+        _exclusiveProfileByDevice.remove(_profileStoreKey);
       }
+      unawaited(AudioProfileStore.forget(_profileStoreKey, failedSig));
       if (_exclusiveProfileIdx < _exclusiveProfiles.length - 1) {
         _audioFailBusy = true;
         try {
@@ -1153,6 +1307,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// وآخر التحذيرات/الأخطاء، ويحسب نجاح فتح الصوت من سطر `AO: [..]`.
   void _captureMpvAudioLog(PlayerLog l) {
     try {
+      // 🔊 [UNDERRUN-GUARD] رسالة بتتكرر عشرات المرات في الثانية: نعدّها بس
+      // (من غير ما تزاحم الـ rings اللي فيها تشخيص الفشل).
+      if (l.level == 'warn' && l.text.startsWith('Under-run')) {
+        _noteUnderrun();
+        return;
+      }
       final p = l.prefix;
       final isAudio = p == 'ao' ||
           p.startsWith('ao/') ||
@@ -1172,10 +1332,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       // mpv بيطبع `AO: [wasapi] 44100Hz stereo 2ch s16` لما الصوت يفتح فعلًا.
       if (l.text.startsWith('AO: [')) {
         _audioOkTotal++;
+        _underrunTimes.clear(); // AO جديد: العدّ يبدأ من الصفر
         _audioLastOk = '${_audioT()} $text | excl=$_exclusiveAudio';
         if (_exclusiveAudio && !_exclusiveFellBack && _exclusiveProfileIdx > 0) {
-          _exclusiveProfileByDevice[_exclusiveDeviceKey] =
-              _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
+          // ما نحفظش البروفايل بمجرد ما يفتح: بنستنى يثبت من غير under-runs.
+          _scheduleProfileStable();
           if (!_profileOkReported) {
             _profileOkReported = true;
             SecurityReporter.report('audio_exclusive_profile_ok',
@@ -2195,6 +2356,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       _seekDebounceTimer?.cancel();
       _countdownTimer?.cancel();
       _audioDeviceTimer?.cancel();
+      _profileStableTimer?.cancel();
       _seekLockReleaseTimer?.cancel();
       _leftTapTimer?.cancel();
       _rightTapTimer?.cancel();
