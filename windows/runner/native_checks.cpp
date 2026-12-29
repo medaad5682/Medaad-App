@@ -1340,9 +1340,51 @@ using LdrRegisterDllNotificationFn = LONG(NTAPI*)(
 
 struct DllNotifyContext {
   std::vector<std::wstring> trusted_markers;
+  // 🔒 [استثناء مربوط بالمسار] مسارات كاملة (lowercase) لـ DLLs شرعية معروفة
+  // من برّه ويندوز. المقارنة بالمسار الكامل بالتساوي (مش substring اسم)، فنفس
+  // الاسم من أي مكان تاني (Desktop/Temp/AppData/مجلد التطبيق) يفضل غير موثوق.
+  std::vector<std::wstring> anchored_paths;
   std::wstring app_dir;
   std::wstring win_dir;
 };
+
+// 🔒 [استثناء مربوط بالمسار] DLLs شرعية بتتحقن في كل العمليات على أجهزة معيّنة
+// (مش أدوات اختراق) واسمها مش في trusted_markers. الاستثناء = اسم الملف + مجلده
+// تحت Program Files بالظبط. Program Files مجلد المستخدم العادي مبيقدرش يكتب فيه
+// (بخلاف الاسم لوحده اللي أي أداة تقدر تسمّي DLL بتاعها بيه).
+// - nViewH64.dll: NVIDIA nView Desktop Manager (درايفر NVIDIA).
+// ⚠️ الكولباك مبيفحصش التوقيع (loader lock)، لكن الفحص الدوري untrusted_module
+// لسه بيتحقق من توقيع الملف ده لأنه مش في trusted_markers (طبقة تانية سليمة).
+struct AnchoredModule {
+  const wchar_t* rel_path;  // lowercase، نسبة لمجلد Program Files
+};
+constexpr AnchoredModule kAnchoredModules[] = {
+    {L"nvidia corporation\\nview\\nviewh64.dll"},
+};
+
+// بيقرا مجلد Program Files من HKLM (المستخدم العادي مبيقدرش يكتب فيه، عكس
+// متغيرات البيئة اللي ممكن تتغيّر قبل تشغيل التطبيق). بيتنادى وقت التسجيل
+// برّه loader lock. لو القراءة فشلت: مسار ويندوز الافتراضي.
+std::vector<std::wstring> ProgramFilesRootsLower() {
+  std::vector<std::wstring> roots;
+  static const wchar_t* const kValues[] = {L"ProgramFilesDir",
+                                          L"ProgramW6432Dir"};
+  for (const wchar_t* val : kValues) {
+    wchar_t buf[MAX_PATH] = {};
+    DWORD cb = sizeof(buf) - sizeof(wchar_t);
+    const LSTATUS st = ::RegGetValueW(
+        HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", val,
+        RRF_RT_REG_SZ | RRF_SUBKEY_WOW64_64KEY, nullptr, buf, &cb);
+    if (st != ERROR_SUCCESS || buf[0] == L'\0') continue;
+    std::wstring d = LowerW(std::wstring(buf));
+    if (d.back() != L'\\') d += L'\\';
+    if (std::find(roots.begin(), roots.end(), d) == roots.end()) {
+      roots.push_back(std::move(d));
+    }
+  }
+  if (roots.empty()) roots.push_back(L"c:\\program files\\");
+  return roots;
+}
 
 // 🔒 حالة عامة طول عمر العملية (عمدًا من غير تنظيف — التسجيل نفسه مرة واحدة
 // ومفيش استدعاء لإلغائه، فالحالة دي المفروض تفضل حية لحد خروج العملية).
@@ -1463,6 +1505,15 @@ VOID NTAPI DllNotifyCallback(ULONG reason,
         break;
       }
     }
+    if (!trusted) {
+      // 🔒 استثناء مربوط بالمسار: تساوي كامل للمسار، مش جزء اسم.
+      for (const std::wstring& ap : ctx->anchored_paths) {
+        if (lpath == ap) {
+          trusted = true;
+          break;
+        }
+      }
+    }
   }
   if (!trusted) {
     ++g_dll_notify_untrusted_count;
@@ -1487,6 +1538,11 @@ void DoRegisterDllLoadMonitor(const std::vector<std::string>& markers) {
   }
   ctx->app_dir = AppDirLower();
   ctx->win_dir = WindowsDirLower();
+  for (const std::wstring& root : ProgramFilesRootsLower()) {
+    for (const AnchoredModule& m : kAnchoredModules) {
+      ctx->anchored_paths.push_back(root + m.rel_path);
+    }
+  }
   g_dll_notify_ctx = ctx;
 
   HMODULE nt = ::GetModuleHandleW(L"ntdll.dll");
