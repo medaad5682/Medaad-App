@@ -1,6 +1,13 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show
+        HardwareKeyboard,
+        KeyEvent,
+        KeyRepeatEvent,
+        KeyUpEvent,
+        PhysicalKeyboardKey;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -247,6 +254,48 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   // ✅ [LONG-PRESS SPEED] متغيرات الضغط المطوّل لتسريع ×2
   bool _isLongPressActive = false;
 
+  // ⌨️ [KEYBOARD-SHORTCUTS] متغيرات اختصارات الكيبورد (على طريقة يوتيوب)
+  // Space: ضغطة قصيرة = تشغيل/إيقاف، ضغط مطوّل (≥ 500ms) = ×2 لحد ما يتسيب.
+  static const Duration _spaceHoldThreshold = Duration(milliseconds: 500);
+  static const double _speedKeyStep = 0.25; // Shift+< / Shift+>
+  static const double _volumeKeyStep = 5.0; // ↑ / ↓
+  bool _spaceKeyDown = false;
+  bool _spaceHoldActive = false;
+  Timer? _spaceHoldTimer;
+  // مستوى صوت المشغّل (0–100). بنحتفظ بنسخة محلية لأن _player.state.volume
+  // بيتحدّث بعد وقت، فالضغط المتكرر على ↑/↓ كان هيقرا قيمة قديمة.
+  double _volume = 100.0;
+  double _volumeBeforeMute = 100.0;
+  // مؤشر صغير (OSD) بيظهر لحظة مع كل اختصار. ValueNotifier عشان ما نعملش
+  // setState لشاشة الفيديو كلها مع كل ضغطة.
+  final ValueNotifier<_PlayerOsd?> _osd = ValueNotifier<_PlayerOsd?>(null);
+  Timer? _osdTimer;
+
+  // الأرقام 0–9 (الصف العلوي + لوحة الأرقام). بنستخدم PhysicalKey عشان تشتغل
+  // مع أي لغة كيبورد (عربي/إنجليزي).
+  static final Map<PhysicalKeyboardKey, int> _digitKeys = {
+    PhysicalKeyboardKey.digit0: 0,
+    PhysicalKeyboardKey.digit1: 1,
+    PhysicalKeyboardKey.digit2: 2,
+    PhysicalKeyboardKey.digit3: 3,
+    PhysicalKeyboardKey.digit4: 4,
+    PhysicalKeyboardKey.digit5: 5,
+    PhysicalKeyboardKey.digit6: 6,
+    PhysicalKeyboardKey.digit7: 7,
+    PhysicalKeyboardKey.digit8: 8,
+    PhysicalKeyboardKey.digit9: 9,
+    PhysicalKeyboardKey.numpad0: 0,
+    PhysicalKeyboardKey.numpad1: 1,
+    PhysicalKeyboardKey.numpad2: 2,
+    PhysicalKeyboardKey.numpad3: 3,
+    PhysicalKeyboardKey.numpad4: 4,
+    PhysicalKeyboardKey.numpad5: 5,
+    PhysicalKeyboardKey.numpad6: 6,
+    PhysicalKeyboardKey.numpad7: 7,
+    PhysicalKeyboardKey.numpad8: 8,
+    PhysicalKeyboardKey.numpad9: 9,
+  };
+
   // ✅ [TAP-INTERCEPT] مؤقت لاكتشاف ما إذا كانت النقرة جزءاً من نقر مزدوج
   Timer? _leftTapInhibitTimer;
   Timer? _rightTapInhibitTimer;
@@ -271,6 +320,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // 🔒 [الجزء 1] لو الحظر الأمني اشتغل، لازم المشغّل يقف فعليًا مش بس
     // تتغطى الشاشة (الـ overlay لوحده كان بيسيب الفيديو شغال تحته).
     SecurityMonitor.instance.blocked.addListener(_onSecurityBlockChanged);
+    // ⌨️ [KEYBOARD-SHORTCUTS] معالج كيبورد عام (مش مربوط بـ Focus) عشان يفضل
+    // شغّال حتى لو التركيز راح لأي ودجت جوه الشاشة. بيتشال في dispose().
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     // ملحوظة: ملء الشاشة الإجباري ومراقبة فقد التركيز بقوا على مستوى
     // التطبيق كله، مش هنا تحديدًا — راجع main.dart و
     // core/services/windows_security/focus_guard.dart.
@@ -1517,6 +1569,289 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _player.setRate(_currentSpeed);
   }
 
+  // ═══════════════════════════════════════════════════════════════════════
+  // ⌨️ [KEYBOARD-SHORTCUTS] اختصارات الكيبورد (على طريقة يوتيوب)
+  //
+  //   Space / K        تشغيل/إيقاف  (ضغط مطوّل على Space = ×2)
+  //   ← / →            ±5 ثواني
+  //   J / L            ±10 ثواني
+  //   0 … 9            قفز لـ 0% … 90% من الفيديو
+  //   Home             رجوع لأول الفيديو
+  //   Shift + < / >    السرعة ±0.25
+  //   ↑ / ↓            الصوت ±5%
+  //   M                كتم / إلغاء الكتم
+  //   S / Q            قايمة السرعة / قايمة الجودة
+  //   Esc              خروج من المشغّل
+  //
+  // • كل المفاتيح بتتقرا كـ PhysicalKey → بتشتغل مع الكيبورد العربي كمان.
+  // • بتتعطّل وقت: الخروج/الخطأ/قبل التهيئة/الحظر الأمني/فتح أي قايمة أو
+  //   نافذة فوق المشغّل. ومع Ctrl/Alt/Win مبنتدخلش (Alt+Tab, Alt+F4 …).
+  // • التقديم/الرجوع بيستخدم نفس _seekRelative بتاعة الدبل-تاب (تراكم +
+  //   debounce + seek-lock) فمفيش أي منطق seek جديد.
+  // ═══════════════════════════════════════════════════════════════════════
+
+  bool get _shortcutsEnabled {
+    if (!mounted || _isDisposing || _isError || !_isInitialized) return false;
+    if (SecurityMonitor.instance.blocked.value != null) return false;
+    // لو فيه قايمة/نافذة مفتوحة فوق المشغّل (إعدادات، سرعة، جودة…) نسيب
+    // الكيبورد ليها.
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    return true;
+  }
+
+  /// الفيديو لسه بيتحمّل أو في عدّاد "هنبدأ بعد…": مفيش تقديم/تشغيل وقتها.
+  bool get _playbackBusy => _isVideoLoading || _stabilizingCountdown > 0;
+
+  bool _handleHardwareKey(KeyEvent event) {
+    final key = event.physicalKey;
+
+    // تحرير Space بنعالجه دايماً (حتى لو الاختصارات اتعطّلت بين الضغط
+    // والتحرير) عشان ×2 ما يفضلش عالق.
+    if (event is KeyUpEvent) {
+      if (key == PhysicalKeyboardKey.space && _spaceKeyDown) {
+        _onSpaceReleased();
+        return true;
+      }
+      return false;
+    }
+
+    if (!_shortcutsEnabled) return false;
+
+    final hk = HardwareKeyboard.instance;
+    if (hk.isControlPressed || hk.isAltPressed || hk.isMetaPressed) {
+      return false;
+    }
+
+    final isRepeat = event is KeyRepeatEvent;
+    final shift = hk.isShiftPressed;
+    final busy = _playbackBusy;
+
+    // ── Space: تشغيل/إيقاف (قصيرة) أو ×2 (مطوّلة) ─────────────────────
+    if (key == PhysicalKeyboardKey.space) {
+      if (!isRepeat && !_spaceKeyDown && !busy) {
+        _spaceKeyDown = true;
+        _spaceHoldActive = false;
+        _spaceHoldTimer?.cancel();
+        _spaceHoldTimer = Timer(_spaceHoldThreshold, () {
+          if (!_spaceKeyDown || !_shortcutsEnabled) return;
+          _spaceHoldActive = true;
+          _onLongPressStart(); // نفس مؤشر ×2 بتاع الضغط المطوّل بالماوس
+        });
+      }
+      return true;
+    }
+
+    // ── K: تشغيل/إيقاف ───────────────────────────────────────────────
+    if (key == PhysicalKeyboardKey.keyK) {
+      if (!isRepeat && !busy) _togglePlayPause();
+      return true;
+    }
+
+    // ── التقديم/الرجوع ───────────────────────────────────────────────
+    if (key == PhysicalKeyboardKey.arrowLeft ||
+        key == PhysicalKeyboardKey.arrowRight ||
+        key == PhysicalKeyboardKey.keyJ ||
+        key == PhysicalKeyboardKey.keyL) {
+      if (!isRepeat && !busy) {
+        final backward = key == PhysicalKeyboardKey.arrowLeft ||
+            key == PhysicalKeyboardKey.keyJ;
+        final seconds = (key == PhysicalKeyboardKey.keyJ ||
+                key == PhysicalKeyboardKey.keyL)
+            ? 10
+            : 5;
+        _keyboardSeek(Duration(seconds: backward ? -seconds : seconds));
+      }
+      return true;
+    }
+
+    // ── الصوت (مسموح بالتكرار لما الزرار يفضل مضغوط) ─────────────────
+    if (key == PhysicalKeyboardKey.arrowUp) {
+      _changeVolume(_volumeKeyStep);
+      return true;
+    }
+    if (key == PhysicalKeyboardKey.arrowDown) {
+      _changeVolume(-_volumeKeyStep);
+      return true;
+    }
+    if (key == PhysicalKeyboardKey.keyM) {
+      if (!isRepeat) _toggleMute();
+      return true;
+    }
+
+    // ── 0–9: قفز لنسبة من الفيديو ────────────────────────────────────
+    final digit = _digitKeys[key];
+    if (digit != null) {
+      if (!isRepeat && !busy) _seekToFraction(digit / 10.0);
+      return true;
+    }
+
+    // ── Home: أول الفيديو ────────────────────────────────────────────
+    if (key == PhysicalKeyboardKey.home) {
+      if (!isRepeat && !busy) {
+        _seekToPosition(Duration.zero);
+        _showOsd(Icons.replay_rounded, _fmtClock(Duration.zero));
+      }
+      return true;
+    }
+
+    // ── Shift + , / Shift + . : السرعة ───────────────────────────────
+    if (shift &&
+        (key == PhysicalKeyboardKey.comma ||
+            key == PhysicalKeyboardKey.period)) {
+      if (!isRepeat && !busy) {
+        _changeSpeedBy(
+            key == PhysicalKeyboardKey.period ? _speedKeyStep : -_speedKeyStep);
+      }
+      return true;
+    }
+
+    // ── S / Q: قايمة السرعة / الجودة ─────────────────────────────────
+    if (key == PhysicalKeyboardKey.keyS) {
+      if (!isRepeat && !busy) _showSpeedSelection();
+      return true;
+    }
+    if (key == PhysicalKeyboardKey.keyQ) {
+      if (!isRepeat && !busy && _sortedQualities.isNotEmpty) {
+        _showQualitySelection();
+      }
+      return true;
+    }
+
+    // ── Esc: خروج ────────────────────────────────────────────────────
+    if (key == PhysicalKeyboardKey.escape) {
+      if (!isRepeat) _safeExit();
+      return true;
+    }
+
+    return false;
+  }
+
+  void _onSpaceReleased() {
+    _spaceKeyDown = false;
+    _spaceHoldTimer?.cancel();
+    if (_spaceHoldActive) {
+      // كان ضغط مطوّل (×2): نرجّع السرعة الأصلية ومنعملش تشغيل/إيقاف.
+      _spaceHoldActive = false;
+      if (!_isDisposing) _onLongPressEnd();
+      return;
+    }
+    if (_shortcutsEnabled && !_playbackBusy) _togglePlayPause();
+  }
+
+  void _togglePlayPause() {
+    if (_isDisposing) return;
+    try {
+      final willPlay = !_player.state.playing;
+      _player.playOrPause().catchError((_) {});
+      _showOsd(
+          willPlay ? Icons.play_arrow_rounded : Icons.pause_rounded, '');
+    } catch (e) {
+      CrashReporter.instance
+          .recordError(e, null, reason: 'Shortcut play/pause');
+    }
+  }
+
+  void _keyboardSeek(Duration amount) {
+    if (_isDisposing) return;
+    _seekRelative(amount);
+    // _accumulatedSeekAmount بيتراكم لحد ما الـ debounce يتنفّذ، فالمؤشر
+    // بيعرض المجموع الفعلي (+5s ثم +10s ثم +15s …).
+    final total = _accumulatedSeekAmount.inSeconds;
+    _showOsd(
+      total >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+      '${total >= 0 ? '+' : '-'}${total.abs()}s',
+    );
+  }
+
+  Future<void> _seekToPosition(Duration target) async {
+    if (_isDisposing) return;
+    // نلغي أي تقديم نسبي متراكم عشان ما يتطبّقش فوق الموضع الجديد.
+    _seekDebounceTimer?.cancel();
+    _accumulatedSeekAmount = Duration.zero;
+    _acquireSeekLock(const Duration(seconds: 2));
+    try {
+      await _player.seek(target);
+    } catch (e) {
+      CrashReporter.instance.recordError(e, null, reason: 'Seek Error');
+    }
+  }
+
+  void _seekToFraction(double fraction) {
+    final duration = _player.state.duration;
+    if (duration == Duration.zero) return;
+    final target =
+        Duration(milliseconds: (duration.inMilliseconds * fraction).round());
+    _seekToPosition(target);
+    _showOsd(Icons.schedule_rounded, _fmtClock(target));
+  }
+
+  void _changeVolume(double delta) {
+    if (_isDisposing) return;
+    final next = (_volume + delta).clamp(0.0, 100.0).toDouble();
+    _volume = next;
+    if (next > 0) _volumeBeforeMute = next;
+    try {
+      _player.setVolume(next).catchError((_) {});
+    } catch (_) {}
+    _showVolumeOsd(next);
+  }
+
+  void _toggleMute() {
+    if (_isDisposing) return;
+    final double next;
+    if (_volume > 0) {
+      _volumeBeforeMute = _volume;
+      next = 0.0;
+    } else {
+      next = _volumeBeforeMute > 0 ? _volumeBeforeMute : 100.0;
+    }
+    _volume = next;
+    try {
+      _player.setVolume(next).catchError((_) {});
+    } catch (_) {}
+    _showVolumeOsd(next);
+  }
+
+  void _showVolumeOsd(double v) {
+    final icon = v <= 0
+        ? Icons.volume_off_rounded
+        : (v < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded);
+    _showOsd(icon, v <= 0 ? '0%' : '${v.round()}%');
+  }
+
+  void _changeSpeedBy(double delta) {
+    if (_isDisposing) return;
+    final next = PlaybackSpeed.normalize(_currentSpeed + delta);
+    if (next != _currentSpeed) {
+      setState(() => _currentSpeed = next);
+      // لو ×2 المؤقت شغّال (ضغط مطوّل) السرعة الجديدة هتتطبّق لما يخلص.
+      if (!_isLongPressActive) {
+        try {
+          _player.setRate(next).catchError((_) {});
+        } catch (_) {}
+      }
+    }
+    _showOsd(Icons.speed_rounded, '${PlaybackSpeed.format(next)}×');
+  }
+
+  void _showOsd(IconData icon, String text) {
+    if (!mounted || _isDisposing) return;
+    _osd.value = _PlayerOsd(icon, text);
+    _osdTimer?.cancel();
+    _osdTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) _osd.value = null;
+    });
+  }
+
+  String _fmtClock(Duration d) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final s = d.inSeconds.remainder(60);
+    return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+  }
+
   void _showSettingsSheet() {
     if (!mounted) return;
     showModalBottomSheet(
@@ -1706,6 +2041,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     SecurityMonitor.instance.blocked.removeListener(_onSecurityBlockChanged);
+
+    // ⌨️ [KEYBOARD-SHORTCUTS] تنظيف
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    _spaceHoldTimer?.cancel();
+    _osdTimer?.cancel();
+    _osd.dispose();
 
     if (!_isDisposing) _safeExit();
     super.dispose();
@@ -2148,6 +2489,53 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
                 ),
               ),
 
+            // ── ⌨️ مؤشر اختصارات الكيبورد (OSD) ──────────────────────────
+            if (!_isDisposing && !_isError && _isInitialized)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Align(
+                    // فوق منتصف الشاشة شوية عشان ما يغطّيش زرار التشغيل.
+                    alignment: const Alignment(0, -0.5),
+                    child: ValueListenableBuilder<_PlayerOsd?>(
+                      valueListenable: _osd,
+                      builder: (context, osd, _) {
+                        if (osd == null) return const SizedBox.shrink();
+                        return Directionality(
+                          textDirection: TextDirection.ltr,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 18, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.65),
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(osd.icon,
+                                    color: AppColors.accentYellow, size: 30),
+                                if (osd.text.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    osd.text,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 18,
+                                      decoration: TextDecoration.none,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+
             if (!_isDisposing && !_isError && _isInitialized)
               ValueListenableBuilder<Rect?>(
                 valueListenable: _controller.rect,
@@ -2169,4 +2557,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       ),
     );
   }
+}
+
+/// ⌨️ بيانات مؤشر اختصارات الكيبورد (أيقونة + نص قصير).
+class _PlayerOsd {
+  final IconData icon;
+  final String text;
+  const _PlayerOsd(this.icon, this.text);
 }
