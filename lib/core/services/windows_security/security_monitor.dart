@@ -1623,8 +1623,23 @@ class SecurityMonitor {
       rep('text_integrity', 'text_mismatch', n.textMismatch, extra: diagExtra);
     }
     if (n.handleHolders > 0) {
+      // 🔒 [منع السبام] مفتاح منع التكرار في SecurityReporter = (حدث + تفصيلة).
+      // التفصيلة القديمة كانت فيها أرقام بتتغيّر كل فحص (h=عدد handles النظام،
+      // ms=زمن الفحص، pid، صلاحيات...) فكل فحص كان بيبان "بلاغ جديد" والبلاغ
+      // كان بيوصل كل دقيقة تقريبًا طول ما البرنامج (مثلاً Grammarly) شغّال.
+      // دلوقتي التفصيلة ثابتة (العدد + اسم الملف بس)، والتفاصيل المتغيّرة
+      // (pid/صلاحيات/أرقام الفحص) بتتبعت في custom_keys مرة واحدة مع أول بلاغ.
+      final holderName = RegExp(r'^[^():]+')
+              .firstMatch(n.handleHoldersFirst)
+              ?.group(0)
+              ?.trim() ??
+          'unknown';
       rep('handle_holders', 'handle_holders',
-          '${n.handleHolders} ${n.handleHoldersFirst} | ${n.handleHoldersInfo}');
+          '${n.handleHolders} $holderName',
+          extra: {
+            'hh_first': n.handleHoldersFirst,
+            'hh_info': n.handleHoldersInfo,
+          });
     }
     // 🔒 الإشارتين الجداد: بيتبلّغوا دايمًا (لقياس الـ baseline على أجهزة الطلبة)،
     // و enforced بيعكس السياسة الفعلية مش مجرد مفتاح اللوحة.
