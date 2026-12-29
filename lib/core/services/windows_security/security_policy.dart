@@ -226,7 +226,8 @@ class SecurityPolicy {
   ///   flutter build windows --release --dart-define=STARTUP_LOG=true
   /// (ده بيشغّل لوج Dart بس — راجع main.cpp لو محتاج لوج الـ native كمان،
   /// اللي بقى مقفول في بناء release/profile عن طريق NDEBUG).
-  static const bool verboseLog = true;
+  static const bool verboseLog =
+      bool.fromEnvironment('STARTUP_LOG', defaultValue: false);
 
   /// ملخّص القيم الحالية للوج (الأرقام والعتبات بس — مفاتيح التفعيل والتقارير
   /// بتتسجّل من SecurityConfig.describe()).

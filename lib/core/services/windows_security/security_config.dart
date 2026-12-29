@@ -60,6 +60,9 @@ class SecurityConfig {
     'exclusive_audio': (true, true),
     // الاستثناء الوحيد من «كله مفعّل»: منع التشغيل عند رفض الوضع الحصري.
     'exclusive_audio_required': (false, false),
+    // 🔊 حارس الـ under-runs: لو الصوت الحصري بيقطّع (WASAPI under-run متكرر)
+    // ينزل لبروفايل صوت تاني تلقائيًا. تقدر تقفله من اللوحة من غير إصدار جديد.
+    'audio_underrun_guard': (true, true),
     // 🔒 جلسة Remote Desktop: إشارة قطعية، مفعّل افتراضيًا.
     'remote_session': (true, true),
     // 🔒 إدخال محقون: إشارة ضعيفة (ممكن تعريفات ماوس/touchpad شرعية تحقن إدخال)،
