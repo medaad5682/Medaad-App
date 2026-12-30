@@ -1,3 +1,4 @@
+import 'dart:io' show FileSystemException;
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart'; // مطلوب من أجل Options
@@ -250,10 +251,22 @@ class _LoginScreenState extends State<LoginScreen>
       CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = WindowsTexts.deviceIdUnavailable(context));
       _shakeSupportButton();
-    } catch (e, stack) {
+    } on DioException catch (e, stack) {
       CrashReporter.instance.recordError(e, stack);
       setState(() => _errorMessage = AppLocalizations.of(context)!.connectionError);
       _shakeSupportButton(); // فشل الاتصال أو خطأ 5xx من السيرفر
+    } catch (e, stack) {
+      // ✅ أي خطأ غير Dio هنا (غالباً فتح auth_box فشل) مش "مشكلة اتصال":
+      // كان بيظهر للمستخدم connection error رغم إن النت شغال والطلب ماتبعتش أصلاً.
+      CrashReporter.instance.recordError(e, stack,
+          reason: 'Login failed before/after request (non-network error)');
+      final isStorage = e is FileSystemException ||
+          e is HiveError ||
+          e is StorageKeyUnavailableException;
+      setState(() => _errorMessage = isStorage
+          ? WindowsTexts.localStorageUnavailable(context)
+          : AppLocalizations.of(context)!.connectionError);
+      _shakeSupportButton();
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
