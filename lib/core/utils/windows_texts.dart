@@ -21,6 +21,10 @@ class WindowsTexts {
       ? 'تعذّر تحديد هوية هذا الجهاز بشكل ثابت. أعد تشغيل التطبيق، وإن استمرت المشكلة تواصل مع الدعم.'
       : 'Could not determine a stable identity for this device. Restart the app, and contact support if the problem persists.';
 
+  static String localStorageUnavailable(BuildContext context) => _isArabic(context)
+      ? 'خطأ في الوصول لملفات التطبيق، أعد المحاولة وإذا استمرت المشكلة تواصل مع الدعم الفني.'
+      : 'Error accessing the app files. Please retry, and contact technical support if the problem persists.';
+
   static String exclusiveAudioUnavailable(BuildContext context) =>
       _isArabic(context)
           ? 'تعذّر تشغيل الصوت. اقفل البرامج التي تستخدم الصوت، وفعّل "السماح للتطبيقات بالتحكم الحصري" في خصائص جهاز الصوت، ثم أعد المحاولة.'
