@@ -196,13 +196,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _exclusiveFellBack = false; // رجعنا للوضع العادي بعد فشل الحصري
 
   // 🔊 [UNDERRUN-GUARD] لو WASAPI الحصري بيعمل under-runs متكررة (الصوت بيقطّع
-  // والفيديو بيتبع الصوت فبيبان بطيء) ننزل للبروفايل اللي بعده تلقائيًا.
+  // والفيديو بيتبع الصوت فبيبان بطيء) بنمشي في نفس سلّم المحاولات بتاع فشل فتح
+  // الصوت (راجع _advanceAudioLadder): البروفايلات بالـ buffer الكبير، وعزل الـ
+  // buffer، ثم لفّة الـ buffer الافتراضي.
   // القياس من الحالات الفعلية: الجهاز المعطوب كان ~٢٤ تحذير/ثانية من أول
   // ٠٫١ ثانية، والسليم صفر؛ فالعتبة (٤٠ في ٣ ثواني) بعيدة عن الاتنين.
   static const int _kUnderrunBurst = 40;
   static const Duration _kUnderrunWindow = Duration(seconds: 3);
   static const Duration _kProfileStableAfter = Duration(seconds: 10);
-  static const int _kUnderrunMaxSwitches = 3;
   // أجهزة/صيغ جرّبنا كل بروفايلاتها وفضلت بتقطّع: ما نعيدش الدوران في كل فيديو.
   static final Set<String> _underrunGaveUp = <String>{};
   final List<DateTime> _underrunTimes = <DateTime>[];
@@ -269,6 +270,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _exclBufFallbackTried = false; // محاولة الرجوع للافتراضي اتعملت مرة
   // محاولة الـ buffer الافتراضي لسه ماتأكدش نجاحها (بتتصفّر لما الصوت يفتح).
   bool _exclBufDefaultTrialPending = false;
+  // محاولة العزل (نفس البروفايل بالـ buffer الافتراضي) شغّالة ولسه ماتحسمتش:
+  // بتفضل true حتى لو الصوت فتح، عشان لو اتقطّع نعرف إن الـ buffer مش السبب.
+  bool _exclBufIsolationActive = false;
   // 🔊 [DEFAULT-PASS] لفّة تانية بالـ buffer الافتراضي على باقي البروفايلات
   // بتبدأ مرة واحدة بس بعد ما كل البروفايلات بالـ buffer الكبير تفشل.
   bool _exclBufDefaultPassStarted = false;
@@ -1093,41 +1097,30 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   }
 
   Future<void> _onUnderrunStorm() async {
-    if (_isDisposing || !mounted || !_exclusiveAudio || _underrunBusy) return;
+    if (_isDisposing ||
+        !mounted ||
+        !_exclusiveAudio ||
+        _underrunBusy ||
+        _audioFailBusy) {
+      return;
+    }
     _underrunBusy = true;
     _profileStableTimer?.cancel();
     try {
       final curSig = _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
-      // البروفايل ده بيقطّع: ما يتفضّلش محفوظ كاختيار "شغّال" للجهاز.
-      if (_exclusiveProfileByDevice[_profileStoreKey] == curSig) {
-        _exclusiveProfileByDevice.remove(_profileStoreKey);
-      }
-      unawaited(AudioProfileStore.forget(_profileStoreKey, curSig));
-      _forgetSavedBuffer(); // 🔊 [BUF-SAVE] النتيجة المحفوظة بقت مش صالحة
       _reportUnderrun('audio_underrun_detected', curSig);
 
-      final canSwitch =
-          _exclusiveProfileIdx < _exclusiveProfiles.length - 1 &&
-              _underrunSwitches < _kUnderrunMaxSwitches;
-      if (canSwitch) {
+      // نفس سلّم فشل فتح الصوت بالظبط.
+      if (await _advanceAudioLadder('under-run storm on $curSig',
+          reason: 'under-run storm')) {
         _underrunSwitches++;
-        _exclusiveProfileIdx++;
-        _lastProfileSwitch = DateTime.now();
-        SecurityLog.write('player',
-            'under-run storm on $curSig → trying profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]}');
-        await _applyExclusiveProfile(_exclusiveProfileIdx);
-        final resumeAt = _lastKnownPosition > Duration.zero
-            ? _lastKnownPosition
-            : _pendingResumePosition;
-        final url = _streamsMap[_currentQuality];
-        if (url != null && mounted && !_isDisposing) {
-          await _playVideo(url, startAt: resumeAt);
-        }
         return;
       }
 
-      // كل البروفايلات المتاحة بتقطّع. مانرجعش للوضع المشترك (سياسة الحماية
-      // الحصرية) ولا نوقف الفيديو؛ نبلّغ مرة واحدة ونوجّه الطالب لتغيير الصيغة.
+      // كل المحاولات بتقطّع. مانرجعش للوضع المشترك (سياسة الحماية الحصرية) ولا
+      // نوقف الفيديو؛ نبلّغ مرة واحدة ونوجّه الطالب لتغيير الصيغة. ونشيل علامة
+      // "الجهاز رفض الـ buffer الكبير" عشان الشاشات الجاية تبدأ من أول السلّم.
+      _exclBufRejectedDevices.remove(_exclusiveDeviceKey);
       _underrunGaveUp.add(_profileStoreKey);
       _reportUnderrun('audio_underrun_exhausted', curSig);
       _showUnderrunHelp();
@@ -1144,6 +1137,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final idx = _exclusiveProfileIdx;
     _profileStableTimer = Timer(_kProfileStableAfter, () {
       if (!mounted || _isDisposing || idx != _exclusiveProfileIdx) return;
+      _exclBufIsolationActive = false; // الصوت ثبت: العزل خلص
       // البروفايل: بنحفظه بس لو مش الأول (الأول هو البداية الافتراضية أصلًا).
       if (idx > 0) {
         final sig = _profileSig(_exclusiveProfiles[idx]);
@@ -1284,6 +1278,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _dropExclusiveBuffer(String? errorText) async {
     _exclBufApplied = false;
     _exclBufDefaultTrialPending = true;
+    _exclBufIsolationActive = true;
     _forgetSavedBuffer();
     _exclBufRejectedDevices.add(_exclusiveDeviceKey);
     _exclBufState = 'fallback-default';
@@ -1317,6 +1312,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     _exclBufDefaultPassStarted = true;
     _exclBufApplied = false;
     _exclBufDefaultTrialPending = false;
+    _exclBufIsolationActive = false;
     _exclBufRejectedDevices.add(_exclusiveDeviceKey);
     _exclBufState = 'default-pass';
     try {
@@ -1349,6 +1345,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// هو السبب، فنرجّعه ونشيل علامة "الجهاز رفضه".
   Future<void> _restoreExclusiveBuffer() async {
     _exclBufDefaultTrialPending = false;
+    _exclBufIsolationActive = false;
     _exclBufRejectedDevices.remove(_exclusiveDeviceKey);
     try {
       await (_player.platform as dynamic)
@@ -1366,6 +1363,78 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     final v = _exclBufByDevice.remove(k) ?? _savedBufMode;
     _savedBufMode = null;
     if (v != null) unawaited(AudioProfileStore.forget(k, v));
+  }
+
+  /// 🔊 [AUDIO-LADDER] خطوة واحدة في سلّم محاولات الصوت الحصري، مشتركة بين فشل
+  /// فتح الصوت ([_onAudioOutputFailed]) وعاصفة الـ Under-run
+  /// ([_onUnderrunStorm]) عشان الاتنين يمشوا على نفس الترتيب:
+  ///  1) البروفايل الحالي بالـ buffer الكبير ← نفس البروفايل بالـ buffer
+  ///     الافتراضي (عزل: هل الـ buffer هو السبب؟ مرة واحدة).
+  ///  2) العزل فشل ← نرجّع الكبير ونكمّل البروفايلات اللي بعده بيه.
+  ///  3) البروفايلات خلصت ← لفّة تانية بالـ buffer الافتراضي من #1 (مرة واحدة).
+  /// بيرجّع true لو بدأت محاولة جديدة (إعادة الفتح اتعملت جواه)، وfalse لو
+  /// السلّم خلص والمنادي هو اللي يقرر (حجب / مشترك / تنبيه).
+  Future<bool> _advanceAudioLadder(String? errorText,
+      {String reason = 'exclusive audio failed'}) async {
+    _audioFailBusy = true;
+    try {
+      // 🔊 [BUF-FALLBACK] أول فشل والـ buffer الكبير مطبّق: ممكن الدرايفر
+      // رافض الحجم ده. نجرّب الـ buffer الافتراضي بنفس البروفايل الأول، قبل ما
+      // نغيّر الصيغة (كل البروفايلات بتستخدم نفس الـ buffer، فتغيير الصيغة
+      // لوحده مش هيحل رفض الـ buffer).
+      if (_exclBufApplied && !_exclBufFallbackTried) {
+        _exclBufFallbackTried = true;
+        await _dropExclusiveBuffer(errorText);
+        _lastProfileSwitch = DateTime.now();
+        await _reopenForAudioRetry();
+        return true;
+      }
+      // 🔊 [BUF-FALLBACK] محاولة الـ buffer الافتراضي فشلت هي كمان (ماتفتحش أو
+      // فتحت واتقطّعت) = الـ buffer مش السبب: نرجّع الكبير ونكمّل البروفايلات.
+      if (_exclBufDefaultTrialPending || _exclBufIsolationActive) {
+        await _restoreExclusiveBuffer();
+      }
+      // البروفايل المحفوظ لهذا الجهاز فشل → امسحه (ممكن الدرايفر/الجهاز اتغيّر).
+      final failedSig = _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
+      if (_exclusiveProfileByDevice[_profileStoreKey] == failedSig) {
+        _exclusiveProfileByDevice.remove(_profileStoreKey);
+      }
+      unawaited(AudioProfileStore.forget(_profileStoreKey, failedSig));
+      _forgetSavedBuffer(); // 🔊 [BUF-SAVE] النتيجة المحفوظة بقت مش صالحة
+      if (_exclusiveProfileIdx < _exclusiveProfiles.length - 1) {
+        _exclusiveProfileIdx++;
+        _lastProfileSwitch = DateTime.now();
+        SecurityLog.write('player',
+            '$reason → trying profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]}');
+        await _applyExclusiveProfile(_exclusiveProfileIdx);
+        await _reopenForAudioRetry();
+        return true;
+      }
+      // 🔊 [DEFAULT-PASS] كل البروفايلات بالـ buffer الكبير فشلت: لفّة تانية
+      // بالـ buffer الافتراضي على البروفايلات من #1 (الـ #0 اتجرّب بيه قبل كده
+      // في محاولة العزل). بتتعمل مرة واحدة.
+      if (_exclBufApplied &&
+          !_exclBufDefaultPassStarted &&
+          _exclusiveProfiles.length > 1) {
+        await _startDefaultBufferPass(errorText);
+        await _reopenForAudioRetry();
+        return true;
+      }
+      return false;
+    } finally {
+      _audioFailBusy = false;
+    }
+  }
+
+  /// إعادة فتح الفيديو من نفس المكان بعد تغيير إعدادات الصوت.
+  Future<void> _reopenForAudioRetry() async {
+    final resumeAt = _lastKnownPosition > Duration.zero
+        ? _lastKnownPosition
+        : _pendingResumePosition;
+    final url = _streamsMap[_currentQuality];
+    if (url != null && mounted && !_isDisposing) {
+      await _playVideo(url, startAt: resumeAt);
+    }
   }
 
   Future<void> _applyExclusiveProfile(int i) =>
@@ -1453,85 +1522,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     }
     if (_audioFailBusy) return; // نفس الفشل ممكن يوصل كذا مرة من mpv
 
-    // 🔊 جرّب البروفايل اللي بعده قبل ما نبلّغ أو نحجب أو نرجع للمشترك.
+    // 🔊 جرّب المحاولة اللي بعدها في السلّم قبل ما نبلّغ أو نحجب أو نرجع للمشترك.
     // الأخطاء القديمة بتوصل بعد إعادة الفتح بشوية فبنتجاهل أي خطأ جوّه 1.5 ثانية.
     if (DateTime.now().difference(_lastProfileSwitch) >
         const Duration(milliseconds: 1500)) {
-      // 🔊 [BUF-FALLBACK] أول فشل لفتح الصوت والـ buffer الكبير مطبّق: ممكن
-      // الدرايفر رافض الحجم ده. نجرّب الـ buffer الافتراضي بنفس البروفايل
-      // الأول، قبل ما نغيّر الصيغة (كل البروفايلات بتستخدم نفس الـ buffer،
-      // فتغيير الصيغة لوحده مش هيحل رفض الـ buffer).
-      if (_exclBufApplied && !_exclBufFallbackTried) {
-        _exclBufFallbackTried = true;
-        _audioFailBusy = true;
-        try {
-          await _dropExclusiveBuffer(errorText);
-          _lastProfileSwitch = DateTime.now();
-          final resumeAtB = _lastKnownPosition > Duration.zero
-              ? _lastKnownPosition
-              : _pendingResumePosition;
-          final urlB = _streamsMap[_currentQuality];
-          if (urlB != null && mounted && !_isDisposing) {
-            await _playVideo(urlB, startAt: resumeAtB);
-          }
-        } finally {
-          _audioFailBusy = false;
-        }
-        return;
-      }
-      // 🔊 [BUF-FALLBACK] محاولة الـ buffer الافتراضي فشلت هي كمان = الـ buffer
-      // مش السبب (صيغة، أو الجهاز مشغول...): نرجّع الكبير ونكمّل البروفايلات.
-      if (_exclBufDefaultTrialPending) {
-        await _restoreExclusiveBuffer();
-      }
-      // البروفايل المحفوظ لهذا الجهاز فشل → امسحه (ممكن الدرايفر/الجهاز اتغيّر).
-      final failedSig = _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
-      if (_exclusiveProfileByDevice[_profileStoreKey] == failedSig) {
-        _exclusiveProfileByDevice.remove(_profileStoreKey);
-      }
-      unawaited(AudioProfileStore.forget(_profileStoreKey, failedSig));
-      _forgetSavedBuffer(); // 🔊 [BUF-SAVE] النتيجة المحفوظة بقت مش صالحة
-      if (_exclusiveProfileIdx < _exclusiveProfiles.length - 1) {
-        _audioFailBusy = true;
-        try {
-          _exclusiveProfileIdx++;
-          _lastProfileSwitch = DateTime.now();
-          SecurityLog.write('player',
-              'exclusive audio failed → trying profile #$_exclusiveProfileIdx ${_exclusiveProfiles[_exclusiveProfileIdx]}');
-          await _applyExclusiveProfile(_exclusiveProfileIdx);
-          final resumeAt0 = _lastKnownPosition > Duration.zero
-              ? _lastKnownPosition
-              : _pendingResumePosition;
-          final url0 = _streamsMap[_currentQuality];
-          if (url0 != null && mounted && !_isDisposing) {
-            await _playVideo(url0, startAt: resumeAt0);
-          }
-        } finally {
-          _audioFailBusy = false;
-        }
-        return;
-      }
-      // 🔊 [DEFAULT-PASS] كل البروفايلات بالـ buffer الكبير فشلت: لفّة تانية
-      // بالـ buffer الافتراضي على البروفايلات من #1 (الـ #0 اتجرّب بيه قبل كده
-      // في محاولة العزل). بتتعمل مرة واحدة، ولو كمان فشلت نكمّل للحجب/المشترك.
-      if (_exclBufApplied &&
-          !_exclBufDefaultPassStarted &&
-          _exclusiveProfiles.length > 1) {
-        _audioFailBusy = true;
-        try {
-          await _startDefaultBufferPass(errorText);
-          final resumeAtP = _lastKnownPosition > Duration.zero
-              ? _lastKnownPosition
-              : _pendingResumePosition;
-          final urlP = _streamsMap[_currentQuality];
-          if (urlP != null && mounted && !_isDisposing) {
-            await _playVideo(urlP, startAt: resumeAtP);
-          }
-        } finally {
-          _audioFailBusy = false;
-        }
-        return;
-      }
+      if (await _advanceAudioLadder(errorText)) return;
     } else {
       return; // خطأ متأخر من المحاولة السابقة
     }

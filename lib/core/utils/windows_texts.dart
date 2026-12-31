@@ -31,8 +31,8 @@ class WindowsTexts {
           : 'Audio could not start. Close other apps using sound, enable "Allow applications to take exclusive control" in the sound device properties, then retry.';
 
   static String audioUnderrunHelp(BuildContext context) => _isArabic(context)
-      ? 'الصوت بيقطّع على جهازك. من إعدادات ويندوز ← الصوت ← السماعات ← خيارات متقدمة، غيّر صيغة الصوت إلى 16 بت، 48000 هرتز، ثم أعد فتح الفيديو.'
-      : 'Audio is stuttering on this device. In Windows Sound settings → Speakers → Advanced, set the audio format to 16 bit, 48000 Hz, then reopen the video.';
+      ? 'الصوت بيقطّع على جهاز الصوت ده رغم تجربة كل الإعدادات الممكنة. جرّب سماعات أو جهاز صوت تاني، أو حدّث درايفر الصوت أو أعد تثبيته، واقفل أي برنامج تاني بيستخدم الصوت، ثم أعد فتح الفيديو. لو المشكلة فضلت تواصل مع الدعم الفني.'
+      : 'Audio keeps stuttering on this sound device even after trying every available setting. Try different speakers or headphones, update or reinstall the audio driver, and close other apps that use sound, then reopen the video. If the problem continues, contact technical support.';
 
   // ── 🎞️ فك ترميز الفيديو (hwdec) ──
   static String hwdecTitle(BuildContext context, String modeLabel) =>
