@@ -260,6 +260,25 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   static bool _exclBufProbeReported = false; // بلاغ واحد في تشغيلة التطبيق
   static String _exclBufState = 'not-tried';
   static String _mpvVersion = 'unknown';
+  // 🔊 [BUF-FALLBACK] أجهزة الصوت اللي فتح الصوت الحصري فشل معاها بالـ buffer
+  // الكبير في التشغيلة دي: الشاشات اللي بعد كده بتبدأ بالـ buffer الافتراضي
+  // مباشرة (من غير محاولة فاشلة تانية). في الذاكرة بس: مع إعادة تشغيل التطبيق
+  // بنجرّب الـ buffer الكبير من جديد.
+  static final Set<String> _exclBufRejectedDevices = <String>{};
+  bool _exclBufApplied = false; // الـ buffer الكبير مطبّق فعليًا على الـ player ده
+  bool _exclBufFallbackTried = false; // محاولة الرجوع للافتراضي اتعملت مرة
+  // محاولة الـ buffer الافتراضي لسه ماتأكدش نجاحها (بتتصفّر لما الصوت يفتح).
+  bool _exclBufDefaultTrialPending = false;
+  // 🔊 [DEFAULT-PASS] لفّة تانية بالـ buffer الافتراضي على باقي البروفايلات
+  // بتبدأ مرة واحدة بس بعد ما كل البروفايلات بالـ buffer الكبير تفشل.
+  bool _exclBufDefaultPassStarted = false;
+  // 🔊 [BUF-SAVE] نتيجة الـ buffer اللي نجحت قبل كده لجهاز الصوت ده ('50000' أو
+  // 'default')، بتتحفظ بعد ما الصوت يثبت [_kProfileStableAfter] من غير مشاكل،
+  // وبتتطبّق مباشرة في المرات الجاية. في الذاكرة + على الديسك (نفس مخزن
+  // البروفايلات، بمفتاح `<الجهاز|الصيغة>#buf`).
+  static final Map<String, String> _exclBufByDevice = <String, String>{};
+  String? _savedBufMode;
+  String get _bufStoreKey => '$_profileStoreKey#buf';
   DateTime _lastProfileSwitch = DateTime.fromMillisecondsSinceEpoch(0);
   bool _profileOkReported = false;
   bool _sharedFailReported = false;
@@ -453,13 +472,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         await (_player.platform as dynamic).setProperty('ao', 'wasapi');
         await (_player.platform as dynamic)
             .setProperty('audio-exclusive', 'yes');
-        await _applyExclusiveBuffer(); // 🔊 [SHARED-SPECS]
-        // 🔊 لو الجهاز ده اتعرف قبل كده إن بروفايل معيّن هو اللي بيشتغل معاه
-        // نبدأ بيه؛ غير كده نبدأ بالبروفايل 0 (السلوك الأصلي من غير أي فرض).
         try {
           _exclusiveDeviceKey =
               (await NativeSecurity.defaultAudioOutput())?.toLowerCase() ?? '';
         } catch (_) {}
+        // 🔊 لو الجهاز ده اتعرف قبل كده إن بروفايل معيّن هو اللي بيشتغل معاه
+        // نبدأ بيه؛ غير كده نبدأ بالبروفايل 0 (السلوك الأصلي من غير أي فرض).
         _exclusiveProfiles = await _buildExclusiveProfiles();
         final savedSig = _exclusiveProfileByDevice[_profileStoreKey] ??
             await AudioProfileStore.get(_profileStoreKey);
@@ -467,6 +485,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             ? -1
             : _exclusiveProfiles.indexWhere((p) => _profileSig(p) == savedSig);
         _exclusiveProfileIdx = savedIdx >= 0 ? savedIdx : 0;
+        // 🔊 [BUF-SAVE] الـ buffer اللي نجح قبل كده لنفس الجهاز/الصيغة (لو موجود).
+        final savedBuf = _exclBufByDevice[_bufStoreKey] ??
+            await AudioProfileStore.get(_bufStoreKey);
+        _savedBufMode =
+            (savedBuf == '$_kExclusiveBufferUs' || savedBuf == 'default')
+                ? savedBuf
+                : null;
+        await _applyExclusiveBuffer(); // 🔊 [SHARED-SPECS]
         await _applyExclusiveProfile(_exclusiveProfileIdx);
       }
       if (mounted) {
@@ -1077,6 +1103,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _exclusiveProfileByDevice.remove(_profileStoreKey);
       }
       unawaited(AudioProfileStore.forget(_profileStoreKey, curSig));
+      _forgetSavedBuffer(); // 🔊 [BUF-SAVE] النتيجة المحفوظة بقت مش صالحة
       _reportUnderrun('audio_underrun_detected', curSig);
 
       final canSwitch =
@@ -1113,15 +1140,33 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// كاختيار ثابت للجهاز ده (في الذاكرة + على الديسك).
   void _scheduleProfileStable() {
     _profileStableTimer?.cancel();
-    if (!_exclusiveAudio || _exclusiveFellBack || _exclusiveProfileIdx <= 0) {
-      return;
-    }
+    if (!_exclusiveAudio || _exclusiveFellBack) return;
     final idx = _exclusiveProfileIdx;
     _profileStableTimer = Timer(_kProfileStableAfter, () {
       if (!mounted || _isDisposing || idx != _exclusiveProfileIdx) return;
-      final sig = _profileSig(_exclusiveProfiles[idx]);
-      _exclusiveProfileByDevice[_profileStoreKey] = sig;
-      unawaited(AudioProfileStore.save(_profileStoreKey, sig));
+      // البروفايل: بنحفظه بس لو مش الأول (الأول هو البداية الافتراضية أصلًا).
+      if (idx > 0) {
+        final sig = _profileSig(_exclusiveProfiles[idx]);
+        _exclusiveProfileByDevice[_profileStoreKey] = sig;
+        unawaited(AudioProfileStore.save(_profileStoreKey, sig));
+      }
+      // 🔊 [BUF-SAVE] الـ buffer اللي ثبت: الكبير لو مطبّق، أو الافتراضي لو
+      // الجهاز رفض الكبير / اشتغل بالافتراضي. لو الخيار مش مدعوم (libmpv
+      // قديم) مفيش حاجة تتحفظ.
+      final String? tag = _exclBufApplied
+          ? '$_kExclusiveBufferUs'
+          : (_exclBufState == 'fallback-default' ||
+                  _exclBufState == 'default-pass' ||
+                  _exclBufState == 'saved-default' ||
+                  _exclBufState.startsWith('skipped')
+              ? 'default'
+              : null);
+      if (tag != null && _exclBufByDevice[_bufStoreKey] != tag) {
+        _exclBufByDevice[_bufStoreKey] = tag;
+        unawaited(AudioProfileStore.save(_bufStoreKey, tag));
+        SecurityLog.write('player',
+            'exclusive buffer: stable → saved "$tag" for this device');
+      }
     });
   }
 
@@ -1160,6 +1205,23 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// بقراءة القيمة بعد الضبط (على libmpv القديم القراءة بتفشل = unsupported).
   /// لازم يتنادى قبل فتح الصوت. أي فشل بيتبلع: الصوت يكمّل بالـ buffer الافتراضي.
   Future<void> _applyExclusiveBuffer() async {
+    // 🔊 [BUF-FALLBACK] الجهاز ده رفض الـ buffer الكبير قبل كده في التشغيلة دي:
+    // نسيب الـ buffer الافتراضي للدرايفر (الـ default بتاع mpv).
+    if (_exclBufRejectedDevices.contains(_exclusiveDeviceKey)) {
+      _exclBufApplied = false;
+      _exclBufState = 'skipped(device-rejected)';
+      SecurityLog.write('player',
+          'exclusive buffer: skipped, device rejected ${_kExclusiveBufferUs}us earlier → driver default');
+      return;
+    }
+    // 🔊 [BUF-SAVE] الجهاز ده اشتغل معاه الـ buffer الافتراضي قبل كده وثبت.
+    if (_savedBufMode == 'default') {
+      _exclBufApplied = false;
+      _exclBufState = 'saved-default';
+      SecurityLog.write('player',
+          'exclusive buffer: using saved result for this device → driver default');
+      return;
+    }
     final p = _player.platform as dynamic;
     var state = 'unsupported';
     var readBack = 'n/a';
@@ -1193,6 +1255,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       } catch (_) {}
     }
     _exclBufState = state;
+    _exclBufApplied = state == 'applied';
     SecurityLog.write('player',
         'exclusive buffer: requested=${_kExclusiveBufferUs}us state=$state readBack=$readBack mpv=$_mpvVersion');
     if (!_exclBufProbeReported) {
@@ -1206,12 +1269,103 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
               'state': state,
               'requested_us': '$_kExclusiveBufferUs',
               'read_back': readBack,
+              'saved_buf': _savedBufMode ?? 'none',
               'mpv_ver': _mpvVersion,
               'native_fmt': _nativeFmtDesc,
             },
             dedupeKey: state);
       } catch (_) {}
     }
+  }
+
+  /// 🔊 [BUF-FALLBACK] بيرجّع الـ buffer للافتراضي (`default` = period الدرايفر)
+  /// ويعلّم الجهاز عشان الشاشات الجاية ماتجرّبش الـ buffer الكبير تاني. بلاغ
+  /// واحد لكل جهاز في التشغيلة. الفتح من جديد بيعمله المنادي.
+  Future<void> _dropExclusiveBuffer(String? errorText) async {
+    _exclBufApplied = false;
+    _exclBufDefaultTrialPending = true;
+    _forgetSavedBuffer();
+    _exclBufRejectedDevices.add(_exclusiveDeviceKey);
+    _exclBufState = 'fallback-default';
+    try {
+      await (_player.platform as dynamic)
+          .setProperty('wasapi-exclusive-buffer', 'default');
+    } catch (_) {}
+    SecurityLog.write('player',
+        'exclusive audio failed with ${_kExclusiveBufferUs}us buffer → retrying with the driver default buffer');
+    try {
+      final err = errorText ?? '';
+      SecurityReporter.report('audio_exclusive_buffer_fallback',
+          detail:
+              'req=${_kExclusiveBufferUs}us rejected → default | native=$_nativeFmtDesc | $_mpvVersion',
+          enforced: false,
+          checkId: 'audio_underrun_guard',
+          extra: <String, String>{
+            'requested_us': '$_kExclusiveBufferUs',
+            'native_fmt': _nativeFmtDesc,
+            'mpv_ver': _mpvVersion,
+            'dev': _exclusiveDeviceKey,
+            'error': err.length > 300 ? err.substring(0, 300) : err,
+          },
+          dedupeKey: _exclusiveDeviceKey);
+    } catch (_) {}
+  }
+
+  /// 🔊 [DEFAULT-PASS] بيبدّل للـ buffer الافتراضي ويرجع لأول بروفايل بعد #0
+  /// (الـ #0 اتجرّب بالافتراضي في محاولة العزل). الفتح من جديد بيعمله المنادي.
+  Future<void> _startDefaultBufferPass(String? errorText) async {
+    _exclBufDefaultPassStarted = true;
+    _exclBufApplied = false;
+    _exclBufDefaultTrialPending = false;
+    _exclBufRejectedDevices.add(_exclusiveDeviceKey);
+    _exclBufState = 'default-pass';
+    try {
+      await (_player.platform as dynamic)
+          .setProperty('wasapi-exclusive-buffer', 'default');
+    } catch (_) {}
+    _exclusiveProfileIdx = 1;
+    _lastProfileSwitch = DateTime.now();
+    SecurityLog.write('player',
+        'all profiles failed with ${_kExclusiveBufferUs}us → second pass with the driver default buffer, profile #1 ${_exclusiveProfiles[1]}');
+    await _applyExclusiveProfile(_exclusiveProfileIdx);
+    try {
+      final err = errorText ?? '';
+      SecurityReporter.report('audio_exclusive_default_pass',
+          detail: 'all profiles failed with ${_kExclusiveBufferUs}us | native=$_nativeFmtDesc | $_mpvVersion',
+          enforced: false,
+          checkId: 'audio_underrun_guard',
+          extra: <String, String>{
+            'native_fmt': _nativeFmtDesc,
+            'mpv_ver': _mpvVersion,
+            'dev': _exclusiveDeviceKey,
+            'profiles': '${_exclusiveProfiles.length}',
+            'error': err.length > 300 ? err.substring(0, 300) : err,
+          },
+          dedupeKey: _exclusiveDeviceKey);
+    } catch (_) {}
+  }
+
+  /// 🔊 [BUF-FALLBACK] محاولة الـ buffer الافتراضي فشلت: الـ buffer الكبير مش
+  /// هو السبب، فنرجّعه ونشيل علامة "الجهاز رفضه".
+  Future<void> _restoreExclusiveBuffer() async {
+    _exclBufDefaultTrialPending = false;
+    _exclBufRejectedDevices.remove(_exclusiveDeviceKey);
+    try {
+      await (_player.platform as dynamic)
+          .setProperty('wasapi-exclusive-buffer', '$_kExclusiveBufferUs');
+      _exclBufApplied = true;
+      _exclBufState = 'restored(not-buffer)';
+    } catch (_) {}
+    SecurityLog.write('player',
+        'exclusive audio failed with the default buffer too → buffer is not the cause, back to ${_kExclusiveBufferUs}us');
+  }
+
+  /// 🔊 [BUF-SAVE] امسح نتيجة الـ buffer المحفوظة لجهاز الصوت ده (ذاكرة + ديسك).
+  void _forgetSavedBuffer() {
+    final k = _bufStoreKey;
+    final v = _exclBufByDevice.remove(k) ?? _savedBufMode;
+    _savedBufMode = null;
+    if (v != null) unawaited(AudioProfileStore.forget(k, v));
   }
 
   Future<void> _applyExclusiveProfile(int i) =>
@@ -1303,12 +1457,40 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
     // الأخطاء القديمة بتوصل بعد إعادة الفتح بشوية فبنتجاهل أي خطأ جوّه 1.5 ثانية.
     if (DateTime.now().difference(_lastProfileSwitch) >
         const Duration(milliseconds: 1500)) {
+      // 🔊 [BUF-FALLBACK] أول فشل لفتح الصوت والـ buffer الكبير مطبّق: ممكن
+      // الدرايفر رافض الحجم ده. نجرّب الـ buffer الافتراضي بنفس البروفايل
+      // الأول، قبل ما نغيّر الصيغة (كل البروفايلات بتستخدم نفس الـ buffer،
+      // فتغيير الصيغة لوحده مش هيحل رفض الـ buffer).
+      if (_exclBufApplied && !_exclBufFallbackTried) {
+        _exclBufFallbackTried = true;
+        _audioFailBusy = true;
+        try {
+          await _dropExclusiveBuffer(errorText);
+          _lastProfileSwitch = DateTime.now();
+          final resumeAtB = _lastKnownPosition > Duration.zero
+              ? _lastKnownPosition
+              : _pendingResumePosition;
+          final urlB = _streamsMap[_currentQuality];
+          if (urlB != null && mounted && !_isDisposing) {
+            await _playVideo(urlB, startAt: resumeAtB);
+          }
+        } finally {
+          _audioFailBusy = false;
+        }
+        return;
+      }
+      // 🔊 [BUF-FALLBACK] محاولة الـ buffer الافتراضي فشلت هي كمان = الـ buffer
+      // مش السبب (صيغة، أو الجهاز مشغول...): نرجّع الكبير ونكمّل البروفايلات.
+      if (_exclBufDefaultTrialPending) {
+        await _restoreExclusiveBuffer();
+      }
       // البروفايل المحفوظ لهذا الجهاز فشل → امسحه (ممكن الدرايفر/الجهاز اتغيّر).
       final failedSig = _profileSig(_exclusiveProfiles[_exclusiveProfileIdx]);
       if (_exclusiveProfileByDevice[_profileStoreKey] == failedSig) {
         _exclusiveProfileByDevice.remove(_profileStoreKey);
       }
       unawaited(AudioProfileStore.forget(_profileStoreKey, failedSig));
+      _forgetSavedBuffer(); // 🔊 [BUF-SAVE] النتيجة المحفوظة بقت مش صالحة
       if (_exclusiveProfileIdx < _exclusiveProfiles.length - 1) {
         _audioFailBusy = true;
         try {
@@ -1323,6 +1505,27 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
           final url0 = _streamsMap[_currentQuality];
           if (url0 != null && mounted && !_isDisposing) {
             await _playVideo(url0, startAt: resumeAt0);
+          }
+        } finally {
+          _audioFailBusy = false;
+        }
+        return;
+      }
+      // 🔊 [DEFAULT-PASS] كل البروفايلات بالـ buffer الكبير فشلت: لفّة تانية
+      // بالـ buffer الافتراضي على البروفايلات من #1 (الـ #0 اتجرّب بيه قبل كده
+      // في محاولة العزل). بتتعمل مرة واحدة، ولو كمان فشلت نكمّل للحجب/المشترك.
+      if (_exclBufApplied &&
+          !_exclBufDefaultPassStarted &&
+          _exclusiveProfiles.length > 1) {
+        _audioFailBusy = true;
+        try {
+          await _startDefaultBufferPass(errorText);
+          final resumeAtP = _lastKnownPosition > Duration.zero
+              ? _lastKnownPosition
+              : _pendingResumePosition;
+          final urlP = _streamsMap[_currentQuality];
+          if (urlP != null && mounted && !_isDisposing) {
+            await _playVideo(urlP, startAt: resumeAtP);
           }
         } finally {
           _audioFailBusy = false;
@@ -1415,10 +1618,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         _audioOkTotal++;
         _underrunTimes.clear(); // AO جديد: العدّ يبدأ من الصفر
         _audioLastOk = '${_audioT()} $text | excl=$_exclusiveAudio';
-        if (_exclusiveAudio && !_exclusiveFellBack && _exclusiveProfileIdx > 0) {
-          // ما نحفظش البروفايل بمجرد ما يفتح: بنستنى يثبت من غير under-runs.
+        if (_exclusiveAudio && !_exclusiveFellBack) {
+          _exclBufDefaultTrialPending = false; // الصوت فتح: المحاولة نجحت
+          // ما نحفظش النتيجة بمجرد ما يفتح: بنستنى يثبت من غير under-runs.
           _scheduleProfileStable();
-          if (!_profileOkReported) {
+          if (_exclusiveProfileIdx > 0 && !_profileOkReported) {
             _profileOkReported = true;
             SecurityReporter.report('audio_exclusive_profile_ok',
                 detail:
