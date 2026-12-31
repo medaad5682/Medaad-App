@@ -18,6 +18,16 @@ class SecurityReporter {
 
   static final Set<String> _sent = <String>{};
 
+  /// أحداث معلوماتية (نجاح أو خطوة استرجاع): بتتسجّل في SecurityLog المحلي بس
+  /// ومابتتبعتش للسيرفر. الفشل النهائي ليه حدث تاني بيتبعت عادي.
+  static const Set<String> _infoOnly = <String>{
+    'audio_exclusive_buffer_probe',
+    'audio_exclusive_buffer_fallback',
+    'audio_exclusive_default_pass',
+    'audio_exclusive_profile_ok',
+    'audio_exclusive_fallback_ok',
+  };
+
   /// [event] اسم قصير ثابت (مثال: `known_tool`, `untrusted_module`).
   /// [detail] اسم الأداة/الملف فقط — بدون مسارات كاملة (فيها اسم المستخدم).
   /// [enforced] false = الحدث اتسجّل بس (وضع تقارير فقط) ومحدّش اتحظر بسببه.
@@ -50,7 +60,7 @@ class SecurityReporter {
       final firstTime = _sent.add(key);
       SecurityLog.write('report',
           '${firstTime ? 'SENT' : 'dup-skipped'} event=$event detail=${safeDetail ?? '-'} enforced=$enforced extraKeys=${extra?.length ?? 0}');
-      if (!firstTime) return;
+      if (!firstTime || _infoOnly.contains(event)) return;
       CrashReporter.instance.recordError(
         'security_event:$event',
         null,
