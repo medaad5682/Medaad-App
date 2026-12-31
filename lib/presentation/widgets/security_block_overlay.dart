@@ -1,7 +1,5 @@
-// 🪟 نفس شكل ونص "خطأ في الاتصال" الموجود أصلًا في splash_screen، بلس كود
-// صغير شكله عادي (أي مستخدم هيتجاهله زي أي كود خطأ تقني)، لكن بيديك إنت
-// إشارة فورية إن ده مش خطأ شبكة حقيقي. يظهر فوق أي شاشة في التطبيق، ومفيش
-// أي كلمة بتفضح السبب الحقيقي.
+// 🪟 شاشة الحجب: رسالة عامة (خطأ غير متوقع) مع كود للدعم الفني، من غير ما
+// تفضح السبب الحقيقي. بتظهر فوق أي شاشة في التطبيق.
 library;
 
 import 'package:flutter/material.dart';
@@ -30,23 +28,19 @@ class SecurityBlockOverlay extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.wifi_off_rounded,
+                  Icon(Icons.error_outline_rounded,
                       color: AppColors.accentYellow, size: 48),
                   const SizedBox(height: 16),
                   Text(
-                    l10n.connectionError,
+                    Localizations.localeOf(context).languageCode == 'ar'
+                        ? 'حدث خطأ غير متوقع'
+                        : 'An unexpected error occurred',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    l10n.networkConnectionProblemMessage,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppColors.textSecondary),
                   ),
                   const SizedBox(height: 6),
                   Text(
