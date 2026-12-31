@@ -60,6 +60,16 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^3.0.0
 
+# 🔊 libmpv أحدث (mpv 0.39+) عشان خيار wasapi-exclusive-buffer. نسخة pub.dev
+# (1.0.11) لسه بتشحن libmpv بتاع 2023. مثبّتة على commit مش على main.
+# لو الـ build فشل أو الفيديو اتعطّل: امسح الـ dependency_overrides دي بس.
+dependency_overrides:
+  media_kit_libs_windows_video:
+    git:
+      url: https://github.com/media-kit/media-kit.git
+      ref: 16ea5564266ae7e6a53df62c6cff4ba69e9288d9
+      path: libs/windows/media_kit_libs_windows_video
+
 flutter:
   uses-material-design: true
   generate: true

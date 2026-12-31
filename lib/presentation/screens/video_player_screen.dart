@@ -250,6 +250,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       <String, String>{};
   int _exclusiveProfileIdx = 0;
   String _exclusiveDeviceKey = '';
+
+  // 🔊 [SHARED-SPECS] الوضع المشترك بيفتح device buffer حجمه 50ms (2400 عينة
+  // @48kHz)، والحصري بياخد الـ period الافتراضي للدرايفر (10ms على Realtek):
+  // أي تأخير في تغذية الصوت أكتر من 10ms = Under-run. الخيار
+  // `wasapi-exclusive-buffer` (mpv 0.39+) بيطلب buffer أكبر للحصري. على libmpv
+  // أقدم الخيار مش موجود: بنسجّل النتيجة ونكمّل بالسلوك القديم من غير كسر.
+  static const int _kExclusiveBufferUs = 50000;
+  static bool _exclBufProbeReported = false; // بلاغ واحد في تشغيلة التطبيق
+  static String _exclBufState = 'not-tried';
+  static String _mpvVersion = 'unknown';
   DateTime _lastProfileSwitch = DateTime.fromMillisecondsSinceEpoch(0);
   bool _profileOkReported = false;
   bool _sharedFailReported = false;
@@ -443,6 +453,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         await (_player.platform as dynamic).setProperty('ao', 'wasapi');
         await (_player.platform as dynamic)
             .setProperty('audio-exclusive', 'yes');
+        await _applyExclusiveBuffer(); // 🔊 [SHARED-SPECS]
         // 🔊 لو الجهاز ده اتعرف قبل كده إن بروفايل معيّن هو اللي بيشتغل معاه
         // نبدأ بيه؛ غير كده نبدأ بالبروفايل 0 (السلوك الأصلي من غير أي فرض).
         try {
@@ -1125,6 +1136,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
             'profile_idx': '$_exclusiveProfileIdx/${_exclusiveProfiles.length}',
             'native_fmt': _nativeFmtDesc,
             'dev': _exclusiveDeviceKey,
+            'excl_buf': '$_exclBufState req=${_kExclusiveBufferUs}us',
+            'mpv_ver': _mpvVersion,
             'underruns_total': '$_underrunTotal',
             'switches': '$_underrunSwitches',
             'screen_age_s': '${_screenAge.elapsed.inSeconds}',
@@ -1141,6 +1154,64 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
         content: Text(WindowsTexts.audioUnderrunHelp(context)),
       ));
     } catch (_) {}
+  }
+
+  /// 🔊 [SHARED-SPECS] بيطلب buffer حجمه [_kExclusiveBufferUs] للحصري، وبيتأكد
+  /// بقراءة القيمة بعد الضبط (على libmpv القديم القراءة بتفشل = unsupported).
+  /// لازم يتنادى قبل فتح الصوت. أي فشل بيتبلع: الصوت يكمّل بالـ buffer الافتراضي.
+  Future<void> _applyExclusiveBuffer() async {
+    final p = _player.platform as dynamic;
+    var state = 'unsupported';
+    var readBack = 'n/a';
+    try {
+      await p.setProperty('wasapi-exclusive-buffer', '$_kExclusiveBufferUs');
+    } catch (_) {
+      readBack = 'set-ERR';
+    }
+    try {
+      final v = await p
+          .getProperty('wasapi-exclusive-buffer')
+          .timeout(const Duration(milliseconds: 700));
+      readBack = (v?.toString() ?? '').trim();
+    } catch (_) {
+      if (readBack != 'set-ERR') readBack = 'get-ERR';
+    }
+    if (readBack == '$_kExclusiveBufferUs') {
+      state = 'applied';
+    } else if (readBack.isNotEmpty &&
+        readBack != 'n/a' &&
+        !readBack.endsWith('ERR')) {
+      state = 'unexpected($readBack)';
+    }
+    if (_mpvVersion == 'unknown') {
+      try {
+        final v = await p
+            .getProperty('mpv-version')
+            .timeout(const Duration(milliseconds: 700));
+        final s = (v?.toString() ?? '').trim();
+        if (s.isNotEmpty) _mpvVersion = s.length > 60 ? s.substring(0, 60) : s;
+      } catch (_) {}
+    }
+    _exclBufState = state;
+    SecurityLog.write('player',
+        'exclusive buffer: requested=${_kExclusiveBufferUs}us state=$state readBack=$readBack mpv=$_mpvVersion');
+    if (!_exclBufProbeReported) {
+      _exclBufProbeReported = true;
+      try {
+        SecurityReporter.report('audio_exclusive_buffer_probe',
+            detail: 'state=$state req=${_kExclusiveBufferUs}us | $_mpvVersion',
+            enforced: false,
+            checkId: 'audio_underrun_guard',
+            extra: <String, String>{
+              'state': state,
+              'requested_us': '$_kExclusiveBufferUs',
+              'read_back': readBack,
+              'mpv_ver': _mpvVersion,
+              'native_fmt': _nativeFmtDesc,
+            },
+            dedupeKey: state);
+      } catch (_) {}
+    }
   }
 
   Future<void> _applyExclusiveProfile(int i) =>
@@ -1177,6 +1248,16 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       void addUnique(Map<String, String> p) {
         if (!list.any((q) => _profileSig(q) == _profileSig(p))) list.add(p);
       }
+
+      // 🔊 [SHARED-SPECS] أول محاولة بنفس صيغة الوضع المشترك (float 32-bit،
+      // نفس معدل العينات، stereo) + buffer 50ms (راجع _applyExclusiveBuffer).
+      // لو الجهاز رفض float في الحصري، mpv بيتفاوض لوحده أو الفشل بينزّلنا
+      // للبروفايل اللي بعده (s16...) بنفس الـ buffer، والبروفايل الشغّال بيتحفظ.
+      addUnique(<String, String>{
+        'audio-channels': ch,
+        'audio-format': 'float',
+        'audio-samplerate': '${f.sampleRate}',
+      });
 
       // 🔊 [S16-FIRST] صيغة الجهاز الأوسع من 16-bit (خصوصًا 24-bit جوه حاوية
       // 32-bit على درايفرات Realtek) كانت بتعمل under-runs متواصلة في الوضع
@@ -1421,6 +1502,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
       'current-ao',
       'audio-device',
       'audio-exclusive',
+      'wasapi-exclusive-buffer',
+      'mpv-version',
       'audio-codec-name',
       'audio-out-params/samplerate',
       'audio-out-params/channel-count',
@@ -1442,6 +1525,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
 
     out['diag_v'] = '2';
     out['diag_native_fmt'] = _nativeFmtDesc;
+    out['diag_excl_buf'] = '$_exclBufState req=${_kExclusiveBufferUs}us';
     out['diag_profiles'] =
         '${_exclusiveProfiles.length} profiles, current=#$_exclusiveProfileIdx';
     out['diag_error'] = (errorText ?? 'n/a').length > 600
