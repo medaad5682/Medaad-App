@@ -243,7 +243,11 @@ class StorageService {
   static Future<void>? _initFuture;
 
   static Future<void> ensureInitialized() {
-    return _initFuture ??= _initHive();
+    return _initFuture ??= _initHive().catchError((Object e, StackTrace st) {
+      // ✅ [FIX] لو التهيئة فشلت، منخزّنش الفشل للأبد: المحاولة الجاية تعيد.
+      _initFuture = null;
+      throw e;
+    });
   }
 
   // 🗄️ [FIX - قفل settings_box.lock (errno 33)] صناديق Hive كانت بتتخزّن في
@@ -398,6 +402,13 @@ class StorageService {
   /// كراش غير معالج يصعد إلى main() (وهو بالضبط ما ظهر في تقرير
   /// Crashlytics على السطر 44 القديم).
   static Future<Box> _openBoxInternal(String boxName) async {
+    // ✅ [FIX - HiveError: You need to initialize Hive] أي فتح صندوق لازم
+    // يستنى تهيئة Hive الأول. كان initTheme()/initLocale() (main.dart) وطلبات
+    // الشبكة المبكرة (ApiClient → auth_box) بتفتح الصندوق بالتوازي مع
+    // _initStorageAfterAppReady() وبتسبقها، فيفشل الفتح وHive.homePath لسه null.
+    // ensureInitialized() بتتنفّذ مرة واحدة والكل بيتشارك نفس الـ Future.
+    // برّه الـ try عمدًا: فشل التهيئة مش "تلف صندوق" ومايمرّش على مسار الحذف.
+    await ensureInitialized();
     try {
       final key = await _getKey();
       return await _openWithLockRetry(boxName, key); // مشفّر + retry للقفل
@@ -424,7 +435,30 @@ class StorageService {
         fatal: false,
       );
       rethrow;
+    } on HiveError catch (e, st) {
+      // ✅ [FIX] "Hive لم تُهيَّأ" مش تلف بيانات أبدًا: لا نحذف الصندوق (كان
+      // ممكن يمسح auth_box السليم لو الـ init خلص بين الفتح الفاشل والمسح).
+      // نسجّل ونرفع الخطأ للمستدعي.
+      if (e.message.contains('initialize Hive')) {
+        CrashReporter.instance.recordError(
+          e,
+          st,
+          reason: 'Hive not initialized when opening box: $boxName (data preserved, not deleted)',
+          fatal: false,
+        );
+        rethrow;
+      }
+      return _recoverCorruptedBox(boxName, e, st);
     } catch (e, st) {
+      return _recoverCorruptedBox(boxName, e, st);
+    }
+  }
+
+  /// مسار استعادة الصندوق التالف (حذف + إعادة إنشاء) — منقول كما هو من الـ
+  /// catch العام السابق بدون تغيير في السلوك.
+  static Future<Box> _recoverCorruptedBox(
+      String boxName, Object e, StackTrace st) async {
+    {
       // هذا يعني أن المفتاح تم الحصول عليه فعلاً لكن Hive فشل في فتح/فك
       // تشفير الصندوق — هذه هي الحالة الحقيقية لتلف البيانات أو عدم
       // تطابق المفتاح، وهنا فقط يكون حذف الصندوق وإعادة إنشائه منطقياً.
