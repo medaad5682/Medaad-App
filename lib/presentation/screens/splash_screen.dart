@@ -1,3 +1,4 @@
+import '../../core/services/windows_security/win32_bindings.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:Medaad/core/services/update_service.dart';
@@ -345,7 +346,11 @@ class _SplashScreenState extends State<SplashScreen>
               try {
                 final launched = await canLaunchUrl(uri) &&
                     await launchUrl(uri, mode: LaunchMode.externalApplication);
-                if (!launched && mounted) {
+                // النافذة ملء الشاشة وفوق الكل، فالمتصفح بيفتح وراها:
+                // بنقفل التطبيق عشان الطالب يشوف صفحة التحميل ويسطّب.
+                if (launched) {
+                  Win32Bindings.requestCloseOwnWindow();
+                } else if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                         content: Text(AppLocalizations.of(context)!
